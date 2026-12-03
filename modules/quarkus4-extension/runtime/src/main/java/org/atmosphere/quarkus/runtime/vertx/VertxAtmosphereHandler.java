@@ -222,17 +222,25 @@ public final class VertxAtmosphereHandler implements Handler<RoutingContext> {
     private void upgrade(RoutingContext rc) {
         // The upgrade request's identity and headers are captured before the
         // handshake; the socket then lives outside any HTTP request context.
-        rc.request().toWebSocket().onSuccess(socket -> threads.newThread(() -> {
-            try {
-                var identity = resolveIdentity(rc);
-                var request = atmosphereRequest(rc, identity).build();
-                var webSocket = new VertxWebSocket(framework.getAtmosphereConfig(), socket, drainTimeoutMs);
-                new VertxWebSocketConnection(socket, webSocket, processor, request).start(threads);
-            } catch (RuntimeException e) {
-                logger.warn("WebSocket setup failed for {}", rc.request().path(), e);
-                socket.close((short) 1011, "Setup failed");
-            }
-        }).start()).onFailure(t -> {
+        rc.request().toWebSocket().onSuccess(socket -> {
+            // Hold the client's frames until the connection has opened its resource:
+            // this callback runs on the event loop before any frame of this socket is
+            // read, while start() runs later on another thread, and a frame read in
+            // between found no handler and was lost (a message sent right after the
+            // handshake never reached the broadcaster).
+            socket.pause();
+            threads.newThread(() -> {
+                try {
+                    var identity = resolveIdentity(rc);
+                    var request = atmosphereRequest(rc, identity).build();
+                    var webSocket = new VertxWebSocket(framework.getAtmosphereConfig(), socket, drainTimeoutMs);
+                    new VertxWebSocketConnection(socket, webSocket, processor, request).start(threads);
+                } catch (RuntimeException e) {
+                    logger.warn("WebSocket setup failed for {}", rc.request().path(), e);
+                    socket.close((short) 1011, "Setup failed");
+                }
+            }).start();
+        }).onFailure(t -> {
             logger.debug("WebSocket upgrade failed for {}", rc.request().path(), t);
             if (!rc.response().ended()) {
                 rc.fail(400, t);
