@@ -291,6 +291,19 @@ public final class AiConfig {
     /** Default stream idle timeout. See {@link #STREAM_IDLE_TIMEOUT_PROPERTY}. */
     public static final java.time.Duration DEFAULT_STREAM_IDLE_TIMEOUT = java.time.Duration.ofMinutes(5);
 
+    /**
+     * Sysprop that turns on the cluster approval relay for an application:
+     * {@code true} makes a human's approve/deny answer that reaches a node which
+     * is not parking the run travel over the application's cluster broadcaster
+     * to the node that is ({@link org.atmosphere.ai.approval.ClusterApprovalRelay}).
+     * Off by default: a relayed answer is resolved by approval id on whichever
+     * node holds it, so enable it only where the cluster bus is trusted. Env:
+     * {@link #APPROVAL_CLUSTER_RELAY_ENV}.
+     */
+    public static final String APPROVAL_CLUSTER_RELAY_PROPERTY = "atmosphere.ai.approval.cluster-relay";
+    /** Env var for the cluster approval relay. See {@link #APPROVAL_CLUSTER_RELAY_PROPERTY}. */
+    public static final String APPROVAL_CLUSTER_RELAY_ENV = "LLM_APPROVAL_CLUSTER_RELAY";
+
     // -- Well-known endpoints --
 
     public static final String GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/openai";
@@ -932,6 +945,7 @@ public final class AiConfig {
             new Knob(RUNTIME_PROPERTY, RUNTIME_ENV),
             new Knob(REATTACH_GRACE_PROPERTY, REATTACH_GRACE_ENV),
             new Knob(STREAM_IDLE_TIMEOUT_PROPERTY, STREAM_IDLE_TIMEOUT_ENV),
+            new Knob(APPROVAL_CLUSTER_RELAY_PROPERTY, APPROVAL_CLUSTER_RELAY_ENV),
             new Knob(org.atmosphere.ai.llm.CleartextApiKeyPolicy.ALLOW_PROPERTY,
                     org.atmosphere.ai.llm.CleartextApiKeyPolicy.ALLOW_ENV));
 

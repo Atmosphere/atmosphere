@@ -510,6 +510,18 @@ public class ClusteredChat { ... }
 
 The same shape works with Hazelcast, JGroups, NATS — anything that lets you fan a tiny event out to peers. Pair this with a clustered `AiConversationMemory` SPI (Redis / Postgres-backed implementations are a single class each) and a sticky-session-free deployment is feasible.
 
+### 3. Approve on any node (`atmosphere.ai.approval.cluster-relay`)
+
+A tool approval parks on the node that ran the turn. Behind a load balancer the reviewer's
+answer can reach another node, which does not hold it. With
+`atmosphere.ai.approval.cluster-relay=true` (env `LLM_APPROVAL_CLUSTER_RELAY`; off by default)
+the application's AI endpoints install `ClusterApprovalRelay` on their first request: an answer a
+node cannot resolve is re-broadcast on the `/__atmosphere/approvals` channel of the application's
+broadcaster factory, and the node that holds the approval resolves it. It needs a cluster
+broadcaster (Redis, Kafka or `ClusterBroadcastFilter`) to leave the node, it is resolved by
+approval id on whichever node holds it (so turn it on only where the cluster bus is trusted), and
+the application's shutdown removes it. Each application in a JVM has its own relay or none.
+
 ## Durable Agent Runs (deterministic replay)
 
 A Temporal/DBOS-style effect journal records what a run *did* so it can be
@@ -833,7 +845,7 @@ skipped, never passed silently.
 
 The `atmosphere.ai.*` knobs `AiConfig` reads — `temperature`, `max-tokens`, `top-p`, `stop`,
 `embedding-model`, `prompt-cache-key`, `logprobs`, `native-structured-output`, `planning`,
-`filesystem`, `runtime`, `reattach.grace`, `stream.idle-timeout`, `allow-cleartext-api-key`; the authoritative list is `AiConfig.knobProperties()` — are resolved in this
+`filesystem`, `runtime`, `reattach.grace`, `stream.idle-timeout`, `allow-cleartext-api-key`, `approval.cluster-relay`; the authoritative list is `AiConfig.knobProperties()` — are resolved in this
 order, first non-blank value wins:
 
 1. the JVM system property (`-Datmosphere.ai.temperature=0.2`);

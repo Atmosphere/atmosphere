@@ -22,7 +22,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -47,11 +46,6 @@ class ClusterApprovalRelayTest {
     /** Node A parks the run; node B receives the human's answer. */
     private final ApprovalRegistry nodeA = new ApprovalRegistry();
     private final ApprovalRegistry nodeB = new ApprovalRegistry();
-
-    @AfterEach
-    void tearDown() {
-        ClusterApprovalRelay.uninstall();
-    }
 
     private CompletableFuture<ApprovalResolution> park(ApprovalRegistry node, String id) {
         return node.registerForResolution(new PendingApproval(
@@ -114,65 +108,96 @@ class ClusterApprovalRelayTest {
                 nodeB.resolve("/__approval/nobody/approve"));
     }
 
+    // --- the relay itself, per application ---------------------------------
+
+    private final java.util.List<org.atmosphere.cpr.AtmosphereFramework> frameworks = new java.util.ArrayList<>();
+
+    /** An application whose broadcaster factory is {@code bus} and whose relay knob is {@code relay}. */
+    private org.atmosphere.cpr.AtmosphereConfig application(CapturingBroadcaster bus, String relay) {
+        var framework = new org.atmosphere.cpr.AtmosphereFramework();
+        frameworks.add(framework);
+        framework.setBroadcasterFactory(bus.factory());
+        org.atmosphere.ai.AiEnvironment.create(framework.getAtmosphereConfig(),
+                key -> org.atmosphere.ai.AiConfig.APPROVAL_CLUSTER_RELAY_PROPERTY.equals(key) ? relay : null);
+        return framework.getAtmosphereConfig();
+    }
+
+    @AfterEach
+    void destroyApplications() {
+        frameworks.forEach(org.atmosphere.cpr.AtmosphereFramework::destroy);
+    }
+
     @Test
-    void publishIsANoOpUntilTheRelayIsInstalled() {
-        assertFalse(ClusterApprovalRelay.isInstalled(),
+    void anApplicationHasNoRelayUnlessItTurnsItOn() {
+        var bus = new CapturingBroadcaster();
+        assertTrue(ClusterApprovalRelay.forApplication(application(bus, null), message -> true).isEmpty(),
                 "the relay must be opt-in so single-node deployments are unchanged");
-        assertFalse(ClusterApprovalRelay.publish("/__approval/apr-3/approve"),
-                "publishing without an installed relay must be a no-op, not a failure");
+        assertTrue(ClusterApprovalRelay.forApplication(application(bus, "false"), message -> true).isEmpty());
+        assertEquals(0, bus.listeners.size(), "an application that does not turn it on registers nothing");
     }
 
     @Test
     void nonApprovalTrafficIsNeverRelayed() {
-        var relayed = new AtomicInteger();
-        assertFalse(ClusterApprovalRelay.publish("hello world"),
+        var bus = new CapturingBroadcaster();
+        var relay = ClusterApprovalRelay.forApplication(application(bus, "true"), message -> true).orElseThrow();
+        assertFalse(relay.publish("hello world"),
                 "ordinary chat traffic must never reach the approval channel");
-        assertFalse(ClusterApprovalRelay.publish(null));
-        assertEquals(0, relayed.get());
+        assertFalse(relay.publish(null));
+        assertEquals(null, bus.last);
     }
-
-    // --- the relay itself, not a stand-in for it -------------------------
 
     /**
      * The tests above pin the routing contract against a hand-rolled bus, which
      * proves the contract but would stay green if {@link ClusterApprovalRelay}
-     * did nothing at all. This one drives the real class: install it, publish
-     * through it, and let its own listener deliver the message.
+     * did nothing at all. This one drives the real class: the application turns
+     * it on, it publishes through it, and its own listener delivers the message.
      */
     @Test
-    void theRelayItselfDeliversAPublishedApprovalToTheOwningNode() throws Exception {
-        var broadcaster = new CapturingBroadcaster();
+    void anApplicationThatTurnsItOnDeliversAPublishedApprovalToTheOwningNode() throws Exception {
+        var bus = new CapturingBroadcaster();
         var parked = park(nodeA, "apr-relay");
+        var relay = ClusterApprovalRelay.forApplication(application(bus, "true"),
+                        message -> nodeA.resolve(message) == ApprovalRegistry.ResolveResult.RESOLVED)
+                .orElseThrow(() -> new AssertionError("atmosphere.ai.approval.cluster-relay=true must install it"));
 
-        assertTrue(ClusterApprovalRelay.install(broadcaster.factory(),
-                        message -> nodeA.resolve(message) == ApprovalRegistry.ResolveResult.RESOLVED),
-                "install must report success when a broadcaster is available");
-        assertTrue(ClusterApprovalRelay.isInstalled());
-
-        assertTrue(ClusterApprovalRelay.publish("/__approval/apr-relay/approve"),
+        assertTrue(relay.publish("/__approval/apr-relay/approve"),
                 "an approval must reach the cluster channel");
-        broadcaster.deliverLast();
+        bus.deliverLast();
 
         assertTrue(parked.get(5, TimeUnit.SECONDS).approved(),
                 "the relay's own listener must complete the parked future");
     }
 
     @Test
-    void uninstallRemovesTheListenerSoAReinstallCannotDoubleResolve() {
-        var broadcaster = new CapturingBroadcaster();
-        ClusterApprovalRelay.install(broadcaster.factory(), message -> true);
-        assertEquals(1, broadcaster.listeners.size(), "one listener after install");
+    void anApplicationGetsOneRelayAndItsShutdownRemovesIt() {
+        var bus = new CapturingBroadcaster();
+        var config = application(bus, "true");
+        var relay = ClusterApprovalRelay.forApplication(config, message -> true).orElseThrow();
+        assertEquals(relay, ClusterApprovalRelay.forApplication(config, message -> true).orElseThrow(),
+                "every request of the application must get the same relay");
+        assertEquals(1, bus.listeners.size(),
+                "a second lookup must not stack a second listener, or one message would resolve twice");
 
-        // Installing twice must replace, not stack — otherwise one message
-        // would be resolved once per stale registration.
-        ClusterApprovalRelay.install(broadcaster.factory(), message -> true);
-        assertEquals(1, broadcaster.listeners.size(),
-                "a re-install must replace the previous listener, not stack on it");
+        config.framework().destroy();
 
-        ClusterApprovalRelay.uninstall();
-        assertEquals(0, broadcaster.listeners.size(),
+        assertTrue(relay.isClosed());
+        assertEquals(0, bus.listeners.size(),
                 "registration must have a symmetric removal (Invariant #1)");
-        assertFalse(ClusterApprovalRelay.isInstalled());
+        assertFalse(relay.publish("/__approval/apr-4/approve"), "a closed relay publishes nothing");
+        assertTrue(ClusterApprovalRelay.forApplication(config, message -> true).isEmpty(),
+                "a destroyed application has no relay");
+    }
+
+    @Test
+    void twoApplicationsInOneJvmDoNotShareARelay() {
+        var busOn = new CapturingBroadcaster();
+        var busOff = new CapturingBroadcaster();
+        var on = ClusterApprovalRelay.forApplication(application(busOn, "true"), message -> true);
+        var off = ClusterApprovalRelay.forApplication(application(busOff, null), message -> true);
+
+        assertTrue(on.isPresent());
+        assertTrue(off.isEmpty(), "one application turning the relay on must not turn it on for another");
+        assertEquals(0, busOff.listeners.size());
     }
 
     /**

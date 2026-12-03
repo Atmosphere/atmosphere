@@ -581,6 +581,12 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     @Override
     public void onRequest(AtmosphereResource resource) throws IOException {
         var method = resource.getRequest().getMethod();
+        // The node that parks an approval must listen for answers relayed from
+        // other nodes, and it served the prompt that parked it: install the
+        // application's relay here (a no-op unless the application turns it on,
+        // and once per application).
+        org.atmosphere.ai.approval.ClusterApprovalRelay.forApplication(
+                resource.getAtmosphereConfig(), AiStreamingSession::tryResolveAnySession);
 
         // WebSocket frames arrive as POST requests via SimpleHttpProtocol; the framework
         // creates a temporary resource for each frame with the handler's default
@@ -1251,7 +1257,10 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             // the owner completes the future. A no-op unless the relay is
             // installed, and the message is never re-published by a receiving
             // node, so an id nobody owns cannot bounce around the cluster.
-            if (org.atmosphere.ai.approval.ClusterApprovalRelay.publish(userMessage)) {
+            if (org.atmosphere.ai.approval.ClusterApprovalRelay.forApplication(
+                            resource.getAtmosphereConfig(), AiStreamingSession::tryResolveAnySession)
+                    .map(relay -> relay.publish(userMessage))
+                    .orElse(false)) {
                 logger.debug("Approval not local to resource {}; relayed to the cluster",
                         resource.uuid());
                 return true;
