@@ -83,7 +83,7 @@ quarkus.atmosphere.packages=com.example
 
 - Java 21+
 - Quarkus 3.39.5+, the version it is built and tested against
-- `quarkus-langchain4j` 1.9.x (Quarkiverse)
+- `quarkus-langchain4j` 1.11.x (Quarkiverse)
 - `atmosphere-quarkus-extension` (a separate dependency: it serves the Atmosphere
   mapping and produces the application's `AiEnvironment`)
 

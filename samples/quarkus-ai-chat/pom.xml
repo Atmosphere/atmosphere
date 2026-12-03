@@ -19,6 +19,13 @@
 
     <properties>
         <maven.deploy.skip>true</maven.deploy.skip>
+        <!-- Which Atmosphere Quarkus line the sample builds against: the default is the
+             Quarkus 3 line (atmosphere-quarkus-*); the quarkus4 profile below switches
+             to atmosphere-quarkus4-* together with the versions Quarkus 4 ships. -->
+        <atmosphere.quarkus>quarkus</atmosphere.quarkus>
+        <sample.netty.version>4.1.138.Final</sample.netty.version>
+        <sample.brotli4j.version>1.23.0</sample.brotli4j.version>
+        <sample.opentelemetry.version>1.62.0</sample.opentelemetry.version>
     </properties>
 
     <dependencyManagement>
@@ -35,7 +42,7 @@
             <dependency>
                 <groupId>io.netty</groupId>
                 <artifactId>netty-bom</artifactId>
-                <version>4.1.138.Final</version>
+                <version>${sample.netty.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
@@ -50,37 +57,37 @@
             <dependency>
                 <groupId>com.aayushatharva.brotli4j</groupId>
                 <artifactId>brotli4j</artifactId>
-                <version>1.23.0</version>
+                <version>${sample.brotli4j.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.aayushatharva.brotli4j</groupId>
                 <artifactId>service</artifactId>
-                <version>1.23.0</version>
+                <version>${sample.brotli4j.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.aayushatharva.brotli4j</groupId>
                 <artifactId>native-linux-x86_64</artifactId>
-                <version>1.23.0</version>
+                <version>${sample.brotli4j.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.aayushatharva.brotli4j</groupId>
                 <artifactId>native-linux-aarch64</artifactId>
-                <version>1.23.0</version>
+                <version>${sample.brotli4j.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.aayushatharva.brotli4j</groupId>
                 <artifactId>native-osx-x86_64</artifactId>
-                <version>1.23.0</version>
+                <version>${sample.brotli4j.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.aayushatharva.brotli4j</groupId>
                 <artifactId>native-osx-aarch64</artifactId>
-                <version>1.23.0</version>
+                <version>${sample.brotli4j.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.aayushatharva.brotli4j</groupId>
                 <artifactId>native-windows-x86_64</artifactId>
-                <version>1.23.0</version>
+                <version>${sample.brotli4j.version}</version>
             </dependency>
             <dependency>
                 <groupId>io.quarkus</groupId>
@@ -112,17 +119,17 @@
             <dependency>
                 <groupId>io.opentelemetry</groupId>
                 <artifactId>opentelemetry-api</artifactId>
-                <version>1.62.0</version>
+                <version>${sample.opentelemetry.version}</version>
             </dependency>
             <dependency>
                 <groupId>io.opentelemetry</groupId>
                 <artifactId>opentelemetry-common</artifactId>
-                <version>1.62.0</version>
+                <version>${sample.opentelemetry.version}</version>
             </dependency>
             <dependency>
                 <groupId>io.opentelemetry</groupId>
                 <artifactId>opentelemetry-context</artifactId>
-                <version>1.62.0</version>
+                <version>${sample.opentelemetry.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>
@@ -131,7 +138,7 @@
         <!-- Atmosphere core Quarkus extension (servlet + WebSocket plumbing) -->
         <dependency>
             <groupId>org.atmosphere</groupId>
-            <artifactId>atmosphere-quarkus-extension</artifactId>
+            <artifactId>atmosphere-${atmosphere.quarkus}-extension</artifactId>
         </dependency>
 
         <!-- AI module brings the @AiEndpoint pipeline. The Quarkus extension's
@@ -156,14 +163,14 @@
              the browser. -->
         <dependency>
             <groupId>org.atmosphere</groupId>
-            <artifactId>atmosphere-quarkus-admin-extension</artifactId>
+            <artifactId>atmosphere-${atmosphere.quarkus}-admin-extension</artifactId>
         </dependency>
 
         <!-- atmosphere-langchain4j provides the LangChain4jAgentRuntime SPI; the
              quarkus-langchain4j bridge wires Quarkus L4j's StreamingChatModel into it. -->
         <dependency>
             <groupId>org.atmosphere</groupId>
-            <artifactId>atmosphere-quarkus-langchain4j</artifactId>
+            <artifactId>atmosphere-${atmosphere.quarkus}-langchain4j</artifactId>
         </dependency>
 
         <!-- Atmosphere gRPC transport (Quarkus extension). Adds a Netty-backed
@@ -178,7 +185,7 @@
              section for a grpcurl walkthrough. -->
         <dependency>
             <groupId>org.atmosphere</groupId>
-            <artifactId>atmosphere-quarkus-grpc</artifactId>
+            <artifactId>atmosphere-${atmosphere.quarkus}-grpc</artifactId>
         </dependency>
 
         <!-- Quarkus LangChain4j OpenAI-compatible model — Atmosphere reads
@@ -250,6 +257,22 @@
     </build>
 
     <profiles>
+        <profile>
+            <!-- Builds the sample on the Quarkus 4 line: atmosphere-quarkus4-* and the
+                 versions quarkus-bom-4.0.1.pom ships (Netty 4.2.20.Final, brotli4j 1.24.0, JUnit 6.1.3, the CDI 5 API under its relocated coordinate, OpenTelemetry 1.67.0, and quarkus-langchain4j 2.0.0, its Quarkus 4 line). -->
+            <id>quarkus4</id>
+            <properties>
+                <quarkus.version>4.0.1</quarkus.version>
+                <atmosphere.quarkus>quarkus4</atmosphere.quarkus>
+                <sample.netty.version>4.2.20.Final</sample.netty.version>
+                <sample.brotli4j.version>1.24.0</sample.brotli4j.version>
+                <sample.opentelemetry.version>1.67.0</sample.opentelemetry.version>
+                <quarkus-langchain4j.version>2.0.0</quarkus-langchain4j.version>
+                <langchain4j.version>1.24.0</langchain4j.version>
+                <junit-jupiter.version>6.1.3</junit-jupiter.version>
+                <jakarta-enterprise-cdi-api.version>5.0.0</jakarta-enterprise-cdi-api.version>
+            </properties>
+        </profile>
         <profile>
             <id>native</id>
             <activation>

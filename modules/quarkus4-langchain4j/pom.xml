@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/maven-v4_0_0.xsd">
+    <parent>
+        <groupId>org.atmosphere</groupId>
+        <artifactId>atmosphere-project</artifactId>
+        <version>4.0.79-SNAPSHOT</version>
+        <relativePath>../../pom.xml</relativePath>
+    </parent>
+
+    <modelVersion>4.0.0</modelVersion>
+    <artifactId>atmosphere-quarkus4-langchain4j-parent</artifactId>
+    <packaging>pom</packaging>
+    <name>atmosphere-quarkus4-langchain4j-parent</name>
+    <description>Quarkus extension that bridges Quarkus LangChain4j's CDI-managed ChatModel beans into Atmosphere's LangChain4jAgentRuntime.</description>
+    <url>https://github.com/Atmosphere/atmosphere</url>
+
+    <properties>
+        <quarkus.version>4.0.1</quarkus.version>
+        <netty.version>4.2.20.Final</netty.version>
+        <!-- Quarkus 4's test harness (QuarkusExtensionTest) is built against JUnit 6, the
+             6.1.3 quarkus-bom-4.0.1 manages; the root POM's direct JUnit 5 test
+             dependencies would otherwise win. -->
+        <junit-jupiter.version>6.1.3</junit-jupiter.version>
+        <!-- The root POM pins jakarta.enterprise:jakarta.enterprise.cdi-api to 4.1.0, and a
+             direct dependencyManagement entry beats the imported quarkus-bom. Quarkus 4
+             manages that coordinate at 5.0.0, a relocation to jakarta.cdi:jakarta.cdi-api:
+             at 4.1.0 the CDI 4.1 Bean interface (no isReserve()) shadows CDI 5's, which
+             ArC 4 calls. quarkus-security 2.3.2 brings the coordinate in. -->
+        <jakarta-enterprise-cdi-api.version>5.0.0</jakarta-enterprise-cdi-api.version>
+        <!-- The quarkus-langchain4j line built for Quarkus 4 (1.x targets Quarkus 3 and Jackson 2). -->
+        <quarkus-langchain4j.version>2.0.0</quarkus-langchain4j.version>
+        <!-- The langchain4j quarkus-langchain4j 2.0.0 is built on (its parent POM's
+             langchain4j.version); the root POM's 1.21.0 lacks classes 2.0.0 loads. -->
+        <langchain4j.version>1.24.0</langchain4j.version>
+    </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <!-- Netty BOM pinned to 4.2.20.Final, the version Quarkus 4.0.1
+                 ships (verified against quarkus-bom-4.0.1.pom). Imported BEFORE
+                 quarkus-bom so this floor wins over transitive drift: Maven
+                 dependencyManagement is first-declared-wins for imported BOMs. -->
+            <dependency>
+                <groupId>io.netty</groupId>
+                <artifactId>netty-bom</artifactId>
+                <version>${netty.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>io.quarkus</groupId>
+                <artifactId>quarkus-bom</artifactId>
+                <version>${quarkus.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <modules>
+        <module>runtime</module>
+        <module>deployment</module>
+    </modules>
+</project>

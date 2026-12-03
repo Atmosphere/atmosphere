@@ -19,6 +19,13 @@
 
     <properties>
         <maven.deploy.skip>true</maven.deploy.skip>
+        <!-- Which Atmosphere Quarkus line the sample builds against: the default is the
+             Quarkus 3 line (atmosphere-quarkus-*); the quarkus4 profile below switches
+             to atmosphere-quarkus4-* together with the versions Quarkus 4 ships. -->
+        <atmosphere.quarkus>quarkus</atmosphere.quarkus>
+        <sample.netty.version>4.1.138.Final</sample.netty.version>
+        <sample.brotli4j.version>1.23.0</sample.brotli4j.version>
+        <sample.jackson.version>${jackson.version}</sample.jackson.version>
     </properties>
 
     <dependencyManagement>
@@ -35,7 +42,7 @@
             <dependency>
                 <groupId>io.netty</groupId>
                 <artifactId>netty-bom</artifactId>
-                <version>4.1.138.Final</version>
+                <version>${sample.netty.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
@@ -50,37 +57,37 @@
             <dependency>
                 <groupId>com.aayushatharva.brotli4j</groupId>
                 <artifactId>brotli4j</artifactId>
-                <version>1.23.0</version>
+                <version>${sample.brotli4j.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.aayushatharva.brotli4j</groupId>
                 <artifactId>service</artifactId>
-                <version>1.23.0</version>
+                <version>${sample.brotli4j.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.aayushatharva.brotli4j</groupId>
                 <artifactId>native-linux-x86_64</artifactId>
-                <version>1.23.0</version>
+                <version>${sample.brotli4j.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.aayushatharva.brotli4j</groupId>
                 <artifactId>native-linux-aarch64</artifactId>
-                <version>1.23.0</version>
+                <version>${sample.brotli4j.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.aayushatharva.brotli4j</groupId>
                 <artifactId>native-osx-x86_64</artifactId>
-                <version>1.23.0</version>
+                <version>${sample.brotli4j.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.aayushatharva.brotli4j</groupId>
                 <artifactId>native-osx-aarch64</artifactId>
-                <version>1.23.0</version>
+                <version>${sample.brotli4j.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.aayushatharva.brotli4j</groupId>
                 <artifactId>native-windows-x86_64</artifactId>
-                <version>1.23.0</version>
+                <version>${sample.brotli4j.version}</version>
             </dependency>
             <!-- This sample uses the OTel API alone, with no SDK or instrumentation, so
                  the trio can follow the root POM, above the 1.62.0 of quarkus-bom. -->
@@ -112,7 +119,7 @@
     <dependencies>
         <dependency>
             <groupId>org.atmosphere</groupId>
-            <artifactId>atmosphere-quarkus-extension</artifactId>
+            <artifactId>atmosphere-${atmosphere.quarkus}-extension</artifactId>
         </dependency>
 
         <dependency>
@@ -129,6 +136,16 @@
             <groupId>io.quarkus</groupId>
             <artifactId>quarkus-jackson</artifactId>
         </dependency>
+        <!-- JacksonEncoder / JacksonDecoder use Jackson 3 (tools.jackson), the JSON
+             line atmosphere-runtime is built on. quarkus-jackson brings Jackson 2 on
+             Quarkus 3 and Jackson 3 on Quarkus 4, so the sample declares its own.
+             The version follows the Quarkus line: quarkus-bom-3.39.5 manages no Jackson 3,
+             quarkus-bom-4.0.1 manages 3.1.8 (see the quarkus4 profile). -->
+        <dependency>
+            <groupId>tools.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+            <version>${sample.jackson.version}</version>
+        </dependency>
 
         <!-- Admin control plane dashboard (separate extension).
              The admin module has optional deps on ai, agent, coordinator, a2a,
@@ -136,7 +153,7 @@
              classpath, so these must be present to avoid NoClassDefFoundError. -->
         <dependency>
             <groupId>org.atmosphere</groupId>
-            <artifactId>atmosphere-quarkus-admin-extension</artifactId>
+            <artifactId>atmosphere-${atmosphere.quarkus}-admin-extension</artifactId>
         </dependency>
         <dependency>
             <groupId>org.atmosphere</groupId>
@@ -199,6 +216,20 @@
     </build>
 
     <profiles>
+        <profile>
+            <!-- Builds the sample on the Quarkus 4 line: atmosphere-quarkus4-* and the
+                 versions quarkus-bom-4.0.1.pom ships (Netty 4.2.20.Final, brotli4j 1.24.0, JUnit 6.1.3, the CDI 5 API under its relocated coordinate). -->
+            <id>quarkus4</id>
+            <properties>
+                <quarkus.version>4.0.1</quarkus.version>
+                <atmosphere.quarkus>quarkus4</atmosphere.quarkus>
+                <sample.netty.version>4.2.20.Final</sample.netty.version>
+                <sample.brotli4j.version>1.24.0</sample.brotli4j.version>
+                <sample.jackson.version>3.1.8</sample.jackson.version>
+                <junit-jupiter.version>6.1.3</junit-jupiter.version>
+                <jakarta-enterprise-cdi-api.version>5.0.0</jakarta-enterprise-cdi-api.version>
+            </properties>
+        </profile>
         <profile>
             <id>native</id>
             <activation>

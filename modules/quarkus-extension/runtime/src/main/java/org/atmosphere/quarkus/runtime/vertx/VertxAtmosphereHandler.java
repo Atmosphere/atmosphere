@@ -203,6 +203,17 @@ public final class VertxAtmosphereHandler implements Handler<RoutingContext> {
                 threads.newThread(cancel).start();
             }
         });
+        // A response that fails before the server completed it is gone as well. An HTTP/2
+        // client that cancels resets its stream, and Vert.x reports the reset here: on
+        // Quarkus 4.0.1 a NullPointerException in quarkus-micrometer's
+        // VertxHttpServerMetrics.requestReset is raised first and the close handler above
+        // never runs, so without this the parked request would wait for its timeout.
+        rc.response().exceptionHandler(t -> {
+            logger.trace("Response for {} failed", rc.request().path(), t);
+            if (!nativeResponse.completedByServer()) {
+                threads.newThread(cancel).start();
+            }
+        });
         if (rc.response().closed() && !nativeResponse.completedByServer()) {
             threads.newThread(cancel).start();
         }

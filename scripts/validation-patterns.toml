@@ -505,19 +505,37 @@ sites = 1
 reason = "a context without the AiEnvironment bean"
 
 [[ai_application_state.allowed]]
-file = "AdminProducer.java"
+file = "quarkus-admin-extension/runtime/src/main/java/org/atmosphere/quarkus/admin/runtime/AdminProducer.java"
 pattern = '^\.orElseGet\(org\.atmosphere\.ai\.AiEnvironment::current\)\)\);$'
 sites = 1
 reason = "Quarkus admin report for a framework with no environment attached"
 
 [[ai_application_state.allowed]]
-file = "quarkus/runtime/AiKnobBridge.java"
+file = "quarkus4-admin-extension/runtime/src/main/java/org/atmosphere/quarkus/admin/runtime/AdminProducer.java"
+pattern = '^\.orElseGet\(org\.atmosphere\.ai\.AiEnvironment::current\)\)\);$'
+sites = 1
+reason = "Quarkus admin report for a framework with no environment attached"
+
+[[ai_application_state.allowed]]
+file = "quarkus-extension/runtime/src/main/java/org/atmosphere/quarkus/runtime/AiKnobBridge.java"
 pattern = '^\.orElseGet\(AiEnvironment::current\)\);$'
 sites = 1
 reason = "startup check of a framework with no environment attached"
 
 [[ai_application_state.allowed]]
-file = "quarkus/runtime/AiKnobBridge.java"
+file = "quarkus4-extension/runtime/src/main/java/org/atmosphere/quarkus/runtime/AiKnobBridge.java"
+pattern = '^\.orElseGet\(AiEnvironment::current\)\);$'
+sites = 1
+reason = "startup check of a framework with no environment attached"
+
+[[ai_application_state.allowed]]
+file = "quarkus-extension/runtime/src/main/java/org/atmosphere/quarkus/runtime/AiKnobBridge.java"
+pattern = '^verifyRuntimeSelection\(AiEnvironment\.current\(\)\);$'
+sites = 1
+reason = "the public no-argument AtmosphereBootstrap.verifyAiRuntimeSelection(), for a caller with no framework"
+
+[[ai_application_state.allowed]]
+file = "quarkus4-extension/runtime/src/main/java/org/atmosphere/quarkus/runtime/AiKnobBridge.java"
 pattern = '^verifyRuntimeSelection\(AiEnvironment\.current\(\)\);$'
 sites = 1
 reason = "the public no-argument AtmosphereBootstrap.verifyAiRuntimeSelection(), for a caller with no framework"

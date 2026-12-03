@@ -57,6 +57,9 @@ HandlesTypes
 # ── Quarkus ──
 BuildStep
 DefaultBean
+# CDI 5 (jakarta.cdi-api 5.0.0) and Jakarta Annotations: the Quarkus 4 line's default beans
+Reserve
+Priority
 
 # ── JMH (benchmark docs) ──
 Measurement

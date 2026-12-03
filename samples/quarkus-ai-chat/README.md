@@ -21,6 +21,10 @@ mvn quarkus:dev
 Open http://localhost:18810/ — type a message, watch the assistant stream a
 reply token-by-token.
 
+The sample builds on Quarkus 3 by default. `mvn quarkus:dev -Pquarkus4` (or
+`mvn package -Pquarkus4`) builds it on Quarkus 4.0.1 with the
+`atmosphere-quarkus4-*` extensions and quarkus-langchain4j 2.0.0.
+
 To swap providers, override the application properties:
 
 ```bash

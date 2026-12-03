@@ -58,6 +58,13 @@ def pom_prop(name):
     m = re.search(rf"<{re.escape(name)}>([^<]+)</{re.escape(name)}>", pom)
     return m.group(1) if m else None
 
+def module_prop(path, name):
+    f = Path(path)
+    if not f.exists():
+        return None
+    m = re.search(rf"<{re.escape(name)}>([^<]+)</{re.escape(name)}>", f.read_text())
+    return m.group(1) if m else None
+
 pkg_version = None
 pkg = Path("atmosphere.js/package.json")
 if pkg.exists():
@@ -68,7 +75,10 @@ if pkg.exists():
 # semver. (?!...) guards keep "Spring AI Alibaba" from matching "Spring AI"
 # — though both are excluded here, the pattern style is kept for clarity.
 TRACKED = {
-    r"Quarkus": pom_prop("quarkus.version"),
+    # Two Quarkus lines ship: the root pin (atmosphere-quarkus-*) and the Quarkus 4
+    # line's own pin (atmosphere-quarkus4-*); prose may name either.
+    r"Quarkus": tuple(v for v in (pom_prop("quarkus.version"),
+                                  module_prop("modules/quarkus4-extension/pom.xml", "quarkus.version")) if v),
     r"Embabel(?: Agent(?: API)?)?": pom_prop("embabel.version"),
     r"Koog": pom_prop("koog.version"),
     r"LangChain4j": pom_prop("langchain4j.version"),
@@ -117,6 +127,7 @@ for label, current in TRACKED.items():
         print(f"validate-doc-version-alignment.sh: no source-of-truth version for /{label}/ — skipping", file=sys.stderr)
         continue
     rx = re.compile(rf"{label}\s+`?v?({SEMVER})")
+    currents = current if isinstance(current, tuple) else (current,)
     for f, is_site in entries:
         if any(s in f for s in SKIP_SUBSTR):
             continue
@@ -127,7 +138,7 @@ for label, current in TRACKED.items():
         for line_no, line in enumerate(text.splitlines(), 1):
             for m in rx.finditer(line):
                 found = m.group(1)
-                if found == current:
+                if found in currents:
                     continue
                 record = f"{f}:{line_no}: {m.group(0)}"
                 if allowed(record):
@@ -136,7 +147,7 @@ for label, current in TRACKED.items():
                 tag = "[advisory/site] " if is_site else ""
                 print(
                     f"validate-doc-version-alignment.sh: {tag}{f}:{line_no} names "
-                    f"'{clean} {found}' but the pinned version is {current}",
+                    f"'{clean} {found}' but the pinned version is {' or '.join(currents)}",
                     file=sys.stderr,
                 )
                 print(f"    line: {line.strip()}", file=sys.stderr)

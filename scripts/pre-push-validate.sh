@@ -95,6 +95,10 @@ run_incremental_scoped() {
             echo "Pre-installing Quarkus deployment artifact for extension-test bootstrap."
             ./mvnw install -B -ntp -pl modules/quarkus-extension/deployment -am -DskipTests
             ;;
+        *,modules/quarkus4-extension/deployment,*|*,modules/quarkus4-admin-extension/deployment,*)
+            echo "Pre-installing Quarkus 4 deployment artifact for extension-test bootstrap."
+            ./mvnw install -B -ntp -pl modules/quarkus4-extension/deployment -am -DskipTests
+            ;;
     esac
 
     # Profile-gated modules are not in the default reactor, so passing them to
@@ -622,6 +626,9 @@ if [ "$DRY_RUN" = true ]; then
         case ",$PL_LIST," in
             *,modules/quarkus-extension/deployment,*|*,modules/quarkus-admin-extension/deployment,*)
                 echo "  preinstall              : ./mvnw install -B -ntp -pl modules/quarkus-extension/deployment -am -DskipTests"
+                ;;
+            *,modules/quarkus4-extension/deployment,*|*,modules/quarkus4-admin-extension/deployment,*)
+                echo "  preinstall              : ./mvnw install -B -ntp -pl modules/quarkus4-extension/deployment -am -DskipTests"
                 ;;
         esac
         echo "  maven command           : ./mvnw install -B -ntp -pl $PL_LIST -am $TEST_GROUPS"

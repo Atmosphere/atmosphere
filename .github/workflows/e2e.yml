@@ -44,6 +44,23 @@ jobs:
         SB_SAMPLES=$(ls -d samples/spring-boot-*/pom.xml | sed 's|/pom.xml||' | paste -sd, -)
         ./mvnw -B package -DskipTests -Dgpg.skip=true -Pspring-boot3 -pl "$SB_SAMPLES"
 
+    # The leg pairs the framework generations: SB4 runs the Quarkus samples on the
+    # Quarkus 4 line (atmosphere-quarkus4-*, -Pquarkus4), SB3 keeps them on the
+    # Quarkus 3 line, so every quarkus-chat / quarkus-ai-chat / admin-quarkus spec
+    # runs against both lines.
+    - name: Rebuild Quarkus samples on Quarkus 4
+      if: matrix.spring-boot-version == 4
+      run: |
+        ./mvnw -B package -DskipTests -Dgpg.skip=true -Pquarkus4 -pl samples/quarkus-chat,samples/quarkus-ai-chat
+        # The specs boot target/quarkus-app: fail here if it is not the Quarkus 4 line.
+        for s in quarkus-chat quarkus-ai-chat; do
+          ls samples/$s/target/quarkus-app/lib/main/org.atmosphere.atmosphere-quarkus4-extension-*.jar >/dev/null \
+            || { echo "::error::samples/$s was not packaged on the Quarkus 4 line"; exit 1; }
+          if ls samples/$s/target/quarkus-app/lib/main/org.atmosphere.atmosphere-quarkus-extension-*.jar >/dev/null 2>&1; then
+            echo "::error::samples/$s packages the Quarkus 3 extension too"; exit 1
+          fi
+        done
+
     # mcp-client boots spring-boot-personal-assistant twice: the default
     # (Built-in runtime) jar in target/, and this -Pruntime-langchain4j variant,
     # which the profile builds into target/runtime-langchain4j so it never

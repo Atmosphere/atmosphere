@@ -53,7 +53,7 @@ jobs:
       run: ./scripts/e2e-coverage-map.sh
 
   test-samples:
-    name: Test Sample - ${{ matrix.sample }} (SB${{ matrix.spring-boot-version }})
+    name: Test Sample - ${{ matrix.sample }} (${{ startsWith(matrix.sample, 'quarkus') && 'Quarkus ' || 'SB' }}${{ matrix.spring-boot-version }})
     runs-on: ubuntu-latest
 
     strategy:
@@ -86,11 +86,13 @@ jobs:
           # the sample leaves it out and LlmEndpointDefaultsBoot3Listener runs instead
           - sample: spring-boot-ai-tools
             spring-boot-version: 3
+          # The version axis is the framework generation: for a Quarkus sample 4 is the
+          # Quarkus 4 line (-Pquarkus4) and 3 the Quarkus 3 line (no profile)
+          - sample: quarkus-chat
+            spring-boot-version: 3
         exclude:
           # Non-Spring-Boot samples don't need the SB version axis
           - sample: chat
-            spring-boot-version: 3
-          - sample: quarkus-chat
             spring-boot-version: 3
           - sample: embedded-jetty-websocket-chat
             spring-boot-version: 3
@@ -112,10 +114,10 @@ jobs:
       run: ./mvnw -B install -DskipTests -Dgpg.skip=true
 
     - name: Build Sample - ${{ matrix.sample }}
-      run: ./mvnw -B package -DskipTests -Dgpg.skip=true -pl samples/${{ matrix.sample }} ${{ matrix.spring-boot-version == 3 && '-Pspring-boot3' || '' }}
+      run: ./mvnw -B package -DskipTests -Dgpg.skip=true -pl samples/${{ matrix.sample }} ${{ matrix.spring-boot-version == 3 && startsWith(matrix.sample, 'spring-boot') && '-Pspring-boot3' || '' }}${{ matrix.spring-boot-version == 4 && startsWith(matrix.sample, 'quarkus') && '-Pquarkus4' || '' }}
 
     - name: Test Sample - ${{ matrix.sample }}
-      run: ./mvnw -B test -Dgpg.skip=true -pl samples/${{ matrix.sample }} ${{ matrix.spring-boot-version == 3 && '-Pspring-boot3' || '' }}
+      run: ./mvnw -B test -Dgpg.skip=true -pl samples/${{ matrix.sample }} ${{ matrix.spring-boot-version == 3 && startsWith(matrix.sample, 'spring-boot') && '-Pspring-boot3' || '' }}${{ matrix.spring-boot-version == 4 && startsWith(matrix.sample, 'quarkus') && '-Pquarkus4' || '' }}
       # embedded-jetty-websocket-chat has no tests (standalone demo app)
       if: matrix.sample != 'embedded-jetty-websocket-chat'
       env:

@@ -78,9 +78,10 @@ atmosphere/
 ├── modules/
 │   ├── cpr/                       (atmosphere-runtime - core framework)
 │   ├── spring-boot-starter/       (Spring Boot 4.0 integration)
-│   └── quarkus-extension/         (Quarkus 3.21+ integration)
-│       ├── runtime/
-│       └── deployment/
+│   ├── quarkus-extension/         (Quarkus 3.21+ integration)
+│   │   ├── runtime/
+│   │   └── deployment/
+│   └── quarkus4-extension/        (Quarkus 4 integration, same layout)
 ├── samples/
 │   ├── chat/                      (Jetty embedded sample)
 │   ├── embedded-jetty-websocket-chat/
@@ -97,6 +98,8 @@ atmosphere/
 | Spring Boot | `atmosphere-spring-boot-starter` | Spring Boot 4.0 auto-configuration |
 | Quarkus Runtime | `atmosphere-quarkus-extension` | Quarkus 3.21+ runtime |
 | Quarkus Deployment | `atmosphere-quarkus-extension-deployment` | Quarkus build-time processing |
+| Quarkus 4 Runtime | `atmosphere-quarkus4-extension` | Quarkus 4 runtime |
+| Quarkus 4 Deployment | `atmosphere-quarkus4-extension-deployment` | Quarkus 4 build-time processing |
 
 ## Writing Code
 
@@ -336,7 +339,8 @@ This frees up runners for the new push. Without this, stale queued runs accumula
 - Override parent POM's SLF4J/Logback versions for Spring Boot 4 compatibility
 
 ## Quarkus Extension Notes
-- Target: Quarkus 3.21+ (tested on 3.39.5)
+- Two lines, like the Spring Boot starters: `modules/quarkus-*` (`atmosphere-quarkus-*`) targets Quarkus 3.21+ (tested on 3.39.5); `modules/quarkus4-*` (`atmosphere-quarkus4-*`) targets Quarkus 4 (tested on 4.0.1). Same packages and config keys; a fix to one line goes to the other. The samples build on Quarkus 3 by default and on Quarkus 4 with `-Pquarkus4`
+- The Quarkus 4 line overrides `junit-jupiter.version` to 6.1.3 (Quarkus 4's `QuarkusExtensionTest` needs JUnit 6) overrides `jakarta-enterprise-cdi-api.version` to 5.0.0 (the root POM's 4.1.0 pin would shadow CDI 5), and uses CDI 5 `@Reserve` + `@Priority(0)` instead of ArC's `@DefaultBean` (a reserve is selected only with a priority)
 - `quarkus.atmosphere.container=vertx` serves the Atmosphere mapping from a Vert.x route (BlockingIOCometSupport on virtual threads, Vert.x WebSocket); default `servlet` — see `modules/quarkus-extension/README.md`
 - Config prefix: `quarkus.atmosphere.*`
 - `loadOnStartup` must be > 0 (Quarkus skips if <=0)

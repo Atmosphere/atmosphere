@@ -68,6 +68,10 @@
         <module>quarkus-admin-extension</module>
         <module>quarkus-grpc</module>
         <module>quarkus-langchain4j</module>
+        <module>quarkus4-extension</module>
+        <module>quarkus4-admin-extension</module>
+        <module>quarkus4-grpc</module>
+        <module>quarkus4-langchain4j</module>
         <module>wasync</module>
         <module>skills</module>
     </modules>

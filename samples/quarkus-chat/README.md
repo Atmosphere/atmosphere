@@ -78,6 +78,9 @@ java -jar target/quarkus-app/quarkus-run.jar
 # Dev mode (live reload)
 mvn quarkus:dev
 
+# On Quarkus 4 (atmosphere-quarkus4-* and the Quarkus 4.0.1 BOM)
+mvn clean package -Pquarkus4
+
 # Native image (requires GraalVM JDK 21+ or Mandrel)
 mvn clean package -Pnative
 ./target/atmosphere-quarkus-chat-*-runner
@@ -167,7 +170,7 @@ Registration is a union across providers — no provider can suppress another's 
 
 ```
 quarkus-chat/
-├── pom.xml                                  # Quarkus 3.39.5 BOM
+├── pom.xml                                  # Quarkus 3.39.5 BOM (4.0.1 with -Pquarkus4)
 └── src/main/
     ├── java/org/atmosphere/samples/quarkus/chat/
     │   ├── Chat.java                        # @ManagedService handler
