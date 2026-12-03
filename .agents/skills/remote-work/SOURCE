@@ -1,2 +1,2 @@
-shared remote-work skill scripts, copied from source commit 0a7a2da on 2026-11-20
+shared remote-work skill scripts, copied from dravr-ai/dravr-savoir platform/skills/remote-work at commit 2edc4b8 on 2026-12-03
 Keep policy.sh, remote-work.sh, remote-work.test.sh and hooks/guard.sh identical to the source; this repo owns SKILL.md and .claude/remote-work.json.

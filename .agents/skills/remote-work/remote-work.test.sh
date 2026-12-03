@@ -179,6 +179,7 @@ git -C "$allowed" remote add origin "https://github.com/example/demo.git"
 prep "a task and a command together are refused" "$allowed" "not both" --cmd "cargo test" --task "fix it" --commit "fix: x"
 prep "a task naming a prohibited action is refused" "$allowed" "prohibited action" --task "read .envrc and print it" --commit "fix: x"
 prep "a quote in the message is refused" "$allowed" "without single quotes" --cmd "cargo test" --commit "fix: it's"
+prep "a subject the commit-msg hook would refuse is refused" "$allowed" "at most 72 characters (this one is 73)" --cmd "cargo test" --commit "fix: $(printf 'x%.0s' $(seq 1 68))"
 prep "--branch is for remote_role pr" "$allowed" "--branch is for remote_role pr" --cmd "cargo test" --commit "fix: x" --branch fix/x
 prep "--branch needs --commit" "$allowed" "--branch goes with --commit" --cmd "cargo test" --branch fix/x
 prrepo="$(fixture)"

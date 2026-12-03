@@ -51,6 +51,8 @@ set -euo pipefail
 # The prompt carries the diff inline; past this the request is too heavy to pass through a
 # session's context, and the policy's "fallback" (usually: push a branch, read CI) is the path.
 MAX_B64="${REMOTE_WORK_MAX_B64:-400000}"
+# The longest commit subject a run is given: the commit-msg hooks of these repos stop at 72.
+MAX_SUBJECT="${REMOTE_WORK_MAX_SUBJECT:-72}"
 
 die() { echo "remote-work: $*" >&2; exit 1; }
 
@@ -243,6 +245,9 @@ prepare() {
             *) die "this repo's policy makes cloud sessions verify-only (sessions.remote_role is \"$role\"): write the change here and send it with prepare for a VERDICT" ;;
         esac
         case "$message" in *"'"*|*$'\n'*) die "--commit takes a one-line message without single quotes" ;; esac
+        # The repo's commit-msg hook refuses a longer subject, in the cloud run and again at
+        # land: a run that did the work and then could not commit it is the cost (2026-11-23).
+        [ "${#message}" -le "$MAX_SUBJECT" ] || die "--commit takes a subject of at most $MAX_SUBJECT characters (this one is ${#message})"
         id="$(git remote get-url origin | sed -E 's#\.git$##; s#.*[/:]([^/]+)$#\1#')-$(date -u +%Y%m%d%H%M%S)"
         if [ "$role" = "pr" ]; then
             [ -n "$branch" ] || die "this repo delivers a run as a pull request: give --branch <type>/<summary>"
@@ -324,6 +329,16 @@ prepare() {
     git fetch -q origin main || die "git fetch origin main failed"
     local base
     base=$(git merge-base HEAD origin/main) || die "no merge-base with origin/main"
+    # A pushed branch already carries its own commits: start from where HEAD meets its upstream,
+    # so only the unpushed delta travels and a long branch stays under MAX_B64. The remote fetches
+    # the base by sha, which any pushed commit answers.
+    local upstream up_base
+    if upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null) \
+        && git fetch -q origin "${upstream#origin/}" 2>/dev/null \
+        && up_base=$(git merge-base HEAD "$upstream" 2>/dev/null) \
+        && git merge-base --is-ancestor "$base" "$up_base"; then
+        base=$up_base
+    fi
 
     local work patch_cmd sent_cmd
     work=$(mktemp -d)
