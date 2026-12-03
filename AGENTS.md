@@ -313,6 +313,8 @@ The script picks one of three modes from the diff:
 
 Independent of the mode, a pushed change to a root-owned Java source (`generator/**/*.java`, `scripts/**/*.java`) runs `./mvnw -B -ntp -q -N spotless:check` when the mode is not `full` (the full build already checks them), and any pushed `.java` file selects the architectural validation, which fails on a Java file outside every Spotless include. `--dry-run` prints the selected checks and the Maven command without running them.
 
+**The reactor build runs in a cloud session, not on the Mac** (the `remote-work` skill, like dravr-platform's clippy). `--dry-run` prints the push's `cloud build (--cmd)`; send it with `.claude/skills/remote-work/remote-work.sh prepare --cmd "<that command>"` and `RemoteTrigger`, then record the `VERDICT: CLEAN` with `scripts/remote-build-verdict.sh record <PATCH_SHA> "<that command>"`. The script then skips its reactor build when the recorded verdict covers `HEAD`'s tree and that command, and still runs every static gate. No record, or any mismatch, builds locally as before.
+
 The script stamps a marker in `.git/validation-passed` valid for 30 minutes. The pre-push hook checks the marker is fresh and matches the current commit. The marker lives in that checkout's git dir, so in a worktree it is per-worktree.
 
 **Always cancel previous GitHub Actions runs on the branch before pushing** to avoid runner congestion:

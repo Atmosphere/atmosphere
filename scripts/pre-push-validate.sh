@@ -630,6 +630,10 @@ if [ "$DRY_RUN" = true ]; then
     else
         echo "  maven command           : (none)"
     fi
+    case "$REACTOR_MODE" in
+        full) echo "  cloud build (--cmd)     : scripts/remote-build.sh full" ;;
+        incremental) echo "  cloud build (--cmd)     : scripts/remote-build.sh incremental $PL_LIST" ;;
+    esac
     echo "  committed files:"
     if [ -n "$CHANGED_FILES" ]; then
         echo "$CHANGED_FILES" | sed 's/^/    /'
@@ -653,9 +657,33 @@ fi
 
 
 # ---------------------------------------------------------------------------
-# Execute the reactor build.
+# Execute the reactor build — here, or not at all when a cloud session already
+# built this exact tree with the same command (the remote-work skill).
 # ---------------------------------------------------------------------------
+# The command a cloud session runs for this push (scripts/remote-build.sh). A
+# push touching the -Pperf benchmarks module has none: it builds here.
+CLOUD_SCOPE=""
 case "$REACTOR_MODE" in
+    full) CLOUD_SCOPE="scripts/remote-build.sh full" ;;
+    incremental)
+        case ",$PL_LIST," in
+            *,modules/benchmarks,*) ;;
+            *) CLOUD_SCOPE="scripts/remote-build.sh incremental $PL_LIST" ;;
+        esac
+        ;;
+esac
+if [ -n "$CLOUD_SCOPE" ] && COVERED=$(./scripts/remote-build-verdict.sh check "$CLOUD_SCOPE" 2>&1); then
+    echo "Reactor build skipped: $COVERED"
+    REACTOR_MODE="cloud"
+elif [ -n "$CLOUD_SCOPE" ]; then
+    echo "No cloud verdict for this tree ($COVERED): building here."
+    echo "  To build in a cloud session instead (the remote-work skill):"
+    echo "    .claude/skills/remote-work/remote-work.sh prepare --cmd \"$CLOUD_SCOPE\""
+    echo "  then record its VERDICT: CLEAN with scripts/remote-build-verdict.sh record."
+fi
+
+case "$REACTOR_MODE" in
+    cloud) ;;
     full)
         if [ "$FORCE_FULL" = true ]; then
             echo "Full build requested (--full flag)."

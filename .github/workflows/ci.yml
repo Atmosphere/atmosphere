@@ -58,6 +58,12 @@ jobs:
     - name: Prove the release issue labeller picks only fixed issues
       run: ./scripts/test-release-label-issues.sh
 
+    # pre-push-validate.sh skips its local reactor build when a recorded cloud
+    # VERDICT: CLEAN covers HEAD's tree and the build it would run. Prove a record
+    # covers exactly that tree and scope, and that any edit or other scope does not.
+    - name: Prove a recorded cloud verdict covers only its own tree and scope
+      run: ./scripts/test-remote-build-verdict.sh
+
     # The Playwright coverage gate lists the suite with Playwright itself
     # (`playwright test --list`, no browsers), so it needs the e2e module's
     # npm dependencies on the same Node the e2e legs use.

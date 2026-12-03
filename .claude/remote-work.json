@@ -11,6 +11,11 @@
       "pattern": "(^|[;&|(])[[:space:]]*(([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*|env|time|nice|timeout[[:space:]]+[0-9]+[smh]?)[[:space:]]+)*(\\./mvnw|mvn)([[:space:]]+[^[:space:];&|]+)*[[:space:]]+(install|verify|test|package)([[:space:];&|)]|$)",
       "unless": "(^|[[:space:]])(-pl|--projects|-f|--file)([[:space:]=]|$)",
       "why": "a full-reactor build of 37 modules is heavy; scope it with -pl to run it here"
+    },
+    {
+      "name": "the cloud reactor build",
+      "pattern": "(^|[;&|(])[[:space:]]*(bash[[:space:]]+)?(\\./)?scripts/remote-build\\.sh([[:space:]]|$)",
+      "why": "it is the reactor build pre-push-validate.sh needs, written for a cloud session: send it with prepare --cmd and record the VERDICT with scripts/remote-build-verdict.sh"
     }
   ],
   "permitted": [
@@ -67,7 +72,7 @@
     ]
   },
   "remote": {
-    "$comment": "How a run is built (remote-work.sh prepare). The repo is public and Maven Central is reachable from the sandbox, so the repo alone is attached. There is no environment_id here: a cloud environment belongs to one claude.ai account, so each developer puts theirs in .claude/remote-work.local.json; until then the guard refuses nothing.",
+    "$comment": "How a run is built (remote-work.sh prepare). The repo is public and Maven Central is reachable from the sandbox, so the repo alone is attached. There is no environment_id here: a cloud environment belongs to one claude.ai account, so each developer puts theirs in .claude/remote-work.local.json; until then the guard refuses nothing. patch_command and sent_command are scripts/remote-build-verdict.sh: the patch it defines and the scopes it notes are what lets a VERDICT: CLEAN be recorded and pre-push-validate.sh skip its local reactor build for that exact tree (dravr-platform does the same for clippy).",
     "describe": "the Atmosphere framework (Java 21, a 37-module Maven reactor, Kotlin in modules/koog and modules/embabel; javac runs with -Werror and Spotless checks every build)",
     "sources": [
       "Atmosphere/atmosphere"
@@ -77,10 +82,12 @@
       "git submodule update --init --recursive",
       "java -version 2>&1 | head -1 && ./mvnw -v | head -1"
     ],
-    "default_command": "./mvnw -B -ntp install -DskipTests",
-    "default_label": "reactor",
+    "default_command": "scripts/remote-build.sh full",
+    "default_label": "scripts/remote-build.sh full",
     "fallback": "push a branch and read CI",
-    "clean_keep": "target"
+    "clean_keep": "target",
+    "patch_command": "scripts/remote-build-verdict.sh patch",
+    "sent_command": "scripts/remote-build-verdict.sh sent"
   },
   "examples": [
     {
@@ -181,6 +188,24 @@
     },
     {
       "cmd": "echo cargo clippy",
+      "class": "unlisted"
+    },
+    {
+      "cmd": "scripts/remote-build.sh full",
+      "class": "forced",
+      "sendable": true
+    },
+    {
+      "cmd": "scripts/remote-build.sh incremental modules/coordinator,modules/ai",
+      "class": "forced",
+      "sendable": true
+    },
+    {
+      "cmd": "bash scripts/remote-build.sh full",
+      "class": "forced"
+    },
+    {
+      "cmd": "git commit -m \"run scripts/remote-build.sh full\"",
       "class": "unlisted"
     }
   ]
