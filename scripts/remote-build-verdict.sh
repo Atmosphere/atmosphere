@@ -56,7 +56,10 @@ cmd_patch() {
     # Each step fails loudly: record reads this through a command substitution, where
     # bash clears `set -e`, and a patch that silently lost a file would pin a tree
     # nobody built.
-    git diff --binary "$base" || die "git diff against $base failed"
+    # -C --find-copies-harder sends a new file that copies a tracked one (a module line
+    # copied from its sibling) as "copy from/to" plus its delta, which keeps a large
+    # change under remote-work's size limit; git apply rebuilds the same tree from it.
+    git diff --binary -C --find-copies-harder "$base" || die "git diff against $base failed"
     # Untracked files reach the cloud as creations. `--no-index` exits 1 when files
     # differ, so 1 is the expected status; anything above it is git failing. The list
     # goes through a file, not `< <(...)`: a process substitution's exit status is lost.

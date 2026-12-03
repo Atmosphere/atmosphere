@@ -67,6 +67,18 @@ git commit -q -am edit
 expect_no "an edit after the run is not covered" $V check "$FULL"
 expect_no "record refuses a patch that changed since it was sent" $V record "$PATCH_SHA" "$FULL"
 
+# A file copied from a tracked one travels as a copy, and the patch rebuilds the exact tree.
+git checkout -q -b copies main
+seq 1 400 > big.txt && git add big.txt && git commit -q -m big && git push -q origin copies
+git fetch -q origin
+cp big.txt big-copy.txt && echo extra >> big-copy.txt && git add -A && git commit -q -m copy
+BASE=$(git rev-parse origin/copies)
+$V patch "$BASE" > "$WORK/copy.patch"
+if grep -q '^copy from big.txt' "$WORK/copy.patch"; then pass "a copied file travels as a copy"; else fail "a copied file travels as a copy"; fi
+git worktree add -q --detach "$WORK/apply" "$BASE"
+(cd "$WORK/apply" && git apply "$WORK/copy.patch" && git add -A)
+if [ "$(git -C "$WORK/apply" write-tree)" = "$(git rev-parse 'HEAD^{tree}')" ]; then pass "the patch rebuilds HEAD's tree"; else fail "the patch rebuilds HEAD's tree"; fi
+
 echo ""
 if [ "$FAILS" -ne 0 ]; then
     echo "❌ test-remote-build-verdict.sh: $FAILS case(s) failed"
