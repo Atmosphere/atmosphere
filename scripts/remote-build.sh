@@ -22,19 +22,34 @@ cd "$(git rev-parse --show-toplevel)"
 
 TEST_GROUPS='-Dgroups=!flaky'
 
+# The Maven wrapper downloads its distribution with wget through the sandbox's
+# egress proxy, and that fetch has failed in a sandbox restored from a cached
+# setup. The cloud image ships Maven on the PATH: use it when the wrapper
+# cannot start, and say so in the log.
+MVN=./mvnw
+if ! ./mvnw -q -v >/dev/null 2>&1; then
+    if command -v mvn >/dev/null 2>&1; then
+        MVN=mvn
+        echo "The Maven wrapper could not start; using $(command -v mvn): $(mvn -v 2>/dev/null | head -1)"
+    else
+        echo "The Maven wrapper could not start and no mvn is on the PATH." >&2
+        exit 1
+    fi
+fi
+
 case "${1:-}" in
     full)
-        echo "Priming: ./mvnw -B -ntp -q install -Pfastinstall"
-        ./mvnw -B -ntp -q install -Pfastinstall
-        echo "Running: ./mvnw install -B -ntp $TEST_GROUPS"
-        ./mvnw install -B -ntp "$TEST_GROUPS"
+        echo "Priming: $MVN -B -ntp -q install -Pfastinstall"
+        "$MVN" -B -ntp -q install -Pfastinstall
+        echo "Running: $MVN install -B -ntp $TEST_GROUPS"
+        "$MVN" install -B -ntp "$TEST_GROUPS"
         ;;
     incremental)
         pl="${2:?usage: remote-build.sh incremental <-pl list>}"
-        echo "Priming: ./mvnw -B -ntp -q install -Pfastinstall -pl $pl -am"
-        ./mvnw -B -ntp -q install -Pfastinstall -pl "$pl" -am
-        echo "Running: ./mvnw install -B -ntp -pl $pl -am $TEST_GROUPS"
-        ./mvnw install -B -ntp -pl "$pl" -am "$TEST_GROUPS"
+        echo "Priming: $MVN -B -ntp -q install -Pfastinstall -pl $pl -am"
+        "$MVN" -B -ntp -q install -Pfastinstall -pl "$pl" -am
+        echo "Running: $MVN install -B -ntp -pl $pl -am $TEST_GROUPS"
+        "$MVN" install -B -ntp -pl "$pl" -am "$TEST_GROUPS"
         ;;
     *)
         sed -n '6,7p' "$0" | sed 's/^# \{0,1\}//'
