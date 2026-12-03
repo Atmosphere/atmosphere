@@ -15,7 +15,7 @@ name: "CI: MCP Conformance"
 on:
   workflow_dispatch:
   push:
-    branches: [ '**' ]
+    branches: [ '**', '!remote-work/**' ]
     paths:
       - 'modules/mcp/**'
       - 'modules/agent/**'

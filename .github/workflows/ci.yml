@@ -3,7 +3,7 @@ name: "CI: Core (JDK 21/27)"
 on:
   workflow_dispatch:
   push:
-    branches: [ '**' ]
+    branches: [ '**', '!remote-work/**' ]
     paths-ignore:
       - '**.md'
       - 'docs/**'

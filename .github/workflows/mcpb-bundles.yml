@@ -17,7 +17,7 @@ on:
         required: true
         type: string
   push:
-    branches: [ '**' ]
+    branches: [ '**', '!remote-work/**' ]
     paths:
       - 'modules/mcp/mcpb/**'
       - 'modules/mcp/src/main/java/org/atmosphere/mcp/bridge/**'

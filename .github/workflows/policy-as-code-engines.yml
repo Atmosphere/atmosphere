@@ -22,7 +22,7 @@ name: "CI: Policy-as-Code Engines (OPA / Cedar)"
 
 on:
   push:
-    branches: [ '**' ]
+    branches: [ '**', '!remote-work/**' ]
     paths:
       - 'modules/ai-policy-rego/**'
       - 'modules/ai-policy-cedar/**'

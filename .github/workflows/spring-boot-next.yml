@@ -13,7 +13,7 @@ name: "CI: Spring Boot next"
 # observation auto-configuration calls Micrometer API that older lines lack).
 on:
   push:
-    branches: [ '**' ]
+    branches: [ '**', '!remote-work/**' ]
     paths:
       - 'modules/spring-boot-starter/**'
       - 'modules/spring-ai/**'

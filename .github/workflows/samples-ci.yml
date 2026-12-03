@@ -2,7 +2,7 @@ name: "CI: Samples"
 
 on:
   push:
-    branches: [ '**' ]
+    branches: [ '**', '!remote-work/**' ]
     paths:
       - 'samples/**'
       - 'modules/**'

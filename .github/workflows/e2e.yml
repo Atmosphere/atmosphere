@@ -2,7 +2,7 @@ name: "CI: E2E (Playwright)"
 
 on:
   push:
-    branches: [ '**' ]
+    branches: [ '**', '!remote-work/**' ]
     paths-ignore:
       - '**.md'
       - 'docs/**'

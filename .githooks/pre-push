@@ -10,18 +10,33 @@ GIT_DIR="$(git rev-parse --git-dir)"
 MARKER_FILE="$GIT_DIR/validation-passed"
 VALIDATION_TTL_MINUTES=30
 
-# Skip validation for branch deletes
+# Skip validation for branch deletes, and for pushes to remote-work/* scratch
+# branches only. A scratch branch carries a change to the cloud session that
+# builds it (the remote-work skill: prepare then sends only the unpushed delta);
+# it is never merged, CI does not run on it, and main still needs a marker,
+# which pre-push-validate.sh gives only after a local build or a recorded cloud
+# VERDICT: CLEAN for the exact tree being pushed. Every line is read, so git
+# never sees the hook stop reading its input early.
 ZERO_SHA="0000000000000000000000000000000000000000"
 IS_DELETE=true
+ALL_SCRATCH=true
 
 while read -r local_ref local_sha remote_ref remote_sha; do
     if [ "$local_sha" != "$ZERO_SHA" ]; then
         IS_DELETE=false
-        break
     fi
+    case "$remote_ref" in
+        refs/heads/remote-work/*) ;;
+        *) ALL_SCRATCH=false ;;
+    esac
 done
 
 if [ "$IS_DELETE" = true ]; then
+    exit 0
+fi
+
+if [ "$ALL_SCRATCH" = true ]; then
+    echo "remote-work scratch branch: no validation marker needed (never merged; main still needs one)."
     exit 0
 fi
 
