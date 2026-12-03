@@ -64,6 +64,11 @@ jobs:
     - name: Prove a recorded cloud verdict covers only its own tree and scope
       run: ./scripts/test-remote-build-verdict.sh
 
+    # The cloud build must outlive the session command that starts it: a re-run
+    # attaches to the running build or replays its result instead of starting over.
+    - name: Prove the cloud build survives its command and runs once
+      run: ./scripts/test-remote-build.sh
+
     # The Playwright coverage gate lists the suite with Playwright itself
     # (`playwright test --list`, no browsers), so it needs the e2e module's
     # npm dependencies on the same Node the e2e legs use.
