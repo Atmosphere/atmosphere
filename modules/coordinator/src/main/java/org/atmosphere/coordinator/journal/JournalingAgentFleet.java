@@ -530,19 +530,33 @@ public final class JournalingAgentFleet implements AgentFleet, AutoCloseable {
             emitCommitmentRecord(coordId, dispatchId,
                     new AgentCall(delegate.name(), skill, args), "started");
 
-            return delegate.callAsync(skill, args)
-                    .whenComplete((result, error) -> {
-                        if (result != null) {
-                            recordResult(coordId, dispatchId, result);
-                        } else if (error != null) {
-                            journal.recordEnveloped(EventEnvelope.childOf(
-                                    dispatchId,
-                                    new CoordinationEvent.AgentFailed(
-                                            coordId, delegate.name(), skill,
-                                            error.getMessage(), Duration.ZERO,
-                                            Instant.now())));
-                        }
-                    });
+            var source = delegate.callAsync(skill, args);
+            var journaled = source.whenComplete((result, error) -> {
+                if (result != null) {
+                    recordResult(coordId, dispatchId, result);
+                } else if (error != null) {
+                    journal.recordEnveloped(EventEnvelope.childOf(
+                            dispatchId,
+                            new CoordinationEvent.AgentFailed(
+                                    coordId, delegate.name(), skill,
+                                    source.isCancelled() ? "Cancelled" : error.getMessage(),
+                                    Duration.ZERO, Instant.now())));
+                }
+            });
+            // Cancelling the returned stage must reach the call it journals. The action
+            // above does not run then (whenComplete skips the action of a stage that
+            // is already complete), so the cancel is recorded here.
+            journaled.whenComplete((result, error) -> {
+                if (journaled.isCancelled()) {
+                    journal.recordEnveloped(EventEnvelope.childOf(
+                            dispatchId,
+                            new CoordinationEvent.AgentFailed(
+                                    coordId, delegate.name(), skill, "Cancelled",
+                                    Duration.ZERO, Instant.now())));
+                    source.cancel(true);
+                }
+            });
+            return journaled;
         }
 
         @Override

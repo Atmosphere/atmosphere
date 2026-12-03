@@ -121,14 +121,22 @@ public final class ResilientAgentProxy implements AgentProxy {
                     AgentResult.failure(name(), skill,
                             "Circuit breaker open", Duration.ZERO));
         }
-        return delegate.callAsync(skill, args)
-                .whenComplete((result, error) -> {
-                    if (result != null && result.success()) {
-                        circuitBreaker.recordSuccess();
-                    } else {
-                        circuitBreaker.recordFailure();
-                    }
-                });
+        var source = delegate.callAsync(skill, args);
+        var observed = source.whenComplete((result, error) -> {
+            if (result != null && result.success()) {
+                circuitBreaker.recordSuccess();
+            } else if (!source.isCancelled()) {
+                // A call the caller cancelled says nothing about the agent's health.
+                circuitBreaker.recordFailure();
+            }
+        });
+        // Cancelling the returned stage must reach the call it observes.
+        observed.whenComplete((result, error) -> {
+            if (observed.isCancelled()) {
+                source.cancel(true);
+            }
+        });
+        return observed;
     }
 
     @Override

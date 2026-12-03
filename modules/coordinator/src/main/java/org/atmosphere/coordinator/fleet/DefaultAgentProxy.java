@@ -352,13 +352,23 @@ public final class DefaultAgentProxy implements AgentProxy {
     @Override
     public CompletableFuture<AgentResult> callAsync(String skill, Map<String, Object> args) {
         var future = new CompletableFuture<AgentResult>();
-        Thread.startVirtualThread(() -> {
+        var worker = Thread.ofVirtual().name("atmosphere-agent-" + name).unstarted(() -> {
             try {
                 future.complete(call(skill, args));
             } catch (Exception e) {
                 future.completeExceptionally(e);
             }
         });
+        // CompletableFuture.cancel(true) does not interrupt the thread computing it.
+        // Interrupt the worker here, so a cancelled call (callWithHandle,
+        // AgentExecution.Running.cancel or its join timeout) stops: call() turns the
+        // interrupt into a cancel of the transport dispatch it is waiting on.
+        future.whenComplete((result, error) -> {
+            if (future.isCancelled()) {
+                worker.interrupt();
+            }
+        });
+        worker.start();
         return future;
     }
 
