@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -136,5 +137,21 @@ class AdminProcessorTest {
                 "a resource outside the registered tree must not be reported as covered");
         assertTrue(registration.covers(CONSOLE_ASSETS + "/index-anyNewHash.js"),
                 "any asset under the console bundle must be covered regardless of its hash");
+    }
+
+    /**
+     * Quarkus REST finds {@code AdminResource} only in an indexed jar, and the
+     * runtime jar is indexed by its coordinate. A copied processor that still
+     * names the other Quarkus line's artifact indexes nothing, and every
+     * {@code /api/admin} route then answers 404.
+     */
+    @Test
+    void indexesTheRuntimeJarOfItsOwnLine() throws IOException {
+        var pom = Files.readString(Path.of("..", "runtime", "pom.xml"));
+        var withoutParent = pom.replaceFirst("(?s)<parent>.*?</parent>", "");
+        var matcher = java.util.regex.Pattern.compile("<artifactId>([^<]+)</artifactId>").matcher(withoutParent);
+        assertTrue(matcher.find(), "no artifactId in the runtime pom");
+        assertEquals(matcher.group(1), new AdminProcessor().indexAdminRuntime().getArtifactId(),
+                "the build step must index this line's runtime jar, or Quarkus REST never sees AdminResource");
     }
 }

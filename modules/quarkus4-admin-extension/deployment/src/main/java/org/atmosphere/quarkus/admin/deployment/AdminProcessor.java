@@ -46,7 +46,7 @@ public class AdminProcessor {
     @BuildStep
     IndexDependencyBuildItem indexAdminRuntime() {
         return new IndexDependencyBuildItem("org.atmosphere",
-                "atmosphere-quarkus-admin-extension");
+                "atmosphere-quarkus4-admin-extension");
     }
 
     @BuildStep
