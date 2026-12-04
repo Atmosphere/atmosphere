@@ -11,6 +11,7 @@ on:
       - 'modules/benchmarks/**'
       - 'scripts/benchmarks/**'
       - '.mvn/**'
+      - '.github/maven-settings.xml'
       - 'pom.xml'
       - '.github/workflows/benchmarks.yml'
   pull_request:
@@ -23,6 +24,7 @@ on:
       - 'modules/benchmarks/**'
       - 'scripts/benchmarks/**'
       - '.mvn/**'
+      - '.github/maven-settings.xml'
       - 'pom.xml'
       - '.github/workflows/benchmarks.yml'
   schedule:
@@ -32,6 +34,12 @@ on:
 permissions:
   contents: write
   pull-requests: write
+
+env:
+  # Resolve Maven Central through Google's mirror (.github/maven-settings.xml):
+  # Central answers 429 to GitHub-hosted runners.
+  MAVEN_ARGS: -s ${{ github.workspace }}/.github/maven-settings.xml
+  MVNW_REPOURL: https://maven-central.storage-download.googleapis.com/maven2
 
 jobs:
   jmh:

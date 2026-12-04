@@ -10,6 +10,7 @@ on:
       - 'cli/**'
       - 'pom.xml'
       - '.mvn/**'
+      - '.github/maven-settings.xml'
       - 'scripts/release-gate-samples.sh'
       - 'scripts/e2e-coverage-map.sh'
       - 'e2e/tests/**'
@@ -24,12 +25,19 @@ on:
       - 'cli/**'
       - 'pom.xml'
       - '.mvn/**'
+      - '.github/maven-settings.xml'
       - 'scripts/release-gate-samples.sh'
       - 'scripts/e2e-coverage-map.sh'
       - 'e2e/tests/**'
       - '.github/workflows/e2e.yml'
       - '.github/workflows/samples-ci.yml'
   workflow_dispatch:
+
+env:
+  # Resolve Maven Central through Google's mirror (.github/maven-settings.xml):
+  # Central answers 429 to GitHub-hosted runners.
+  MAVEN_ARGS: -s ${{ github.workspace }}/.github/maven-settings.xml
+  MVNW_REPOURL: https://maven-central.storage-download.googleapis.com/maven2
 
 jobs:
   # Fast, build-free gate: fail the PR/push that adds a samples/ directory
