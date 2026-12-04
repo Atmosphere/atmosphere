@@ -340,6 +340,10 @@ public class CoordinatorProcessor implements Processor<Object> {
             var journalHook = resolveJournalHook(framework, annotation, fleet, journal);
             var injectables = new LinkedHashMap<Class<?>, Object>();
             injectables.put(AgentFleet.class, fleet);
+            // A @Prompt or @AiTool method may declare the application's
+            // AgentDirectory to call its other agents in-process.
+            injectables.put(org.atmosphere.ai.invoke.AgentDirectory.class,
+                    org.atmosphere.ai.invoke.AgentDirectory.of(framework.getAtmosphereConfig()));
             if (responseType != null) {
                 injectables.put(Class.class, responseType);
             }
@@ -454,6 +458,17 @@ public class CoordinatorProcessor implements Processor<Object> {
                     pipeline, fleet, protocols);
             wireChannelBridge(coordinatorName, commandRouter, instance, systemPrompt,
                     pipeline, channels, protocols);
+
+            // In-process calls: Java code in the same JVM reaches this coordinator
+            // by name through its application's AgentDirectory, running its
+            // @Prompt over the same pipeline as A2A / AG-UI, with the fleet bound
+            // to the turn as on the web path.
+            if (pipeline != null && org.atmosphere.ai.invoke.AgentDirectory.of(framework.getAtmosphereConfig())
+                    .register(org.atmosphere.ai.invoke.InProcessAgent.forPrompt(coordinatorName, pipeline,
+                            org.atmosphere.ai.processor.PromptMethodInvoker.forMethod(promptTarget, promptMethod),
+                            injectables, responseType))) {
+                protocols.add("in-process");
+            }
 
             // Step 11: Log fleet topology
             logTopology(coordinatorName, path, annotation.version(), proxies,

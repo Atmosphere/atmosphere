@@ -314,6 +314,10 @@ public class AiEndpointProcessor implements Processor<Object> {
             if (responseType != null) {
                 injectables.put(Class.class, responseType);
             }
+            // An @AiTool method may declare the application's AgentDirectory
+            // to call its agents in-process.
+            agentDirectory(framework).ifPresent(directory ->
+                    injectables.put(org.atmosphere.ai.invoke.AgentDirectory.class, directory));
             // Harness PLANNING / FILESYSTEM: attach the plan store + file
             // provider and register the built-in tool floors (or defer to a
             // native runtime surface) before the handler snapshots the
@@ -454,6 +458,14 @@ public class AiEndpointProcessor implements Processor<Object> {
                     memory, toolRegistry, endpointGuardrails, policies, contextProviders,
                     metrics, responseType, injectables, cachePolicy, intentRouting);
 
+            // In-process calls: Java code in the same JVM reaches this endpoint by
+            // its path through the application's AgentDirectory.
+            registerInProcess(framework, annotation.path(), instance, promptMethod, runtime, systemPrompt,
+                    endpointModel != null ? endpointModel
+                            : (settings != null ? settings.model() : null),
+                    memory, toolRegistry, endpointGuardrails, policies, contextProviders,
+                    metrics, responseType, injectables, cachePolicy, intentRouting, interceptors);
+
             logger.info("AI endpoint registered at {} (class: {}, runtime: {}, interceptors: {}, "
                             + "memory: {}, tools: {}, guardrails: {}, contextProviders: {}, "
                             + "filters: {}, fallback: {}, timeout: {}ms, "
@@ -539,6 +551,55 @@ public class AiEndpointProcessor implements Processor<Object> {
                 framework, name, pipeline, memory)) {
             logger.info("@AiEndpoint {} exposed as batch agent '{}'", path, name);
         }
+    }
+
+    /**
+     * Register this endpoint in its application's
+     * {@link org.atmosphere.ai.invoke.AgentDirectory} under its path, over a
+     * pipeline built from the same pieces as the OpenAI-compatible and batch
+     * surfaces. An in-process caller answers approvals through its cursor, so
+     * a CONFIRM-tier intent choice may park. The endpoint's
+     * {@link AiInterceptor}s need an {@code AtmosphereResource} and do not run
+     * there; the agent reports them as skipped layers.
+     */
+    private void registerInProcess(AtmosphereFramework framework, String path, Object instance,
+            java.lang.reflect.Method promptMethod, AgentRuntime runtime, String systemPrompt, String model,
+            AiConversationMemory memory, ToolRegistry toolRegistry,
+            List<AiGuardrail> guardrails, List<GovernancePolicy> policies,
+            List<ContextProvider> contextProviders, AiMetrics metrics,
+            Class<?> responseType, java.util.Map<Class<?>, Object> injectables,
+            org.atmosphere.ai.llm.CacheHint.CachePolicy cachePolicy,
+            org.atmosphere.ai.intent.IntentRouting intentRouting,
+            List<AiInterceptor> interceptors) {
+        var directory = agentDirectory(framework);
+        if (directory.isEmpty()) {
+            return;
+        }
+        var pipeline = servingPipeline(runtime, systemPrompt, model, memory, toolRegistry,
+                guardrails, policies, contextProviders, metrics, responseType, injectables,
+                cachePolicy, intentRouting);
+        pipeline.setIntentConfirmationAvailable(true);
+        var skipped = interceptors.stream().map(i -> i.getClass().getName()).toList();
+        var registered = directory.get().register(
+                org.atmosphere.ai.invoke.InProcessAgent.forPrompt(path, pipeline,
+                        PromptMethodInvoker.forMethod(instance, promptMethod), injectables, responseType, skipped));
+        if (registered && !skipped.isEmpty()) {
+            logger.warn("@AiEndpoint {}: in-process calls do not run its AiInterceptors {}", path, skipped);
+        }
+    }
+
+    /**
+     * The application's {@link org.atmosphere.ai.invoke.AgentDirectory}; empty
+     * for a framework with no configuration properties yet, whose endpoints are
+     * then not callable in-process rather than not registered at all.
+     */
+    private static java.util.Optional<org.atmosphere.ai.invoke.AgentDirectory> agentDirectory(
+            AtmosphereFramework framework) {
+        var config = framework.getAtmosphereConfig();
+        if (config == null || config.properties() == null) {
+            return java.util.Optional.empty();
+        }
+        return java.util.Optional.of(org.atmosphere.ai.invoke.AgentDirectory.of(config));
     }
 
     /**

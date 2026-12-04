@@ -55,14 +55,16 @@ public final class InProcessAgent {
     private final PromptMethodInvoker promptInvoker;
     private final Map<Class<?>, Object> injectables;
     private final Class<?> declaredType;
+    private final List<String> skippedLayers;
 
     private InProcessAgent(String name, AiPipeline pipeline, PromptMethodInvoker promptInvoker,
-                           Map<Class<?>, Object> injectables, Class<?> declaredType) {
+                           Map<Class<?>, Object> injectables, Class<?> declaredType, List<String> skippedLayers) {
         this.name = name;
         this.pipeline = pipeline;
         this.promptInvoker = promptInvoker;
         this.injectables = injectables;
         this.declaredType = declaredType;
+        this.skippedLayers = skippedLayers;
     }
 
     /**
@@ -79,7 +81,7 @@ public final class InProcessAgent {
         if (pipeline == null) {
             throw new IllegalArgumentException("pipeline is required");
         }
-        return new InProcessAgent(name, pipeline, null, Map.of(), null);
+        return new InProcessAgent(name, pipeline, null, Map.of(), null, List.of());
     }
 
     /**
@@ -95,12 +97,26 @@ public final class InProcessAgent {
      */
     public static InProcessAgent forPrompt(String name, AiPipeline pipeline, PromptMethodInvoker invoker,
                                            Map<Class<?>, Object> injectables, Class<?> declaredType) {
+        return forPrompt(name, pipeline, invoker, injectables, declaredType, List.of());
+    }
+
+    /**
+     * {@link #forPrompt(String, AiPipeline, PromptMethodInvoker, Map, Class)}
+     * for an agent whose WebSocket path runs layers a turn sent here does not.
+     *
+     * @param skippedLayers what the in-process path does not run, as reported
+     *                      by {@link #skippedLayers()}
+     */
+    public static InProcessAgent forPrompt(String name, AiPipeline pipeline, PromptMethodInvoker invoker,
+                                           Map<Class<?>, Object> injectables, Class<?> declaredType,
+                                           List<String> skippedLayers) {
         over(name, pipeline);
         if (invoker == null) {
             throw new IllegalArgumentException("invoker is required");
         }
         return new InProcessAgent(name, pipeline, invoker,
-                injectables != null ? Map.copyOf(injectables) : Map.of(), declaredType);
+                injectables != null ? Map.copyOf(injectables) : Map.of(), declaredType,
+                skippedLayers != null ? List.copyOf(skippedLayers) : List.of());
     }
 
     /** The agent's name. */
@@ -115,11 +131,12 @@ public final class InProcessAgent {
 
     /**
      * The layers of the agent's WebSocket path a turn sent here does not run:
-     * none for an agent over a bare pipeline or an {@code @Agent} (whose
-     * protocol surfaces run the same pipeline).
+     * an {@code @AiEndpoint}'s {@code AiInterceptor}s, which need an
+     * {@code AtmosphereResource}. None for an agent over a bare pipeline or an
+     * {@code @Agent} / {@code @Coordinator}.
      */
     public List<String> skippedLayers() {
-        return List.of();
+        return skippedLayers;
     }
 
     /** Whether the pipeline leaves a turn free to name its own structured type. */

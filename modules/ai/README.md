@@ -1658,8 +1658,13 @@ class Escalations {
 }
 ```
 
-`@AiEndpoint` and `@Coordinator` targets, and the Quarkus bean, are not
-registered yet.
+A `@Coordinator` registers under its name the same way, its `AgentFleet`
+bound to the turn as on the web path. An `@AiEndpoint` registers under its
+path (`agents.agent("/atmosphere/ai-chat")`), over a pipeline built from the
+same pieces as its OpenAI-compatible and batch surfaces; its `AiInterceptor`s
+need an `AtmosphereResource` and do not run in-process, so
+`InProcessAgent.skippedLayers()` names them and registration logs a WARN. The
+Quarkus bean is not available yet.
 
 A turn is read three ways that share one dispatch and one classification of
 how it ended (`TurnStatus`: `COMPLETED`, `UNPARSED`, `DENIED`, `CANCELLED`,
