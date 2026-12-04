@@ -37,13 +37,8 @@ class StructuredOutputCapturingSession extends DelegatingStreamingSession {
             StructuredOutputCapturingSession.class);
     private static final int PARSE_INTERVAL = 100;
 
-    /**
-     * Metadata key sent when the declared structured type could not be
-     * parsed from the completed response — the caller's signal that the
-     * missing {@code EntityComplete} is a parse failure, not an
-     * intentionally empty answer.
-     */
-    static final String PARSE_FAILED_METADATA_KEY = "ai.structured.parse_failed";
+    /** See {@link StructuredOutputParser#PARSE_FAILED_METADATA_KEY}. */
+    static final String PARSE_FAILED_METADATA_KEY = StructuredOutputParser.PARSE_FAILED_METADATA_KEY;
 
     private final StructuredOutputParser parser;
     private final Class<?> responseType;

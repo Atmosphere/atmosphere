@@ -445,6 +445,23 @@ public class AiPipeline {
     }
 
     /**
+     * The application this pipeline serves: the {@link AiEnvironment} of its
+     * runtime, the same one its turns resolve settings and knobs through.
+     */
+    public AiEnvironment environment() {
+        return AiEnvironment.of(runtime);
+    }
+
+    /**
+     * The structured type this pipeline declares for every turn
+     * ({@code responseAs} on {@code @Agent} / {@code @AiEndpoint}); empty when
+     * a turn may name its own through {@code ai.responseType}.
+     */
+    public java.util.Optional<Class<?>> declaredResponseType() {
+        return java.util.Optional.ofNullable(responseType);
+    }
+
+    /**
      * Thread the endpoint's registration-time injectables (AgentFleet,
      * AgentState, AgentPlanStore, AgentFileSystemProvider, ...) through the
      * tool-execution scope of this pipeline's resource-free dispatch paths
@@ -603,6 +620,23 @@ public class AiPipeline {
      */
     public void execute(String clientId, String message, StreamingSession session,
                         Map<String, Object> extraMetadata) {
+        execute(new PipelineCaller(clientId, null), message, session, extraMetadata);
+    }
+
+    /**
+     * {@link #execute(String, String, StreamingSession, Map)} for a caller
+     * that names who it acts for: {@link PipelineCaller#userId()} becomes the
+     * request's user, so lineage, audit and per-user state record a subject.
+     * The user is asserted by the calling Java code, not authenticated here.
+     *
+     * @param caller        the conversation key and the user the turn acts for
+     * @param message       the user's message
+     * @param session       the streaming session to push tokens through
+     * @param extraMetadata caller-supplied {@code AgentExecutionContext} metadata
+     */
+    public void execute(PipelineCaller caller, String message, StreamingSession session,
+                        Map<String, Object> extraMetadata) {
+        var clientId = caller.conversationId();
         // Session tape: wrap at METHOD ENTRY — before the guardrail / policy
         // admission loops — so pre-admission session.error() denials are taped
         // as ERROR runs (endpoint-path parity: AiStreamingSession routes
@@ -627,7 +661,7 @@ public class AiPipeline {
         var cancelSession = new PipelineCancelSession(session);
         session = cancelSession;
         try {
-            executeAdmitted(clientId, message, cancelSession, extraMetadata);
+            executeAdmitted(caller, message, cancelSession, extraMetadata);
         } catch (RuntimeException e) {
             // A step that threw (memory, scope install, tool selection, the
             // runtime) must not leave the client waiting on a session nothing
@@ -646,8 +680,9 @@ public class AiPipeline {
      *
      * @param cancelSession the wrapped session the turn writes to
      */
-    private void executeAdmitted(String clientId, String message, PipelineCancelSession cancelSession,
+    private void executeAdmitted(PipelineCaller caller, String message, PipelineCancelSession cancelSession,
                                  Map<String, Object> extraMetadata) {
+        var clientId = caller.conversationId();
         StreamingSession session = cancelSession;
         // Build the initial request metadata from the caller's map plus the
         // pipeline's default cache policy. When both sides carry an
@@ -729,7 +764,7 @@ public class AiPipeline {
                 systemPrompt, effectivePolicies);
 
         var request = new AiRequest(message, effectiveSystemPrompt, model,
-                null, clientId, null, clientId,
+                caller.userId(), clientId, null, clientId,
                 java.util.Map.copyOf(baseMetadata), history);
 
         // Attach available tools, dynamically pre-filtered to the most relevant

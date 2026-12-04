@@ -41,6 +41,14 @@ import java.util.ServiceLoader;
 public interface StructuredOutputParser {
 
     /**
+     * Metadata key a governed turn sends when its declared structured type
+     * could not be parsed from the completed response: the signal that the
+     * missing {@link AiEvent.EntityComplete} is a parse failure, not an
+     * intentionally empty answer. The value names the type and the error.
+     */
+    String PARSE_FAILED_METADATA_KEY = "ai.structured.parse_failed";
+
+    /**
      * Generate the instruction text to append to the system prompt so the
      * LLM returns output conforming to the given type's schema.
      *

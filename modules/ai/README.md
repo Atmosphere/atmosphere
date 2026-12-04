@@ -1619,6 +1619,57 @@ pipeline.setDefaultConfidenceRouting(ConfidenceRouting.of(0.9, 0.5)
 the text field, passes when the field is missing, and blocks the stream rather
 than routing the turn.
 
+## In-process calls (typed, governed, from Java)
+
+Java code in the same JVM sends a turn to an agent through the agent's own
+`AiPipeline`, so the turn is admitted (guardrails, scope, governance policies,
+intent routing) and dispatched (memory, lineage, metrics, cost, budget,
+guardrails, structured output, confidence) like one arriving over A2A, AG-UI or
+the OpenAI-compatible endpoint:
+
+```java
+var support = InProcessAgent.over("support", pipeline);
+
+Ticket ticket = support.turn(text).as(Ticket.class)
+        .principal(userId)                 // lineage subject, asserted by your code
+        .conversation("ticket-" + userId)  // memory and lineage key; a fresh one when omitted
+        .timeout(Duration.ofSeconds(20))   // 120 s when omitted
+        .call().entityOrThrow();
+```
+
+A turn is read three ways that share one dispatch and one classification of
+how it ended (`TurnStatus`: `COMPLETED`, `UNPARSED`, `DENIED`, `CANCELLED`,
+`TIMED_OUT`, `FAILED`):
+
+| Mode | Call | Returns |
+|---|---|---|
+| wait | `turn(m).call()` | `TurnOutcome<T>`: status, entity, text, usage, duration, failure |
+| future | `turn(m).submit()` | `CompletableFuture<TurnOutcome<T>>`; `cancel(true)` cancels the turn |
+| pull | `turn(m).open()` | `AiEventCursor<T>`: `next()`, `poll(wait)`, `stream()`, `approve`/`deny`, `outcome()` |
+
+- **Typed answers.** `as(Type)` asks for a structured answer; an answer that
+  does not parse ends `UNPARSED` with a `StructuredOutputException`, never an
+  empty entity. An agent that declares its own type refuses an incompatible
+  one when the turn is built.
+- **The cursor never blocks the runtime.** Its queue holds
+  `AiEventCursor.DEFAULT_CAPACITY` events and `DEFAULT_MAX_CHARS` characters
+  of text. When the reader falls behind, text deltas merge into larger ones
+  (the same text, in fewer pieces); another event that does not fit fails the
+  turn with an `Error` coded `cursor_overflow` and cancels it. The terminal
+  event is held apart and always arrives, last.
+- **Cancellation** (`close()`, `handle().cancel()`, a cancelled future, the
+  turn's bound) interrupts the turn's thread; the pipeline cancels the
+  runtime's handle, which ends in the runtime's native cancel.
+- **Approvals.** A `@RequiresApproval` tool shows up as
+  `AiEvent.ApprovalRequired`; `cursor.approve(id)` / `deny(id)` answer it
+  through the pipeline's approval registry.
+- **Who and what.** `principal(...)` reaches `AiRequest.userId()` through
+  `PipelineCaller`, so lineage rows name a subject; the pipeline records it as
+  given and does not authenticate it. `metadata(key, value)` refuses the keys
+  in `TurnSpec.RESERVED_METADATA_KEYS`, which the pipeline itself sets.
+- **Not the WebSocket path.** Interceptors that need an `AtmosphereResource`
+  do not run on an in-process turn, as on the other pipeline surfaces.
+
 ## Decision models (typed choice / score / boolean)
 
 `DecisionModel` (`org.atmosphere.ai.decision`) is a small SPI, separate from
