@@ -17,22 +17,20 @@ package org.atmosphere.ai;
 
 import org.atmosphere.ai.llm.ChatMessage;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Default in-memory implementation of {@link AiConversationMemory}.
  *
  * <p>Uses a {@link ConcurrentHashMap} keyed by conversation ID, with a sliding
- * window that evicts the oldest non-system messages when the limit is exceeded.</p>
+ * window that evicts the oldest non-system messages when the limit is exceeded,
+ * or the {@link AiCompactionStrategy} it is given.</p>
  */
 public class InMemoryConversationMemory implements AiConversationMemory {
 
-    private final ConcurrentMap<String, List<ChatMessage>> store = new ConcurrentHashMap<>();
-    private final ConcurrentMap<String, ReentrantLock> locks = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, CompactingHistory> store = new ConcurrentHashMap<>();
     private final int maxMessages;
     private final AiCompactionStrategy compactionStrategy;
 
@@ -54,57 +52,22 @@ public class InMemoryConversationMemory implements AiConversationMemory {
 
     @Override
     public List<ChatMessage> getHistory(String conversationId) {
-        var messages = store.get(conversationId);
-        if (messages == null) {
-            return List.of();
-        }
-        var lock = locks.get(conversationId);
-        if (lock == null) {
-            return List.of();
-        }
-        lock.lock();
-        try {
-            return List.copyOf(messages);
-        } finally {
-            lock.unlock();
-        }
+        var history = store.get(conversationId);
+        return history == null ? List.of() : history.snapshot();
     }
 
     @Override
     public void addMessage(String conversationId, ChatMessage message) {
-        var lock = locks.computeIfAbsent(conversationId, k -> new ReentrantLock());
-        var messages = store.computeIfAbsent(conversationId, k -> new ArrayList<>());
-        lock.lock();
-        try {
-            messages.add(message);
-            if (messages.size() > maxMessages) {
-                var compacted = compactionStrategy.compact(messages, maxMessages);
-                messages.clear();
-                messages.addAll(compacted);
-                // Defense-in-depth: if the strategy still exceeded the cap, drop oldest non-system
-                while (messages.size() > maxMessages) {
-                    int oldest = -1;
-                    for (int i = 0; i < messages.size(); i++) {
-                        if (!"system".equals(messages.get(i).role())) {
-                            oldest = i;
-                            break;
-                        }
-                    }
-                    if (oldest < 0) {
-                        break;
-                    }
-                    messages.remove(oldest);
-                }
-            }
-        } finally {
-            lock.unlock();
-        }
+        store.computeIfAbsent(conversationId, k -> new CompactingHistory(List.of()))
+                .append(message, maxMessages, compactionStrategy, changed -> { });
     }
 
     @Override
     public void clear(String conversationId) {
-        store.remove(conversationId);
-        locks.remove(conversationId);
+        var history = store.remove(conversationId);
+        if (history != null) {
+            history.clear();
+        }
     }
 
     @Override

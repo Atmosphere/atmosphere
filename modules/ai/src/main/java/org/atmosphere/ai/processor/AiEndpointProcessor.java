@@ -1052,10 +1052,8 @@ public class AiEndpointProcessor implements Processor<Object> {
         if (persistence.isPresent()) {
             logger.info("Auto-detected ConversationPersistence: {}",
                     persistence.get().getClass().getName());
-            // PersistentConversationMemory hard-wires sliding-window eviction;
-            // the compaction seam applies only to the in-memory path.
-            CompactionConfig.warnIfIgnoredByPersistence(cfg, "AiEndpointProcessor");
-            return new PersistentConversationMemory(persistence.get(), maxHistory);
+            return new PersistentConversationMemory(persistence.get(), maxHistory,
+                    CompactionConfig.resolve(cfg, endpointModel));
         }
         return new InMemoryConversationMemory(maxHistory,
                 CompactionConfig.resolve(cfg, endpointModel));

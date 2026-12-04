@@ -140,6 +140,21 @@ framework-wide:
 `LlmSummarizingCompaction` condenses evicted turns via the resolved
 `AgentRuntime` and falls back to local truncation on any error.
 
+The same strategy applies when a `ConversationPersistence` store (Redis,
+SQLite) holds the conversation: `PersistentConversationMemory` compacts with
+it and stores the compacted history, so a reload returns what the model last
+saw. The summary is one system message; the next compaction folds it into the
+new one instead of keeping both. The summarizer runs outside the
+conversation's lock, so a slow model call does not block the next turn.
+
+A stored conversation is a versioned JSON envelope
+(`{"v":2,"messages":[...]}`) that keeps each message's tool-call id, function
+name and tool calls, so a tool result still pairs with its call after a
+restart. A conversation stored before the envelope, a bare
+`[{"role","content"}]` array, is still read. `PersistentConversationMemory`
+caches at most 10 000 conversations (its four-argument constructor takes
+another bound) and reloads a dropped one from the store.
+
 ## Sandboxed code execution
 
 Code execution stays **default-off** (security posture unchanged). Enable it and

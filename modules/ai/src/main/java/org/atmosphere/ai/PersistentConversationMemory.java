@@ -18,12 +18,14 @@ package org.atmosphere.ai;
 import org.atmosphere.ai.llm.ChatMessage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.locks.ReentrantLock;
+import java.util.Map;
 
 /**
  * {@link AiConversationMemory} implementation backed by a
@@ -35,93 +37,121 @@ import java.util.concurrent.locks.ReentrantLock;
  * by Redis, SQLite, or DurableSession metadata, and conversations survive
  * server restarts.</p>
  *
- * <p>The sliding-window eviction logic is identical to
- * {@link InMemoryConversationMemory} — oldest non-system messages are
- * evicted when the limit is exceeded.</p>
+ * <p>Compaction is the same as {@link InMemoryConversationMemory}'s: the
+ * {@link AiCompactionStrategy} it is given (sliding window by default) runs
+ * when the history exceeds {@link #maxMessages()}, and what is stored is the
+ * compacted history, so a reload returns what the model last saw.</p>
+ *
+ * <p>The stored form is a versioned JSON envelope,
+ * {@code {"v":2,"messages":[...]}}, keeping every {@link ChatMessage} field, so
+ * a tool result still pairs with the call it answers after a restart. A bare
+ * JSON array of {@code {"role","content"}} objects, the form stored before the
+ * envelope, is still read.</p>
+ *
+ * <p>The cache holds at most {@code maxCachedConversations} conversations and
+ * drops the least recently used one beyond that; a dropped conversation is
+ * loaded again from the store on its next use.</p>
  */
 public class PersistentConversationMemory implements AiConversationMemory {
 
     private static final Logger logger = LoggerFactory.getLogger(PersistentConversationMemory.class);
 
+    /** The conversations kept in the cache when no bound is given. */
+    public static final int DEFAULT_MAX_CACHED_CONVERSATIONS = 10_000;
+
+    static final int ENVELOPE_VERSION = 2;
+
+    private static final JsonMapper MAPPER = JsonMapper.builder().build();
+
     private final ConversationPersistence persistence;
     private final int maxMessages;
-    private final ConcurrentMap<String, List<ChatMessage>> cache = new ConcurrentHashMap<>();
-    private final ConcurrentMap<String, ReentrantLock> locks = new ConcurrentHashMap<>();
+    private final AiCompactionStrategy compactionStrategy;
+    private final Map<String, CompactingHistory> cache;
 
     public PersistentConversationMemory(ConversationPersistence persistence) {
         this(persistence, 20);
     }
 
     public PersistentConversationMemory(ConversationPersistence persistence, int maxMessages) {
+        this(persistence, maxMessages, new SlidingWindowCompaction());
+    }
+
+    /**
+     * @param persistence        where conversations are stored
+     * @param maxMessages        the history size that triggers compaction
+     * @param compactionStrategy how an oversized history is compacted
+     */
+    public PersistentConversationMemory(ConversationPersistence persistence, int maxMessages,
+                                        AiCompactionStrategy compactionStrategy) {
+        this(persistence, maxMessages, compactionStrategy, DEFAULT_MAX_CACHED_CONVERSATIONS);
+    }
+
+    /**
+     * @param persistence            where conversations are stored
+     * @param maxMessages            the history size that triggers compaction
+     * @param compactionStrategy     how an oversized history is compacted
+     * @param maxCachedConversations the conversations kept in memory; the least
+     *                               recently used one is dropped beyond it
+     */
+    public PersistentConversationMemory(ConversationPersistence persistence, int maxMessages,
+                                        AiCompactionStrategy compactionStrategy,
+                                        int maxCachedConversations) {
         if (maxMessages < 2) {
             throw new IllegalArgumentException("maxMessages must be >= 2, got " + maxMessages);
         }
+        if (maxCachedConversations < 1) {
+            throw new IllegalArgumentException(
+                    "maxCachedConversations must be >= 1, got " + maxCachedConversations);
+        }
+        if (persistence == null || compactionStrategy == null) {
+            throw new IllegalArgumentException("persistence and compactionStrategy are required");
+        }
         this.persistence = persistence;
         this.maxMessages = maxMessages;
+        this.compactionStrategy = compactionStrategy;
+        this.cache = new LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, CompactingHistory> eldest) {
+                return size() > maxCachedConversations;
+            }
+        };
     }
 
     @Override
     public List<ChatMessage> getHistory(String conversationId) {
-        var messages = cache.get(conversationId);
-        if (messages != null) {
-            var lock = locks.computeIfAbsent(conversationId, k -> new ReentrantLock());
-            lock.lock();
-            try {
-                return List.copyOf(messages);
-            } finally {
-                lock.unlock();
-            }
+        var cached = cached(conversationId);
+        if (cached != null) {
+            return cached.snapshot();
         }
-
-        // Try loading from persistence
         var stored = persistence.load(conversationId);
         if (stored.isEmpty()) {
             return List.of();
         }
-
-        var loaded = deserialize(stored.get());
-        cache.put(conversationId, new ArrayList<>(loaded));
-        locks.computeIfAbsent(conversationId, k -> new ReentrantLock());
-        return List.copyOf(loaded);
+        return cache(conversationId, new CompactingHistory(deserialize(stored.get()))).snapshot();
     }
 
     @Override
     public void addMessage(String conversationId, ChatMessage message) {
-        var lock = locks.computeIfAbsent(conversationId, k -> new ReentrantLock());
-        var messages = cache.computeIfAbsent(conversationId, k -> {
-            var stored = persistence.load(k);
-            if (stored.isPresent()) {
-                return new ArrayList<>(deserialize(stored.get()));
-            }
-            return new ArrayList<>();
-        });
-
-        lock.lock();
-        try {
-            messages.add(message);
-            while (messages.size() > maxMessages) {
-                boolean removed = false;
-                for (int i = 0; i < messages.size(); i++) {
-                    if (!"system".equals(messages.get(i).role())) {
-                        messages.remove(i);
-                        removed = true;
-                        break;
-                    }
-                }
-                if (!removed) {
-                    break; // All remaining messages are system — cannot evict further
-                }
-            }
-            persist(conversationId, messages);
-        } finally {
-            lock.unlock();
+        var history = cached(conversationId);
+        if (history == null) {
+            // Load outside the cache lock: a slow store must not stall other conversations.
+            var stored = persistence.load(conversationId);
+            history = cache(conversationId, new CompactingHistory(
+                    stored.map(PersistentConversationMemory::deserialize).orElse(List.of())));
         }
+        history.append(message, maxMessages, compactionStrategy,
+                changed -> persist(conversationId, changed));
     }
 
     @Override
     public void clear(String conversationId) {
-        cache.remove(conversationId);
-        locks.remove(conversationId);
+        CompactingHistory history;
+        synchronized (cache) {
+            history = cache.remove(conversationId);
+        }
+        if (history != null) {
+            history.clear();
+        }
         persistence.remove(conversationId);
     }
 
@@ -130,152 +160,128 @@ public class PersistentConversationMemory implements AiConversationMemory {
         return maxMessages;
     }
 
+    /**
+     * The compaction strategy this memory compacts with. Exposed so the
+     * processors' config-seam wiring ({@code org.atmosphere.ai.compaction})
+     * is observable as runtime truth.
+     */
+    public AiCompactionStrategy compactionStrategy() {
+        return compactionStrategy;
+    }
+
+    /** How many conversations the cache holds now. */
+    int cachedConversations() {
+        synchronized (cache) {
+            return cache.size();
+        }
+    }
+
+    private CompactingHistory cached(String conversationId) {
+        synchronized (cache) {
+            return cache.get(conversationId);
+        }
+    }
+
+    private CompactingHistory cache(String conversationId, CompactingHistory loaded) {
+        synchronized (cache) {
+            var existing = cache.putIfAbsent(conversationId, loaded);
+            return existing != null ? existing : loaded;
+        }
+    }
+
     private void persist(String conversationId, List<ChatMessage> messages) {
         try {
             persistence.save(conversationId, serialize(messages));
-        } catch (Exception e) {
-            logger.warn("Failed to persist conversation {}: {}", conversationId, e.getMessage());
+        } catch (RuntimeException e) {
+            logger.warn("Failed to persist conversation {}: {}", conversationId, e.toString());
         }
     }
 
     /**
-     * Serialize chat messages to a simple JSON array format.
-     * Uses manual JSON to avoid requiring a JSON library dependency.
+     * Serialize chat messages to the versioned envelope
+     * {@code {"v":2,"messages":[{"role","content","toolCallId","name","toolCalls"}]}};
+     * absent fields are left out.
      */
     static String serialize(List<ChatMessage> messages) {
-        var sb = new StringBuilder("[");
-        for (int i = 0; i < messages.size(); i++) {
-            if (i > 0) {
-                sb.append(",");
+        var root = MAPPER.createObjectNode();
+        root.put("v", ENVELOPE_VERSION);
+        var array = root.putArray("messages");
+        for (var msg : messages) {
+            var node = array.addObject();
+            node.put("role", msg.role());
+            if (msg.content() != null) {
+                node.put("content", msg.content());
             }
-            var msg = messages.get(i);
-            sb.append("{\"role\":\"")
-                    .append(escapeJson(msg.role()))
-                    .append("\",\"content\":\"")
-                    .append(escapeJson(msg.content()))
-                    .append("\"}");
+            if (msg.toolCallId() != null) {
+                node.put("toolCallId", msg.toolCallId());
+            }
+            if (msg.name() != null) {
+                node.put("name", msg.name());
+            }
+            if (!msg.toolCalls().isEmpty()) {
+                var calls = node.putArray("toolCalls");
+                for (var call : msg.toolCalls()) {
+                    var callNode = calls.addObject();
+                    callNode.put("id", call.id());
+                    callNode.put("name", call.name());
+                    callNode.put("arguments", call.argumentsJson());
+                }
+            }
         }
-        sb.append("]");
-        return sb.toString();
+        return MAPPER.writeValueAsString(root);
     }
 
     /**
-     * Deserialize chat messages from JSON array format.
+     * Read chat messages from the versioned envelope, or from the bare
+     * {@code [{"role","content"}]} array stored before it. Unreadable data
+     * is logged and read as an empty history.
      */
     static List<ChatMessage> deserialize(String json) {
-        var messages = new ArrayList<ChatMessage>();
-        if (json == null || json.isBlank() || "[]".equals(json.trim())) {
-            return messages;
+        if (json == null || json.isBlank()) {
+            return new ArrayList<>();
         }
-
-        // Simple JSON array parser for {"role":"...","content":"..."} objects
-        int i = 0;
-        while (i < json.length()) {
-            int objStart = json.indexOf('{', i);
-            if (objStart == -1) {
-                break;
+        JsonNode root;
+        try {
+            root = MAPPER.readTree(json);
+        } catch (JacksonException e) {
+            logger.warn("Stored conversation is not valid JSON; reading it as empty: {}", e.getOriginalMessage());
+            return new ArrayList<>();
+        }
+        JsonNode array;
+        if (root.isArray()) {
+            array = root;
+        } else if (root.isObject() && root.path("messages").isArray()) {
+            int version = root.path("v").asInt(0);
+            if (version > ENVELOPE_VERSION) {
+                logger.warn("Stored conversation has envelope version {}, newer than {}; reading the fields it knows",
+                        version, ENVELOPE_VERSION);
             }
-            int objEnd = findMatchingBrace(json, objStart);
-            if (objEnd == -1) {
-                break;
+            array = root.path("messages");
+        } else {
+            logger.warn("Stored conversation has no messages array; reading it as empty");
+            return new ArrayList<>();
+        }
+        var messages = new ArrayList<ChatMessage>(array.size());
+        for (int i = 0; i < array.size(); i++) {
+            var node = array.get(i);
+            var role = text(node, "role");
+            if (role == null) {
+                continue;
             }
-            var obj = json.substring(objStart, objEnd + 1);
-            var role = extractJsonValue(obj, "role");
-            var content = extractJsonValue(obj, "content");
-            if (role != null && content != null) {
-                messages.add(new ChatMessage(role, content));
+            var calls = new ArrayList<ChatMessage.ToolCall>();
+            var callsNode = node.path("toolCalls");
+            for (int c = 0; c < callsNode.size(); c++) {
+                var call = callsNode.get(c);
+                calls.add(new ChatMessage.ToolCall(text(call, "id"), text(call, "name"), text(call, "arguments")));
             }
-            i = objEnd + 1;
+            messages.add(new ChatMessage(role, text(node, "content"), text(node, "toolCallId"),
+                    text(node, "name"), calls));
         }
         return messages;
     }
 
-    private static int findMatchingBrace(String json, int openBrace) {
-        int depth = 0;
-        boolean inString = false;
-        boolean escaped = false;
-        for (int i = openBrace; i < json.length(); i++) {
-            char c = json.charAt(i);
-            if (escaped) {
-                escaped = false;
-                continue;
-            }
-            if (c == '\\') {
-                escaped = true;
-                continue;
-            }
-            if (c == '"') {
-                inString = !inString;
-                continue;
-            }
-            if (!inString) {
-                if (c == '{') {
-                    depth++;
-                } else if (c == '}') {
-                    depth--;
-                    if (depth == 0) {
-                        return i;
-                    }
-                }
-            }
-        }
-        return -1;
-    }
-
-    private static String extractJsonValue(String obj, String key) {
-        var search = "\"" + key + "\":\"";
-        int start = obj.indexOf(search);
-        if (start == -1) {
-            return null;
-        }
-        start += search.length();
-        var sb = new StringBuilder();
-        boolean escaped = false;
-        for (int i = start; i < obj.length(); i++) {
-            char c = obj.charAt(i);
-            if (escaped) {
-                switch (c) {
-                    case '"' -> sb.append('"');
-                    case '\\' -> sb.append('\\');
-                    case 'n' -> sb.append('\n');
-                    case 'r' -> sb.append('\r');
-                    case 't' -> sb.append('\t');
-                    default -> {
-                        sb.append('\\');
-                        sb.append(c);
-                    }
-                }
-                escaped = false;
-                continue;
-            }
-            if (c == '\\') {
-                escaped = true;
-                continue;
-            }
-            if (c == '"') {
-                return sb.toString();
-            }
-            sb.append(c);
-        }
-        return null;
-    }
-
-    private static String escapeJson(String value) {
-        if (value == null) {
-            return "";
-        }
-        var sb = new StringBuilder(value.length());
-        for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
-            switch (c) {
-                case '"' -> sb.append("\\\"");
-                case '\\' -> sb.append("\\\\");
-                case '\n' -> sb.append("\\n");
-                case '\r' -> sb.append("\\r");
-                case '\t' -> sb.append("\\t");
-                default -> sb.append(c);
-            }
-        }
-        return sb.toString();
+    private static String text(JsonNode node, String field) {
+        var value = node.get(field);
+        return value != null && value.isString() ? value.stringValue() : null;
     }
 }

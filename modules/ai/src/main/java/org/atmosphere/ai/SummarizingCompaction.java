@@ -19,16 +19,31 @@ import org.atmosphere.ai.llm.ChatMessage;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * Compaction strategy that summarizes old messages into a single system-role
  * summary message. The most recent messages (within the recent window) are
  * preserved verbatim.
  *
+ * <p>The summary is marked with {@link #SUMMARY_NAME}. The next compaction
+ * folds the previous summary into the new one instead of keeping it as one
+ * more system message, so a long conversation holds one summary, not one per
+ * round. A summary written before the marker existed is recognized by its
+ * {@value #SUMMARY_PREFIX} header.</p>
+ *
  * <p>The default summarization is local (concatenation + truncation).
  * Override {@link #summarize(List)} for LLM-powered summarization.</p>
  */
 public class SummarizingCompaction implements AiCompactionStrategy {
+
+    /** The {@link ChatMessage#name()} that marks a summary this strategy wrote. */
+    public static final String SUMMARY_NAME = "atmosphere.compaction.summary";
+
+    static final String SUMMARY_PREFIX = "[Conversation summary of ";
+
+    private static final Pattern SUMMARY_COUNT =
+            Pattern.compile("^\\[Conversation summary of (\\d+) earlier messages]");
 
     private final int recentWindowSize;
 
@@ -40,12 +55,30 @@ public class SummarizingCompaction implements AiCompactionStrategy {
         this(6);
     }
 
+    /**
+     * Whether {@code message} is a summary a summarizing compaction wrote.
+     *
+     * @param message the message to test
+     * @return {@code true} for a system message carrying {@link #SUMMARY_NAME},
+     *         or one starting with the summary header
+     */
+    public static boolean isSummary(ChatMessage message) {
+        if (message == null || !"system".equals(message.role())) {
+            return false;
+        }
+        return SUMMARY_NAME.equals(message.name())
+                || (message.content() != null && message.content().startsWith(SUMMARY_PREFIX));
+    }
+
     @Override
     public List<ChatMessage> compact(List<ChatMessage> messages, int maxMessages) {
         var systemMessages = new ArrayList<ChatMessage>();
+        var previousSummaries = new ArrayList<ChatMessage>();
         var nonSystem = new ArrayList<ChatMessage>();
         for (var msg : messages) {
-            if ("system".equals(msg.role())) {
+            if (isSummary(msg)) {
+                previousSummaries.add(msg);
+            } else if ("system".equals(msg.role())) {
                 systemMessages.add(msg);
             } else {
                 nonSystem.add(msg);
@@ -60,10 +93,11 @@ public class SummarizingCompaction implements AiCompactionStrategy {
             if (messages.size() <= maxMessages) {
                 return new ArrayList<>(messages);
             }
-            effectiveWindow = Math.max(recentBudget, 0);
+            effectiveWindow = Math.min(nonSystem.size(), Math.max(recentBudget, 0));
         }
-        if (effectiveWindow <= 0 || nonSystem.isEmpty()) {
-            // No room for recent messages; keep system messages only, within cap
+        if (recentBudget < 0 || (nonSystem.isEmpty() && previousSummaries.isEmpty())) {
+            // No room for a summary next to the system messages, or nothing to
+            // summarize: keep the system messages within the cap
             var result = new ArrayList<>(systemMessages);
             while (result.size() > maxMessages) {
                 result.removeLast();
@@ -74,13 +108,38 @@ public class SummarizingCompaction implements AiCompactionStrategy {
         var oldMessages = nonSystem.subList(0, splitPoint);
         var recentMessages = nonSystem.subList(splitPoint, nonSystem.size());
 
-        var summary = summarize(oldMessages);
+        // The previous summaries come first: they cover what precedes the old messages.
+        var folded = new ArrayList<ChatMessage>(previousSummaries.size() + oldMessages.size());
+        folded.addAll(previousSummaries);
+        folded.addAll(oldMessages);
+        int covered = oldMessages.size();
+        for (var previous : previousSummaries) {
+            covered += summarizedCount(previous);
+        }
+
+        var summary = summarize(folded);
         var result = new ArrayList<ChatMessage>(systemMessages.size() + 1 + recentMessages.size());
         result.addAll(systemMessages);
-        result.add(ChatMessage.system(
-                "[Conversation summary of " + oldMessages.size() + " earlier messages]\n" + summary));
+        result.add(new ChatMessage("system",
+                SUMMARY_PREFIX + covered + " earlier messages]\n" + summary, null, SUMMARY_NAME));
         result.addAll(recentMessages);
         return result;
+    }
+
+    /** How many messages a summary covers, read from its header; 1 when the header has no count. */
+    private static int summarizedCount(ChatMessage summary) {
+        var content = summary.content();
+        if (content != null) {
+            var matcher = SUMMARY_COUNT.matcher(content);
+            if (matcher.find()) {
+                try {
+                    return Integer.parseInt(matcher.group(1));
+                } catch (NumberFormatException e) {
+                    return 1;
+                }
+            }
+        }
+        return 1;
     }
 
     /**

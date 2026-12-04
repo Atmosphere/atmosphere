@@ -914,13 +914,14 @@ public class CoordinatorProcessor implements Processor<Object> {
     AiConversationMemory resolveMemory(int maxHistory, AtmosphereFramework framework) {
         var cfg = framework != null ? framework.getAtmosphereConfig() : null;
         try {
-            var persistence = ServiceLoader.load(ConversationPersistence.class)
+            // The first available store, as on the @AiEndpoint and @Agent paths.
+            var persistence = ServiceLoader.load(ConversationPersistence.class).stream()
+                    .map(ServiceLoader.Provider::get)
+                    .filter(ConversationPersistence::isAvailable)
                     .findFirst().orElse(null);
             if (persistence != null) {
-                // PersistentConversationMemory hard-wires sliding-window
-                // eviction; the compaction seam applies to the in-memory path.
-                CompactionConfig.warnIfIgnoredByPersistence(cfg, "CoordinatorProcessor");
-                return new PersistentConversationMemory(persistence, maxHistory);
+                return new PersistentConversationMemory(persistence, maxHistory,
+                        CompactionConfig.resolve(cfg));
             }
         } catch (Exception | ServiceConfigurationError e) {
             logger.debug("No ConversationPersistence provider: {}", e.getMessage());

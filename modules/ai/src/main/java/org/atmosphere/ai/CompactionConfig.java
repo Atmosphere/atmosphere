@@ -64,7 +64,8 @@ public final class CompactionConfig {
      * a typo in an eviction knob).
      *
      * @param cfg the framework config (may be {@code null} in tests)
-     * @return the strategy to hand to {@link InMemoryConversationMemory}
+     * @return the strategy to hand to {@link InMemoryConversationMemory} or
+     *         {@link PersistentConversationMemory}
      */
     public static AiCompactionStrategy resolve(AtmosphereConfig cfg) {
         return resolve(cfg, null);
@@ -80,7 +81,8 @@ public final class CompactionConfig {
      *
      * @param cfg   the framework config (may be {@code null} in tests)
      * @param model the resolved model id (may be {@code null}/blank)
-     * @return the strategy to hand to {@link InMemoryConversationMemory}
+     * @return the strategy to hand to {@link InMemoryConversationMemory} or
+     *         {@link PersistentConversationMemory}
      */
     public static AiCompactionStrategy resolve(AtmosphereConfig cfg, String model) {
         if (cfg == null) {
@@ -125,14 +127,18 @@ public final class CompactionConfig {
     }
 
     /**
-     * Runtime truth for the persistence path: {@link PersistentConversationMemory}
-     * hard-wires sliding-window eviction, so a non-default {@link #STRATEGY_KEY}
-     * is silently ignored there. Warn once per construction site so operators
-     * are not left believing summarizing compaction is active.
+     * Warned that {@link PersistentConversationMemory} ignored a non-default
+     * {@link #STRATEGY_KEY}. It no longer does: the processors hand it the
+     * strategy {@link #resolve(AtmosphereConfig, String)} returns, so this
+     * warning would be false and nothing calls it.
      *
      * @param cfg  the framework config (may be {@code null})
      * @param site the construction site name (logging only)
+     * @deprecated persisted memory compacts with the configured strategy;
+     *             pass {@link #resolve(AtmosphereConfig, String)} to
+     *             {@link PersistentConversationMemory} instead
      */
+    @Deprecated
     public static void warnIfIgnoredByPersistence(AtmosphereConfig cfg, String site) {
         var value = cfg != null ? cfg.getInitParameter(STRATEGY_KEY) : null;
         if (value != null && !value.isBlank()
