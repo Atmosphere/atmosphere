@@ -15,10 +15,17 @@
  */
 package org.atmosphere.ai.invoke;
 
+import org.atmosphere.ai.AiEvent;
 import org.atmosphere.ai.AiPipeline;
 import org.atmosphere.ai.PipelineCaller;
+import org.atmosphere.ai.StreamingSession;
+import org.atmosphere.ai.TokenUsage;
+import org.atmosphere.ai.approval.ApprovalRegistry;
+import org.atmosphere.ai.processor.PromptMethodInvoker;
 
+import java.lang.reflect.InvocationTargetException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -27,6 +34,14 @@ import java.util.Optional;
  * An agent Java code in the same JVM can send a turn to, governed by the
  * agent's {@link AiPipeline} exactly like the pipeline's protocol surfaces
  * (A2A, AG-UI, OpenAI-compatible): admission, then the dispatch chain.
+ *
+ * <p>An agent the framework registered in its application's
+ * {@link AgentDirectory} runs the developer's {@code @Prompt} method, as the
+ * A2A bridge does: an approval answer resolves the waiting tool call, the
+ * agent's scope admits the message, then the method runs with a session whose
+ * {@code stream(...)} goes through the pipeline, and with the agent's own
+ * injectables. An agent {@link #over(String, AiPipeline) over a bare pipeline}
+ * sends the message straight to the pipeline.</p>
  *
  * <pre>{@code
  * var support = InProcessAgent.over("support", pipeline);
@@ -37,10 +52,17 @@ public final class InProcessAgent {
 
     private final String name;
     private final AiPipeline pipeline;
+    private final PromptMethodInvoker promptInvoker;
+    private final Map<Class<?>, Object> injectables;
+    private final Class<?> declaredType;
 
-    private InProcessAgent(String name, AiPipeline pipeline) {
+    private InProcessAgent(String name, AiPipeline pipeline, PromptMethodInvoker promptInvoker,
+                           Map<Class<?>, Object> injectables, Class<?> declaredType) {
         this.name = name;
         this.pipeline = pipeline;
+        this.promptInvoker = promptInvoker;
+        this.injectables = injectables;
+        this.declaredType = declaredType;
     }
 
     /**
@@ -57,7 +79,28 @@ public final class InProcessAgent {
         if (pipeline == null) {
             throw new IllegalArgumentException("pipeline is required");
         }
-        return new InProcessAgent(name, pipeline);
+        return new InProcessAgent(name, pipeline, null, Map.of(), null);
+    }
+
+    /**
+     * An agent whose turns run the developer's {@code @Prompt} method over
+     * {@code pipeline}. Used by the framework's processors.
+     *
+     * @param name        the agent's name
+     * @param pipeline    the pipeline the method's {@code stream(...)} goes through
+     * @param invoker     the agent's {@code @Prompt} method
+     * @param injectables  what the method may declare besides its message and session
+     * @param declaredType the agent's {@code responseAs}, or {@code null}; a turn
+     *                     asks the pipeline for it with {@link TurnSpec#as(Class)}
+     */
+    public static InProcessAgent forPrompt(String name, AiPipeline pipeline, PromptMethodInvoker invoker,
+                                           Map<Class<?>, Object> injectables, Class<?> declaredType) {
+        over(name, pipeline);
+        if (invoker == null) {
+            throw new IllegalArgumentException("invoker is required");
+        }
+        return new InProcessAgent(name, pipeline, invoker,
+                injectables != null ? Map.copyOf(injectables) : Map.of(), declaredType);
     }
 
     /** The agent's name. */
@@ -67,15 +110,21 @@ public final class InProcessAgent {
 
     /** The structured type the agent answers with, when it declares one. */
     public Optional<Class<?>> declaredResponseType() {
-        return pipeline.declaredResponseType();
+        return declaredType != null ? Optional.of(declaredType) : pipeline.declaredResponseType();
     }
 
     /**
-     * The layers of the agent's WebSocket path a turn sent here does not run.
-     * An agent over a bare pipeline has none.
+     * The layers of the agent's WebSocket path a turn sent here does not run:
+     * none for an agent over a bare pipeline or an {@code @Agent} (whose
+     * protocol surfaces run the same pipeline).
      */
     public List<String> skippedLayers() {
         return List.of();
+    }
+
+    /** Whether the pipeline leaves a turn free to name its own structured type. */
+    boolean pipelineDeclaresNoType() {
+        return pipeline.declaredResponseType().isEmpty();
     }
 
     /** A turn carrying {@code message}. */
@@ -97,8 +146,87 @@ public final class InProcessAgent {
                                   Map<String, Object> metadata) {
         var cursor = new AiEventCursor<>(name, pipeline, type, timeout,
                 AiEventCursor.DEFAULT_CAPACITY, AiEventCursor.DEFAULT_MAX_CHARS);
-        cursor.start(pipeline.environment(),
-                session -> pipeline.execute(caller, message, session, metadata));
+        if (promptInvoker == null) {
+            cursor.start(pipeline.environment(),
+                    session -> pipeline.execute(caller, message, session, metadata));
+        } else {
+            cursor.start(pipeline.environment(), session -> runPrompt(caller, message, metadata, session));
+        }
         return cursor;
+    }
+
+    /** The A2A bridge's turn, on the cursor's session. */
+    private void runPrompt(PipelineCaller caller, String message, Map<String, Object> metadata,
+                           StreamingSession session) {
+        if (ApprovalRegistry.isApprovalMessage(message) && pipeline.tryResolveApproval(message)) {
+            session.complete();
+            return;
+        }
+        var promptSession = new PromptSession(session, caller, metadata);
+        var admission = pipeline.admitScope(caller.conversationId(), message);
+        try {
+            if (admission.isEmpty()) {
+                // A scope breach: streaming the message renders the redirect or the denial.
+                promptSession.stream(message);
+            } else {
+                promptInvoker.invoke(message, promptSession, null, injectables);
+            }
+            awaitEnd(session);
+        } catch (InvocationTargetException e) {
+            session.error(e.getCause() != null ? e.getCause() : e);
+        } catch (IllegalAccessException e) {
+            session.error(e);
+        } finally {
+            admission.ifPresent(AiPipeline.AdmittedScope::close);
+        }
+    }
+
+    /**
+     * A {@code @Prompt} method may return before its session ends (it streams
+     * on another thread): wait for the end, within the turn's bound.
+     */
+    private static void awaitEnd(StreamingSession session) {
+        var deadline = session.turnDeadline().orElse(Instant.now().plus(TurnSpec.DEFAULT_TIMEOUT));
+        try {
+            while (!session.isClosed() && Instant.now().isBefore(deadline)) {
+                Thread.sleep(20);
+            }
+        } catch (InterruptedException e) {
+            // The turn was cancelled; the cursor ends it.
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** The session a {@code @Prompt} method sees: the cursor's, whose {@code stream} runs the pipeline. */
+    private final class PromptSession implements StreamingSession {
+
+        private final StreamingSession target;
+        private final PipelineCaller caller;
+        private final Map<String, Object> metadata;
+
+        PromptSession(StreamingSession target, PipelineCaller caller, Map<String, Object> metadata) {
+            this.target = target;
+            this.caller = caller;
+            this.metadata = metadata;
+        }
+
+        @Override
+        public void stream(String message) {
+            pipeline.execute(caller, message, target, metadata);
+        }
+
+        @Override public String sessionId() { return target.sessionId(); }
+        @Override public void send(String text) { target.send(text); }
+        @Override public void sendMetadata(String key, Object value) { target.sendMetadata(key, value); }
+        @Override public void usage(TokenUsage usage) { target.usage(usage); }
+        @Override public void emit(AiEvent event) { target.emit(event); }
+        @Override public void progress(String message) { target.progress(message); }
+        @Override public void complete() { target.complete(); }
+        @Override public void complete(String summary) { target.complete(summary); }
+        @Override public void error(Throwable t) { target.error(t); }
+        @Override public boolean isClosed() { return target.isClosed(); }
+        @Override public boolean hasErrored() { return target.hasErrored(); }
+        @Override public Optional<Instant> turnDeadline() { return target.turnDeadline(); }
+        @Override public boolean isTurnCancelled() { return target.isTurnCancelled(); }
     }
 }

@@ -201,7 +201,7 @@ public final class TurnSpec<T> {
     public AiEventCursor<T> open() {
         var conversation = conversationId != null ? conversationId : "in-process-" + UUID.randomUUID();
         var turnMetadata = new LinkedHashMap<>(metadata);
-        if (type != String.class && agent.declaredResponseType().isEmpty()) {
+        if (type != String.class && agent.pipelineDeclaresNoType()) {
             turnMetadata.put(RESPONSE_TYPE_METADATA_KEY, type);
         }
         return agent.dispatch(new PipelineCaller(conversation, userId), message, type, timeout,

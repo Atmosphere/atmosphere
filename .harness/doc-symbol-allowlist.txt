@@ -22,6 +22,7 @@ AutoConfiguration
 Autowired
 Bean
 Component
+Service
 ConditionalOnBean
 ConditionalOnClass
 ConditionalOnMissingBean

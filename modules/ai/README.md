@@ -1637,6 +1637,30 @@ Ticket ticket = support.turn(text).as(Ticket.class)
         .call().entityOrThrow();
 ```
 
+Every `@Agent` is registered in its application's `AgentDirectory` once its
+pipeline is built, so Java code reaches it by name. The turn runs the agent's
+own `@Prompt` method, with the injectables its WebSocket path gets
+(`AgentState`, `AgentIdentity`, `AgentWorkspace`, …), after the agent's scope
+admits the message; the method's `session.stream(...)` goes through the
+pipeline. The directory is one per `AtmosphereFramework` and the framework's
+shutdown empties it. Spring Boot exposes it as a bean, and a `@Prompt` or
+`@AiTool` method may declare it as a parameter:
+
+```java
+@Service
+class Escalations {
+    private final AgentDirectory agents;   // injected
+
+    Ticket triage(String text, String user) {
+        return agents.agent("support").turn(text).as(Ticket.class)
+                .principal(user).call().entityOrThrow();
+    }
+}
+```
+
+`@AiEndpoint` and `@Coordinator` targets, and the Quarkus bean, are not
+registered yet.
+
 A turn is read three ways that share one dispatch and one classification of
 how it ended (`TurnStatus`: `COMPLETED`, `UNPARSED`, `DENIED`, `CANCELLED`,
 `TIMED_OUT`, `FAILED`):

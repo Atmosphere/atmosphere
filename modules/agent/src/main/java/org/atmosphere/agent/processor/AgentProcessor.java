@@ -193,6 +193,10 @@ public class AgentProcessor implements Processor<Object> {
                 agentInjectables.put(Class.class, responseType);
             }
             buildFoundationPrimitives(agentName, agentInjectables);
+            // A @Prompt or @AiTool method may declare the application's
+            // AgentDirectory to call its other agents in-process.
+            agentInjectables.put(org.atmosphere.ai.invoke.AgentDirectory.class,
+                    org.atmosphere.ai.invoke.AgentDirectory.of(framework.getAtmosphereConfig()));
             // Publish the agent's state into the framework registry so the
             // admin control plane can serve /api/admin/agents/{id}/... from
             // the SAME instances the runtime uses (registre#21). String-
@@ -335,6 +339,16 @@ public class AgentProcessor implements Processor<Object> {
             if (org.atmosphere.ai.batch.BatchServingRegistrar.registerAgent(
                     framework, agentName, pipeline, memory)) {
                 protocols.add("batch");
+            }
+
+            // In-process calls: Java code in the same JVM reaches this agent by
+            // name through its application's AgentDirectory, running its @Prompt
+            // over the same governed pipeline as the protocol surfaces above.
+            if (org.atmosphere.ai.invoke.AgentDirectory.of(framework.getAtmosphereConfig()).register(
+                    org.atmosphere.ai.invoke.InProcessAgent.forPrompt(agentName, pipeline,
+                            org.atmosphere.ai.processor.PromptMethodInvoker.forMethod(promptTarget, promptMethod),
+                            agentInjectables, responseType))) {
+                protocols.add("in-process");
             }
 
             // Step 12: Log summary

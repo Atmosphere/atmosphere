@@ -211,6 +211,18 @@ public class AtmosphereAiAutoConfiguration {
     }
 
     /**
+     * The application's {@link org.atmosphere.ai.invoke.AgentDirectory}: the
+     * {@code @Agent}s Java code in this application can call in-process, by
+     * name. It is the framework's own directory, which the agent processor fills
+     * when the server starts and the framework's shutdown empties, so the bean
+     * has no destroy method of its own (Correctness Invariant #1).
+     */
+    @Bean
+    org.atmosphere.ai.invoke.AgentDirectory atmosphereAgentDirectory(AtmosphereFramework framework) {
+        return org.atmosphere.ai.invoke.AgentDirectory.of(framework.getAtmosphereConfig());
+    }
+
+    /**
      * Resolves the {@code AgentRuntime} once every singleton, the LLM settings
      * included, exists, when {@code atmosphere.ai.runtime} names one: a name
      * that matches no available runtime fails startup with the requested and
