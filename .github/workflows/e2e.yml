@@ -220,36 +220,16 @@ jobs:
       working-directory: modules/integration-tests
       run: |
         # On cache hit, install only system deps (apt); skip the browser
-        # binaries. The apt step hits packages.microsoft.com which has a
-        # history of 403 flakes — retry 3x with exponential backoff. On
-        # cache miss, install browsers + system deps with the same retry.
-        # Each attempt is bounded by `timeout 300`: a healthy install runs
-        # in well under a minute, but a stalled chromium download or apt
-        # mirror can hang with no exit code, which the retry loop alone
-        # cannot recover from (it only fires on a clean non-zero exit). The
-        # timeout converts a hang into exit 124 so the backoff/retry advances
-        # instead of pinning the leg for hours.
-        # A timed-out attempt kills npx but not the root apt-get it sudo'd,
-        # which keeps downloading and holds the dpkg lock — so retries must
-        # wait for the lock (it releases when the orphan finishes) instead
-        # of failing instantly with "could not get lock".
-        sudo tee /etc/apt/apt.conf.d/99-dpkg-lock-timeout >/dev/null <<<'DPkg::Lock::Timeout "240";'
+        # binaries. The apt step hits packages.microsoft.com, which has a
+        # history of 403 flakes and stalls.
+        # Bounded attempts; each retry waits until the apt-get a cut-off attempt
+        # left (or the runner's own upgrade) has ended, so it does not fail on
+        # the package-list lock (scripts/ci-playwright-install.sh).
         if [ "${{ steps.playwright-cache.outputs.cache-hit }}" = "true" ]; then
-          cmd="npx playwright install-deps chromium"
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-install.sh" --deps-only chromium
         else
-          cmd="npx playwright install --with-deps chromium"
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-install.sh" chromium
         fi
-        for attempt in 1 2 3; do
-          if timeout 300 $cmd; then
-            break
-          fi
-          if [ "$attempt" = "3" ]; then
-            echo "playwright install failed after 3 attempts" >&2
-            exit 1
-          fi
-          echo "playwright install attempt $attempt failed, retrying in ${attempt}0s..." >&2
-          sleep "${attempt}0"
-        done
 
     - name: Run E2E Tests
       working-directory: modules/integration-tests

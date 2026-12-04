@@ -30,6 +30,7 @@ on:
       - '.mvn/**'
       - 'pom.xml'
       - '.github/workflows/foundation-e2e.yml'
+      - 'scripts/ci-playwright-install.sh'
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -86,9 +87,9 @@ jobs:
           # On a cache hit only the system packages are installed; the browser
           # build is already in ~/.cache/ms-playwright.
           if [ "${{ steps.playwright-cache.outputs.cache-hit }}" = "true" ]; then
-            npx playwright install-deps chromium
+            "$GITHUB_WORKSPACE/scripts/ci-playwright-install.sh" --deps-only chromium
           else
-            npx playwright install --with-deps chromium
+            "$GITHUB_WORKSPACE/scripts/ci-playwright-install.sh" chromium
           fi
 
       - name: Type-check Playwright specs

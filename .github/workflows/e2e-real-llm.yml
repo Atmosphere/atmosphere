@@ -132,11 +132,7 @@ jobs:
         working-directory: modules/integration-tests
         run: |
           npm ci
-          for attempt in 1 2 3; do
-            if npx playwright install --with-deps chromium; then break; fi
-            [ "$attempt" = "3" ] && exit 1
-            sleep "${attempt}0"
-          done
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-install.sh" chromium
 
       - name: Run real-LLM E2E
         working-directory: modules/integration-tests

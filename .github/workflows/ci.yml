@@ -69,6 +69,11 @@ jobs:
     - name: Prove the cloud build survives its command and runs once
       run: ./scripts/test-remote-build.sh
 
+    # A cut-off Playwright install leaves its sudo'd apt-get holding the package-list
+    # lock; prove a retry waits for it instead of failing on the lock.
+    - name: Prove the Playwright install retries only once apt has ended
+      run: ./scripts/test-ci-playwright-install.sh
+
     # The Playwright coverage gate lists the suite with Playwright itself
     # (`playwright test --list`, no browsers), so it needs the e2e module's
     # npm dependencies on the same Node the e2e legs use.

@@ -72,27 +72,14 @@ jobs:
     - name: Install Playwright browsers
       working-directory: modules/integration-tests
       run: |
-        # A timed-out attempt kills npx but not the root apt-get it sudo'd,
-        # which keeps downloading and holds the dpkg lock — so retries must
-        # wait for the lock (it releases when the orphan finishes) instead
-        # of failing instantly with "could not get lock".
-        sudo tee /etc/apt/apt.conf.d/99-dpkg-lock-timeout >/dev/null <<<'DPkg::Lock::Timeout "240";'
+        # Bounded attempts; each retry waits until the apt-get a cut-off attempt
+        # left (or the runner's own upgrade) has ended, so it does not fail on
+        # the package-list lock (scripts/ci-playwright-install.sh).
         if [ "${{ steps.playwright-cache.outputs.cache-hit }}" = "true" ]; then
-          cmd="npx playwright install-deps chromium"
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-install.sh" --deps-only chromium
         else
-          cmd="npx playwright install --with-deps chromium"
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-install.sh" chromium
         fi
-        for attempt in 1 2 3; do
-          if timeout 300 $cmd; then
-            break
-          fi
-          if [ "$attempt" = "3" ]; then
-            echo "playwright install failed after 3 attempts" >&2
-            exit 1
-          fi
-          echo "playwright install attempt $attempt failed, retrying in ${attempt}0s..." >&2
-          sleep "${attempt}0"
-        done
 
     - name: Run quarantined specs
       id: run

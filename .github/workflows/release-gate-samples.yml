@@ -143,27 +143,9 @@ jobs:
         # install serves both from the shared ~/.cache/ms-playwright. Install the
         # headless shell explicitly — 1.59 uses chromium-headless-shell for
         # headless runs.
-        # Hardened like e2e.yml: bounded attempts, timeout turns a stalled
-        # mirror into exit 124 so the retry advances.
-        # A timed-out attempt kills npx but not the root apt-get it sudo'd,
-        # which keeps downloading and holds the dpkg lock — so retries must
-        # wait for the lock (it releases when the orphan finishes) instead
-        # of failing instantly with "could not get lock".
-        sudo tee /etc/apt/apt.conf.d/99-dpkg-lock-timeout >/dev/null <<<'DPkg::Lock::Timeout "240";'
-        install_browsers() {
-          for attempt in 1 2 3; do
-            if (cd "$1" && timeout 300 npx playwright install --with-deps chromium chromium-headless-shell); then
-              return 0
-            fi
-            if [ "$attempt" = "3" ]; then
-              echo "playwright install failed in $1 after 3 attempts" >&2
-              return 1
-            fi
-            echo "playwright install ($1) attempt $attempt failed, retrying in ${attempt}0s..." >&2
-            sleep "${attempt}0"
-          done
-        }
-        install_browsers e2e
+        # Bounded attempts; each retry waits until the apt-get a cut-off attempt
+        # left has ended (scripts/ci-playwright-install.sh).
+        (cd e2e && "$GITHUB_WORKSPACE/scripts/ci-playwright-install.sh" chromium chromium-headless-shell)
 
     - name: Run release gate shard
       env:
