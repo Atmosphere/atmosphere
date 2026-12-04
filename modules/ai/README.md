@@ -1663,8 +1663,13 @@ bound to the turn as on the web path. An `@AiEndpoint` registers under its
 path (`agents.agent("/atmosphere/ai-chat")`), over a pipeline built from the
 same pieces as its OpenAI-compatible and batch surfaces; its `AiInterceptor`s
 need an `AtmosphereResource` and do not run in-process, so
-`InProcessAgent.skippedLayers()` names them and registration logs a WARN. The
-Quarkus bean is not available yet.
+`InProcessAgent.skippedLayers()` names them and registration logs a WARN.
+
+On Quarkus (both the `atmosphere-quarkus-*` and `atmosphere-quarkus4-*` lines,
+servlet or Vert.x container) `@Inject AgentDirectory` gives the same
+directory. Its producer waits for the framework to start, as a WebSocket
+endpoint does, so a bean created before Atmosphere starts should inject
+`Instance<AgentDirectory>` and resolve it later.
 
 A turn is read three ways that share one dispatch and one classification of
 how it ended (`TurnStatus`: `COMPLETED`, `UNPARSED`, `DENIED`, `CANCELLED`,

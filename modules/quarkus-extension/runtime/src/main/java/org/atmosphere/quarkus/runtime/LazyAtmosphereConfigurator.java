@@ -93,6 +93,35 @@ public class LazyAtmosphereConfigurator extends ServerEndpointConfig.Configurato
     }
 
     /**
+     * The initialized framework, waiting for its initialization like a
+     * WebSocket endpoint does.
+     *
+     * @throws IllegalStateException when the framework is not initialized
+     *         within the wait, or the wait is interrupted
+     */
+    static AtmosphereFramework awaitFramework() {
+        FrameworkHolder h = holder.get();
+        AtmosphereFramework framework = h.ref.get();
+        if (framework != null) {
+            return framework;
+        }
+        try {
+            if (!h.latch.await(FRAMEWORK_WAIT_SECONDS, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("Timed out waiting for AtmosphereFramework initialization ("
+                        + FRAMEWORK_WAIT_SECONDS + "s)");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted waiting for AtmosphereFramework", e);
+        }
+        framework = h.ref.get();
+        if (framework == null) {
+            throw new IllegalStateException("AtmosphereFramework not available after latch release");
+        }
+        return framework;
+    }
+
+    /**
      * Resets the configurator for a new lifecycle, clearing the stale framework
      * reference and creating a fresh latch. This must be called during shutdown
      * (before Quarkus dev mode live reload re-initializes the servlet) so that

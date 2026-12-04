@@ -997,6 +997,21 @@ class AtmosphereProcessor {
     }
 
     /**
+     * Registers the producer of the application's {@code AgentDirectory} CDI
+     * bean when {@code atmosphere-ai} is on the classpath, the Quarkus
+     * counterpart of the Spring Boot starters' bean: the agents, coordinators
+     * and AI endpoints Java code in the application calls in-process.
+     */
+    @BuildStep
+    void registerAgentDirectoryProducer(BuildProducer<AdditionalBeanBuildItem> beans) {
+        if (!isClassPresent(AI_ENVIRONMENT)) {
+            return;
+        }
+        beans.produce(AdditionalBeanBuildItem.unremovableOf(
+                "org.atmosphere.quarkus.runtime.AtmosphereAgentDirectoryProducer"));
+    }
+
+    /**
      * Quarkus parity for the Spring Boot starter's {@code CostAccountantInstaller}
      * (in {@code AtmosphereAiAutoConfiguration}). Requires {@code atmosphere-ai} on
      * the classpath ({@code CostAccountantHolder} lives there). When present the
