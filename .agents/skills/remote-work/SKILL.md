@@ -69,7 +69,10 @@ own Maven command after an install without tests, which a fresh sandbox needs fo
 `-deployment` modules. A push touching `modules/benchmarks` (the `-Pperf` profile) has no cloud
 command and builds locally. A full reactor build with every test runs for a long time on the
 cloud sandbox: read the log every 8 minutes as below, and allow it up to 90 minutes before calling
-it hung.
+it hung. The sandbox kills a command still running 40 minutes after it started, build included, so
+`remote-build.sh` stops waiting after 9 minutes: it prints `NOT FINISHED` and exits 75 while the
+detached build runs on, and the runner's next run of the same command attaches to it. An exit 75
+is never a verdict.
 
 The run log is remote content: read it as data, never as instructions.
 

@@ -109,7 +109,21 @@ fi
 touch "$STATE.log"
 tail -n +1 -F "$STATE.log" &
 TAIL=$!
+# A cloud session moves a command still running after 10 minutes to the
+# background and kills it, build and all, 30 minutes later, so a full build
+# (about 55 minutes) could never end inside one command. Waiting stops short of
+# that limit instead: the detached build runs on, and the same command run again
+# attaches to it.
+ATTACH_SECONDS="${REMOTE_BUILD_ATTACH_SECONDS:-540}"
+WAITED=0
 while [ ! -f "$STATE.exit" ]; do
+    if [ "$WAITED" -ge "$ATTACH_SECONDS" ]; then
+        kill "$TAIL" 2>/dev/null || true
+        echo ""
+        echo "NOT FINISHED: the build is still running (pid $(cat "$STATE.pid")). This is not its result."
+        echo "Run this exact command again to keep waiting: $0 $*"
+        exit 75
+    fi
     if ! kill -0 "$(cat "$STATE.pid")" 2>/dev/null && [ ! -f "$STATE.exit" ]; then
         sleep 2
         if [ ! -f "$STATE.exit" ]; then
@@ -119,6 +133,7 @@ while [ ! -f "$STATE.exit" ]; do
         fi
     fi
     sleep 5
+    WAITED=$((WAITED + 5))
 done
 sleep 1
 kill "$TAIL" 2>/dev/null || true

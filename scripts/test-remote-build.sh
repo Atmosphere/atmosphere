@@ -64,6 +64,17 @@ FAKE_MVN_FAIL=3 FAKE_MVN_SECONDS=1 scripts/remote-build.sh incremental modules/a
 if [ "$status" -ne 0 ]; then pass "a failing build fails the command"; else fail "a failing build fails the command"; fi
 if [ "$(wc -l < "$WORK/passes" | tr -d ' ')" = 2 ]; then pass "a new change starts a new build"; else fail "a new change starts a new build"; fi
 
+# 4. A build longer than one wait: the command stops waiting with exit 75 and the
+#    build runs on; run again, it attaches, and one tested pass produces the result.
+echo longer > file.txt
+status=0
+FAKE_MVN_SECONDS=8 REMOTE_BUILD_ATTACH_SECONDS=2 scripts/remote-build.sh incremental modules/a > "$WORK/wait1.out" 2>&1 || status=$?
+if [ "$status" -eq 75 ] && grep -q 'NOT FINISHED' "$WORK/wait1.out"; then pass "a wait past its limit stops with 75, not a result"; else fail "a wait past its limit stops with 75 (exit $status)"; fi
+status=0
+REMOTE_BUILD_ATTACH_SECONDS=60 scripts/remote-build.sh incremental modules/a > "$WORK/wait2.out" 2>&1 || status=$?
+if [ "$status" -eq 0 ] && grep -q 'Attaching to the build already running' "$WORK/wait2.out" && grep -q 'BUILD SUCCESS' "$WORK/wait2.out"; then pass "the next run attaches to the build that kept running"; else fail "the next run attaches (exit $status)"; fi
+if [ "$(wc -l < "$WORK/passes" | tr -d ' ')" = 3 ]; then pass "the build that outlived the wait ran once"; else fail "the build that outlived the wait ran once ($(wc -l < "$WORK/passes") passes)"; fi
+
 echo ""
 if [ "$FAILS" -ne 0 ]; then
     echo "❌ test-remote-build.sh: $FAILS case(s) failed"
