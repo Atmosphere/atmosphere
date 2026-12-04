@@ -20,6 +20,12 @@ on:
 permissions:
   contents: read
 
+env:
+  # Resolve Maven Central through Google's mirror (.github/maven-settings.xml):
+  # Central answers 429 to GitHub-hosted runners.
+  MAVEN_ARGS: -s ${{ github.workspace }}/.github/maven-settings.xml
+  MVNW_REPOURL: https://maven-central.storage-download.googleapis.com/maven2
+
 jobs:
   typesafe-live:
     name: TypesafeLiveTest against api.typesafe.ai

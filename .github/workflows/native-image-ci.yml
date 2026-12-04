@@ -30,6 +30,7 @@ on:
       - 'samples/spring-boot-ai-chat/**'
       - 'samples/quarkus-chat/**'
       - '.mvn/**'
+      - '.github/maven-settings.xml'
       - 'pom.xml'
       - '.github/workflows/native-image-ci.yml'
       - 'scripts/native/**'
@@ -51,10 +52,17 @@ on:
       - 'samples/spring-boot-ai-chat/**'
       - 'samples/quarkus-chat/**'
       - '.mvn/**'
+      - '.github/maven-settings.xml'
       - 'pom.xml'
       - '.github/workflows/native-image-ci.yml'
       - 'scripts/native/**'
   workflow_dispatch:
+
+env:
+  # Resolve Maven Central through Google's mirror (.github/maven-settings.xml):
+  # Central answers 429 to GitHub-hosted runners.
+  MAVEN_ARGS: -s ${{ github.workspace }}/.github/maven-settings.xml
+  MVNW_REPOURL: https://maven-central.storage-download.googleapis.com/maven2
 
 jobs:
   spring-boot-native:

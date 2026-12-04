@@ -24,6 +24,7 @@ on:
       - 'pom.xml'
       - 'modules/pom.xml'
       - '.mvn/**'
+      - '.github/maven-settings.xml'
       - '.github/workflows/spring-boot-next.yml'
   pull_request:
     branches: [ main ]
@@ -37,10 +38,15 @@ on:
       - 'pom.xml'
       - 'modules/pom.xml'
       - '.mvn/**'
+      - '.github/maven-settings.xml'
       - '.github/workflows/spring-boot-next.yml'
   workflow_dispatch:
 
 env:
+  # Resolve Maven Central through Google's mirror (.github/maven-settings.xml):
+  # Central answers 429 to GitHub-hosted runners.
+  MAVEN_ARGS: -s ${{ github.workspace }}/.github/maven-settings.xml
+  MVNW_REPOURL: https://maven-central.storage-download.googleapis.com/maven2
   SPRING_BOOT_NEXT: 4.2.0
   MICROMETER_NEXT: 1.18.0
 
