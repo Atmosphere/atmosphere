@@ -379,6 +379,8 @@ public final class A2aHandler extends AbstractProtocolHandler<A2aSession>
             private String contextId;
             private boolean first = true;
             private String held;
+            private final java.util.List<org.atmosphere.a2a.types.TaskArtifactUpdateEvent> wholeArtifacts =
+                    new java.util.ArrayList<>();
 
             @Override
             public void task(org.atmosphere.a2a.types.Task task) {
@@ -414,9 +416,25 @@ public final class A2aHandler extends AbstractProtocolHandler<A2aSession>
             }
 
             @Override
+            public void artifact(org.atmosphere.a2a.types.TaskArtifactUpdateEvent update) {
+                // A whole artifact (a data or file part) has its own artifactId.
+                // It is written after the text artifact's last chunk, which is
+                // known only at the terminal frame.
+                wholeArtifacts.add(update);
+            }
+
+            private void flushWholeArtifacts() {
+                for (var update : wholeArtifacts) {
+                    writeStreamEvent(writer, rpcId, Map.of("artifactUpdate", update));
+                }
+                wholeArtifacts.clear();
+            }
+
+            @Override
             public void status(org.atmosphere.a2a.types.TaskStatusUpdateEvent update) {
                 // The task ended (completed, cancelled, ...): no chunk follows.
                 flushHeld(true);
+                flushWholeArtifacts();
                 writeStreamEvent(writer, rpcId, Map.of("statusUpdate", update));
             }
 
@@ -432,6 +450,7 @@ public final class A2aHandler extends AbstractProtocolHandler<A2aSession>
                 // A stream that ends without a terminal (a resubscribe that
                 // timed out) leaves its artifact open.
                 flushHeld(false);
+                flushWholeArtifacts();
                 writer.write("data: [DONE]\n\n");
                 writer.flush();
             }

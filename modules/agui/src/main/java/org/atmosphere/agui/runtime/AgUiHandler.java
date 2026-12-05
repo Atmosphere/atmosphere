@@ -504,6 +504,21 @@ public final class AgUiHandler implements AtmosphereHandler {
      */
     static void streamThroughPipeline(org.atmosphere.ai.AiPipeline pipeline, RunContext runContext,
                                       String message, StreamingSession session) {
+        streamThroughPipeline(pipeline, runContext, message, session, java.util.Map.of());
+    }
+
+    /**
+     * {@link #streamThroughPipeline(org.atmosphere.ai.AiPipeline, RunContext, String, StreamingSession)}
+     * with request metadata for the pipeline turn, such as
+     * {@link org.atmosphere.ai.AiRequest#RESPONSE_TYPE_METADATA_KEY} for an
+     * agent whose AG-UI surface answers with a structured type.
+     *
+     * @param metadata the turn's request metadata; empty for none
+     * @throws UnsupportedOperationException when there is no pipeline
+     */
+    public static void streamThroughPipeline(org.atmosphere.ai.AiPipeline pipeline, RunContext runContext,
+                                             String message, StreamingSession session,
+                                             java.util.Map<String, Object> metadata) {
         if (pipeline == null) {
             throw new UnsupportedOperationException(
                     "stream(String) requires an AiPipeline. "
@@ -520,7 +535,11 @@ public final class AgUiHandler implements AtmosphereHandler {
                 && pipeline.tryResolveApproval(message)) {
             return;
         }
-        pipeline.execute(runContext.threadId(), message, session);
+        if (metadata == null || metadata.isEmpty()) {
+            pipeline.execute(runContext.threadId(), message, session);
+        } else {
+            pipeline.execute(runContext.threadId(), message, session, metadata);
+        }
     }
 
     private static final class NoOpStreamingSession implements StreamingSession {

@@ -506,4 +506,63 @@ class OpenAiChatHandlerTest {
                 .setHeader(org.mockito.ArgumentMatchers.startsWith("X-Atmosphere-Intent-"),
                         org.mockito.ArgumentMatchers.anyString());
     }
+
+    /** A structured answer an agent can declare with {@code responseAs}. */
+    public record CityInfo(String city, int population) {
+    }
+
+    /**
+     * A target registered with a response type asks the pipeline for it on
+     * every completion, and the completion's content is the model's JSON.
+     */
+    @Test
+    void aTypedTargetAsksThePipelineForItsTypeAndAnswersWithTheJson() throws Exception {
+        var runtime = new StubRuntime((context, session) -> {
+            session.send("{\"city\":\"Montreal\",\"population\":1762949}");
+            session.complete();
+        });
+        var handler = new OpenAiChatHandler(ENABLED);
+        handler.register("demo", pipeline(runtime, null), null, CityInfo.class);
+        var rig = completionsRig(
+                "{\"model\":\"demo\",\"messages\":[{\"role\":\"user\",\"content\":\"Montreal?\"}]}");
+
+        handler.onRequest(rig.resource());
+
+        assertEquals(CityInfo.class, runtime.lastContext.get().responseType(),
+                "the completion asks the model for the target's type");
+        var content = MAPPER.readTree(rig.atmosphereOutput().toString())
+                .get("choices").get(0).get("message").get("content").stringValue();
+        assertEquals("Montreal", MAPPER.readTree(content).get("city").stringValue(), content);
+    }
+
+    /** The type rides along with client-sent history when the target has no memory. */
+    @Test
+    void aTypedTargetKeepsItsTypeWhenTheClientSendsHistory() throws Exception {
+        var runtime = new StubRuntime((context, session) -> session.complete("{}"));
+        var handler = new OpenAiChatHandler(ENABLED);
+        handler.register("demo", pipeline(runtime, null), null, CityInfo.class);
+        var rig = completionsRig("""
+                {"model":"demo","messages":[
+                  {"role":"user","content":"First question"},
+                  {"role":"assistant","content":"First answer"},
+                  {"role":"user","content":"Follow-up"}]}""");
+
+        handler.onRequest(rig.resource());
+
+        var context = runtime.lastContext.get();
+        assertEquals(CityInfo.class, context.responseType());
+        assertEquals(2, context.history().size(), "the client's history still reaches the model");
+    }
+
+    /** A target registered without a type keeps answering with text. */
+    @Test
+    void anUntypedTargetDoesNotAskForAType() throws Exception {
+        var runtime = new StubRuntime((context, session) -> session.complete("prose"));
+        var rig = completionsRig(
+                "{\"model\":\"demo\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}");
+
+        handler(runtime, null).onRequest(rig.resource());
+
+        assertEquals(null, runtime.lastContext.get().responseType());
+    }
 }

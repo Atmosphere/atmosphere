@@ -117,8 +117,11 @@ public final class OpenAiChatHandler implements AtmosphereHandler {
     private final Map<String, AgentBinding> agents = new ConcurrentHashMap<>();
     private final Semaphore inFlight = new Semaphore(MAX_CONCURRENT_COMPLETIONS);
 
-    /** A registered serving target: the pipeline plus its conversation memory. */
-    record AgentBinding(AiPipeline pipeline, AiConversationMemory memory) {
+    /**
+     * A registered serving target: the pipeline, its conversation memory and
+     * the structured type its completions answer with ({@code null} for text).
+     */
+    record AgentBinding(AiPipeline pipeline, AiConversationMemory memory, Class<?> responseType) {
     }
 
     public OpenAiChatHandler(OpenAiServing serving) {
@@ -130,10 +133,22 @@ public final class OpenAiChatHandler implements AtmosphereHandler {
      * First registration wins on name collision (a warning is logged).
      */
     public void register(String name, AiPipeline pipeline, AiConversationMemory memory) {
+        register(name, pipeline, memory, null);
+    }
+
+    /**
+     * {@link #register(String, AiPipeline, AiConversationMemory)} for a target
+     * whose completions answer with {@code responseType}: each turn asks the
+     * pipeline for the type, and the completion's content is its JSON.
+     *
+     * @param responseType the structured type, or {@code null} for text
+     */
+    public void register(String name, AiPipeline pipeline, AiConversationMemory memory,
+                         Class<?> responseType) {
         if (name == null || name.isBlank() || pipeline == null) {
             return;
         }
-        var existing = agents.putIfAbsent(name, new AgentBinding(pipeline, memory));
+        var existing = agents.putIfAbsent(name, new AgentBinding(pipeline, memory, responseType));
         if (existing != null && existing.pipeline() != pipeline) {
             logger.warn("OpenAI serving name '{}' already registered — keeping the first "
                     + "registration (rename one agent or add an explicit "
@@ -231,7 +246,10 @@ public final class OpenAiChatHandler implements AtmosphereHandler {
         var conversationKey = conversationKey(inbound.user());
         var memory = binding.memory();
         try {
-            var dispatchMetadata = java.util.Map.<String, Object>of();
+            var dispatchMetadata = binding.responseType() != null
+                    ? java.util.Map.<String, Object>of(
+                            org.atmosphere.ai.AiRequest.RESPONSE_TYPE_METADATA_KEY, binding.responseType())
+                    : java.util.Map.<String, Object>of();
             if (memory != null) {
                 for (var turn : inbound.priorTurns()) {
                     memory.addMessage(conversationKey, turn);
@@ -243,8 +261,9 @@ public final class OpenAiChatHandler implements AtmosphereHandler {
                 // SDK client always sends the full conversation — silently
                 // dispatching only the last user message returned confident
                 // answers from a model that saw none of the context.
-                dispatchMetadata = java.util.Map.of(
-                        AiPipeline.REQUEST_HISTORY_METADATA_KEY, inbound.priorTurns());
+                var withHistory = new java.util.HashMap<String, Object>(dispatchMetadata);
+                withHistory.put(AiPipeline.REQUEST_HISTORY_METADATA_KEY, inbound.priorTurns());
+                dispatchMetadata = java.util.Map.copyOf(withHistory);
                 logger.debug("Agent '{}' has no conversation memory — threading {} prior "
                         + "turn(s) from the OpenAI request as request history",
                         targetName, inbound.priorTurns().size());

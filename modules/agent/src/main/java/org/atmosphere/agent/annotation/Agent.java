@@ -166,6 +166,22 @@ public @interface Agent {
     /**
      * Target Java type for structured output from this agent.
      * See {@link org.atmosphere.ai.annotation.AiEndpoint#responseAs()} for details.
+     *
+     * <p>The agent's WebSocket path and in-process calls answer with this
+     * type. Its A2A, AG-UI and OpenAI-compatible surfaces keep answering with
+     * text unless {@link #responseAsOn()} lists them.</p>
      */
     Class<?> responseAs() default Void.class;
+
+    /**
+     * The protocol surfaces that also answer with {@link #responseAs()}, on
+     * top of the WebSocket path and in-process calls. Empty by default, so an
+     * agent's A2A, AG-UI and OpenAI-compatible clients receive text. Listing a
+     * surface without declaring {@link #responseAs()} fails the agent's
+     * registration.
+     *
+     * <p>Example: {@code @Agent(name = "cities", responseAs = CityInfo.class,
+     * responseAsOn = {ProtocolSurface.A2A, ProtocolSurface.OPENAI})}</p>
+     */
+    ProtocolSurface[] responseAsOn() default {};
 }

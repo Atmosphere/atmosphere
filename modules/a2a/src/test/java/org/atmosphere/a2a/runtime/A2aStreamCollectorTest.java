@@ -61,6 +61,34 @@ class A2aStreamCollectorTest {
         verify(taskCtx, never()).complete(anyString());
     }
 
+    /** A structured answer with an optional field the model left empty. */
+    record CityInfo(String city, Integer population) {
+    }
+
+    /**
+     * A parsed object with a null field becomes a data part without that
+     * field. A data part holds no null value, so building it used to throw,
+     * dropping the part and reporting the successful parse as a failure.
+     */
+    @Test
+    void aParsedObjectWithANullFieldBecomesADataPart() {
+        var collector = new A2aStreamCollector(taskCtx, null, CityInfo.class);
+
+        collector.emit(new org.atmosphere.ai.AiEvent.EntityComplete("CityInfo", new CityInfo("Montreal", null)));
+
+        var artifact = org.mockito.ArgumentCaptor.forClass(org.atmosphere.a2a.types.Artifact.class);
+        verify(taskCtx).addArtifact(artifact.capture());
+        assertEquals("CityInfo", artifact.getValue().name());
+        assertEquals(Map.of("city", "Montreal"), artifact.getValue().parts().getFirst().data());
+    }
+
+    /** A parsed value that is not a JSON object is the data part's {@code value}. */
+    @Test
+    void aParsedValueThatIsNotAnObjectIsTheDataPartsValue() {
+        assertEquals(Map.of("value", java.util.List.of("a", "b")),
+                A2aStreamCollector.asData(java.util.List.of("a", "b")));
+    }
+
     @Test
     void sessionIdDelegatesToTaskId() {
         var collector = new A2aStreamCollector(taskCtx, null);

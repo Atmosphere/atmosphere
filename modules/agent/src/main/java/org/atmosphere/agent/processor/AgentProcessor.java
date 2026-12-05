@@ -17,6 +17,7 @@ package org.atmosphere.agent.processor;
 
 import org.atmosphere.agent.ClasspathDetector;
 import org.atmosphere.agent.annotation.Agent;
+import org.atmosphere.agent.annotation.ProtocolSurface;
 import org.atmosphere.agent.command.CommandRegistry;
 import org.atmosphere.agent.command.CommandResult;
 import org.atmosphere.agent.command.CommandRouter;
@@ -104,6 +105,10 @@ public class AgentProcessor implements Processor<Object> {
 
             var agentName = annotation.name();
             var path = "/atmosphere/agent/" + agentName;
+            // The protocol surfaces that also answer with responseAs; the
+            // WebSocket path and in-process calls always do. Checked before
+            // anything is built, headless agents included.
+            var typedSurfaces = typedSurfaces(annotation, agentName);
 
             // Step 1: Create instance and inject fields
             var instance = framework.newClassInstance(Object.class, annotatedClass);
@@ -116,6 +121,10 @@ public class AgentProcessor implements Processor<Object> {
                 // harness() default (memory, cache seeding) never applies here.
                 logger.info("Agent '{}' is headless — harness features do not apply "
                         + "(no prompt loop)", agentName);
+                if (!typedSurfaces.isEmpty()) {
+                    logger.warn("Agent '{}' is headless: responseAsOn {} has no effect, "
+                            + "its skill handlers write their own answers", agentName, typedSurfaces);
+                }
                 handleHeadless(framework, annotation, instance, agentName);
                 return;
             }
@@ -307,10 +316,12 @@ public class AgentProcessor implements Processor<Object> {
             var promptInjectables = java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<Class<?>, Object>(agentInjectables));
             registerA2a(framework, annotation, skillFile, commandRegistry,
                     commandRouter, promptTarget, promptMethod, promptInjectables, pipeline,
+                    typedSurfaces.contains(ProtocolSurface.A2A) ? responseType : null,
                     path, protocols);
             registerMcp(framework, annotation, skillFile, toolRegistry, path, protocols);
             registerAgUi(framework, promptTarget, promptMethod, promptInjectables,
-                    path, pipeline, protocols);
+                    path, pipeline, typedSurfaces.contains(ProtocolSurface.AG_UI) ? responseType : null,
+                    protocols);
             // CHANNELS.md selects which channel types this agent serves; it
             // merges with any "Channels" section in the skill file. An empty
             // list means all channels (ChannelAiBridge default). Credentials
@@ -332,7 +343,8 @@ public class AgentProcessor implements Processor<Object> {
             // same admission chain as the A2A / AG-UI / channel surfaces
             // (Mode Parity #7). No-op while the endpoint is disabled.
             if (org.atmosphere.ai.openai.OpenAiServingRegistrar.registerAgent(
-                    framework, agentName, pipeline, memory)) {
+                    framework, agentName, pipeline, memory,
+                    typedSurfaces.contains(ProtocolSurface.OPENAI) ? responseType : null)) {
                 protocols.add("openai");
             }
             // Opt-in durable batch serving (atmosphere.ai.batch.enabled):
@@ -366,6 +378,23 @@ public class AgentProcessor implements Processor<Object> {
         } catch (Exception e) {
             throw new RuntimeException("Failed to register Agent from " + annotatedClass.getName(), e);
         }
+    }
+
+    /**
+     * The protocol surfaces of {@code annotation} that answer with its
+     * {@code responseAs}. Listing one without a {@code responseAs} is a
+     * declaration error: the surface would silently keep answering with text.
+     */
+    static java.util.Set<ProtocolSurface> typedSurfaces(Agent annotation, String agentName) {
+        var surfaces = annotation.responseAsOn();
+        if (surfaces.length == 0) {
+            return java.util.Set.of();
+        }
+        if (annotation.responseAs() == Void.class) {
+            throw new IllegalArgumentException("@Agent '" + agentName + "' lists responseAsOn "
+                    + java.util.Arrays.toString(surfaces) + " but declares no responseAs");
+        }
+        return java.util.EnumSet.copyOf(java.util.Arrays.asList(surfaces));
     }
 
     /**
@@ -945,6 +974,7 @@ public class AgentProcessor implements Processor<Object> {
                              Object promptTarget, Method promptMethod,
                              java.util.Map<Class<?>, Object> promptInjectables,
                              org.atmosphere.ai.AiPipeline pipeline,
+                             Class<?> responseType,
                              String basePath, List<String> protocols) {
         if (!ClasspathDetector.hasA2a()) {
             return;
@@ -988,6 +1018,7 @@ public class AgentProcessor implements Processor<Object> {
             var bridge = new SkillBridge(commandRouter, promptTarget, promptMethod,
                     promptInjectables);
             bridge.setPipeline(pipeline);
+            bridge.setResponseType(responseType);
             var handleCmdMethod = SkillBridge.class.getDeclaredMethod(
                     "handleCommand", org.atmosphere.a2a.runtime.TaskContext.class, String.class);
             for (var cmd : commandRegistry.allCommands()) {
@@ -1124,12 +1155,14 @@ public class AgentProcessor implements Processor<Object> {
                                java.util.Map<Class<?>, Object> promptInjectables,
                                String basePath,
                                org.atmosphere.ai.AiPipeline pipeline,
+                               Class<?> responseType,
                                List<String> protocols) {
         if (!ClasspathDetector.hasAgUi()) {
             return;
         }
         try {
-            var bridge = new AgUiAgentBridge(promptTarget, promptMethod, promptInjectables, pipeline);
+            var bridge = new AgUiAgentBridge(promptTarget, promptMethod, promptInjectables, pipeline,
+                    responseType);
             var actionMethod = AgUiAgentBridge.class.getDeclaredMethod(
                     "onAction",
                     org.atmosphere.agui.runtime.RunContext.class,
@@ -1160,10 +1193,21 @@ public class AgentProcessor implements Processor<Object> {
         private final org.atmosphere.ai.processor.PromptMethodInvoker promptInvoker;
         private final java.util.Map<Class<?>, Object> injectables;
         private final org.atmosphere.ai.AiPipeline pipeline;
+        private final Class<?> responseType;
 
         AgUiAgentBridge(Object promptTarget, Method promptMethod,
                         java.util.Map<Class<?>, Object> injectables,
                         org.atmosphere.ai.AiPipeline pipeline) {
+            this(promptTarget, promptMethod, injectables, pipeline, null);
+        }
+
+        /**
+         * @param responseType the structured type the AG-UI surface answers
+         *                     with, or {@code null} for text
+         */
+        AgUiAgentBridge(Object promptTarget, Method promptMethod,
+                        java.util.Map<Class<?>, Object> injectables,
+                        org.atmosphere.ai.AiPipeline pipeline, Class<?> responseType) {
             // Shared @Prompt dispatch seam — same binding (and @SandboxTool
             // scope) as the web path, so AG-UI keeps Mode Parity (#7) for
             // prompt methods with framework-injected parameters.
@@ -1171,11 +1215,13 @@ public class AgentProcessor implements Processor<Object> {
                     .forMethod(promptTarget, promptMethod);
             this.injectables = java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(injectables));
             this.pipeline = pipeline;
+            this.responseType = responseType;
         }
 
         @SuppressWarnings("unused") // invoked reflectively by AgUiHandler
         public void onAction(org.atmosphere.agui.runtime.RunContext context,
-                             org.atmosphere.ai.StreamingSession session) {
+                             org.atmosphere.ai.StreamingSession wireSession) {
+            var session = typed(context, wireSession);
             var message = context.lastUserMessage();
             if (message != null && !message.isBlank()) {
                 // The agent's scope admits the user's message before @Prompt
@@ -1201,6 +1247,27 @@ public class AgentProcessor implements Processor<Object> {
                 session.complete();
             }
         }
+
+        /**
+         * The session the {@code @Prompt} method sees: when the AG-UI surface
+         * answers with a structured type, its {@code stream} asks the pipeline
+         * for that type; otherwise the wire session itself.
+         */
+        private org.atmosphere.ai.StreamingSession typed(org.atmosphere.agui.runtime.RunContext context,
+                                                         org.atmosphere.ai.StreamingSession wireSession) {
+            if (responseType == null || pipeline == null) {
+                return wireSession;
+            }
+            var metadata = java.util.Map.<String, Object>of(
+                    org.atmosphere.ai.AiRequest.RESPONSE_TYPE_METADATA_KEY, responseType);
+            return new org.atmosphere.ai.DelegatingStreamingSession(wireSession) {
+                @Override
+                public void stream(String message) {
+                    org.atmosphere.agui.runtime.AgUiHandler.streamThroughPipeline(
+                            pipeline, context, message, delegate, metadata);
+                }
+            };
+        }
     }
 
     /**
@@ -1214,6 +1281,7 @@ public class AgentProcessor implements Processor<Object> {
         private final java.util.Map<Class<?>, Object> injectables;
         private final String commandPrefix;
         private volatile org.atmosphere.ai.AiPipeline pipeline;
+        private volatile Class<?> responseType;
 
         /** Primary constructor for the default (NL) bridge. */
         SkillBridge(CommandRouter commandRouter, Object promptTarget, Method promptMethod,
@@ -1240,6 +1308,14 @@ public class AgentProcessor implements Processor<Object> {
         /** Set the AI pipeline for stream() delegation. */
         void setPipeline(org.atmosphere.ai.AiPipeline pipeline) {
             this.pipeline = pipeline;
+        }
+
+        /**
+         * Set the structured type the A2A surface answers with, or
+         * {@code null} for text.
+         */
+        void setResponseType(Class<?> responseType) {
+            this.responseType = responseType;
         }
 
         /**
@@ -1296,7 +1372,7 @@ public class AgentProcessor implements Processor<Object> {
                 // a simple adapter that collects the response text; the shared
                 // invoker binds it to the @Prompt method's StreamingSession
                 // parameter (there is no AtmosphereResource on this path).
-                var collector = new A2aStreamCollector(taskCtx, pipeline);
+                var collector = new A2aStreamCollector(taskCtx, pipeline, responseType);
                 if (pipeline != null && admission.isEmpty()) {
                     collector.stream(message);
                 } else {
@@ -1325,8 +1401,8 @@ public class AgentProcessor implements Processor<Object> {
      */
     static final class A2aStreamCollector extends org.atmosphere.a2a.runtime.A2aStreamCollector {
         A2aStreamCollector(org.atmosphere.a2a.runtime.TaskContext taskCtx,
-                           org.atmosphere.ai.AiPipeline pipeline) {
-            super(taskCtx, pipeline);
+                           org.atmosphere.ai.AiPipeline pipeline, Class<?> responseType) {
+            super(taskCtx, pipeline, responseType);
         }
     }
 

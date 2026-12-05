@@ -59,6 +59,15 @@ public record AiRequest(
         Map<String, Object> metadata,
         List<ChatMessage> history
 ) {
+
+    /**
+     * The metadata key naming a turn's structured response type
+     * ({@link #withResponseType(Class)}); a caller of
+     * {@code AiPipeline.execute(..., metadata)} sets it to ask that turn for
+     * the type.
+     */
+    public static final String RESPONSE_TYPE_METADATA_KEY = "ai.responseType";
+
     /**
      * Create a request with just a message.
      */
@@ -177,7 +186,7 @@ public record AiRequest(
      * prompt and parses the LLM output into the specified type.
      */
     public AiRequest withResponseType(Class<?> responseType) {
-        return withMetadata(Map.of("ai.responseType", responseType));
+        return withMetadata(Map.of(RESPONSE_TYPE_METADATA_KEY, responseType));
     }
 
     /**
@@ -185,7 +194,7 @@ public record AiRequest(
      * for plain text streaming.
      */
     public Class<?> responseType() {
-        var type = metadata.get("ai.responseType");
+        var type = metadata.get(RESPONSE_TYPE_METADATA_KEY);
         return type instanceof Class<?> c ? c : null;
     }
 }

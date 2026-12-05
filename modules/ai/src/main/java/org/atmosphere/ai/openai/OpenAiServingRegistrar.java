@@ -62,9 +62,24 @@ public final class OpenAiServingRegistrar {
      *         registered, {@code false} when the endpoint is disabled or the
      *         application was destroyed
      */
+    public static boolean registerAgent(AtmosphereFramework framework, String name,
+                                        AiPipeline pipeline,
+                                        AiConversationMemory memory) {
+        return registerAgent(framework, name, pipeline, memory, null);
+    }
+
+    /**
+     * {@link #registerAgent(AtmosphereFramework, String, AiPipeline, AiConversationMemory)}
+     * for an agent whose OpenAI-compatible completions answer with
+     * {@code responseType}: each turn asks the pipeline for the type, and the
+     * completion's content is its JSON.
+     *
+     * @param responseType the structured type, or {@code null} for text
+     */
     public static synchronized boolean registerAgent(AtmosphereFramework framework, String name,
                                                      AiPipeline pipeline,
-                                                     AiConversationMemory memory) {
+                                                     AiConversationMemory memory,
+                                                     Class<?> responseType) {
         var config = framework.getAtmosphereConfig();
         var serving = OpenAiServing.from(config);
         if (!serving.enabled()) {
@@ -79,7 +94,7 @@ public final class OpenAiServingRegistrar {
             return false;
         }
         var handler = published.get();
-        handler.register(name, pipeline, memory);
+        handler.register(name, pipeline, memory, responseType);
         logger.debug("Agent '{}' registered with the OpenAI-compatible serving endpoint", name);
         return true;
     }

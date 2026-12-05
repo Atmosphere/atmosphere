@@ -15,11 +15,17 @@
  */
 package org.atmosphere.a2a.runtime;
 
+import org.atmosphere.a2a.types.Artifact;
+import org.atmosphere.a2a.types.Part;
 import org.atmosphere.a2a.types.TaskState;
+import org.atmosphere.ai.AiEvent;
 import org.atmosphere.ai.AiPipeline;
+import org.atmosphere.ai.AiRequest;
 import org.atmosphere.ai.RunCancelledException;
 import org.atmosphere.ai.StreamingSession;
+import tools.jackson.databind.ObjectMapper;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -45,16 +51,31 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public class A2aStreamCollector implements StreamingSession {
 
+    private static final ObjectMapper DATA_MAPPER = new ObjectMapper();
+
     private final TaskContext taskCtx;
     private final AiPipeline pipeline;
+    private final Class<?> responseType;
     private final StringBuffer buffer = new StringBuffer();
     private final CountDownLatch completionLatch = new CountDownLatch(1);
     private final AtomicBoolean finalized = new AtomicBoolean(false);
     private final AtomicBoolean errored = new AtomicBoolean(false);
 
     public A2aStreamCollector(TaskContext taskCtx, AiPipeline pipeline) {
+        this(taskCtx, pipeline, null);
+    }
+
+    /**
+     * A collector whose {@link #stream(String)} asks the pipeline for
+     * {@code responseType}: the task's text is the model's JSON and the parsed
+     * object is added to the task as an artifact with a data part.
+     *
+     * @param responseType the structured type, or {@code null} for text
+     */
+    public A2aStreamCollector(TaskContext taskCtx, AiPipeline pipeline, Class<?> responseType) {
         this.taskCtx = taskCtx;
         this.pipeline = pipeline;
+        this.responseType = responseType;
     }
 
     @Override
@@ -85,13 +106,19 @@ public class A2aStreamCollector implements StreamingSession {
             // Forward the coordinator's tape run id (carried on the incoming A2A
             // task metadata) so this fan-out child records it as parentRunId and
             // the team session replays as a tree — no-op when absent.
+            var metadata = new java.util.HashMap<String, Object>();
             Object parentRun = taskCtx.metadata()
                     .get(org.atmosphere.ai.tape.TapeSupport.PARENT_RUN_METADATA_KEY);
             if (parentRun != null) {
-                pipeline.execute(taskCtx.taskId(), message, this, Map.of(
-                        org.atmosphere.ai.tape.TapeSupport.PARENT_RUN_METADATA_KEY, parentRun));
-            } else {
+                metadata.put(org.atmosphere.ai.tape.TapeSupport.PARENT_RUN_METADATA_KEY, parentRun);
+            }
+            if (responseType != null) {
+                metadata.put(AiRequest.RESPONSE_TYPE_METADATA_KEY, responseType);
+            }
+            if (metadata.isEmpty()) {
                 pipeline.execute(taskCtx.taskId(), message, this);
+            } else {
+                pipeline.execute(taskCtx.taskId(), message, this, Map.copyOf(metadata));
             }
         } else {
             // Fallback: buffer the message as the response text when no
@@ -109,6 +136,48 @@ public class A2aStreamCollector implements StreamingSession {
         if (key != null && !key.isBlank()) {
             taskCtx.putMetadata(java.util.Map.of(key, value != null ? value : ""));
         }
+    }
+
+    /**
+     * The parsed object of a structured turn becomes an artifact with a data
+     * part, named after its type. The progress of the parse (the entity's
+     * start, carrying its schema prompt, and each field) is not task metadata:
+     * the data part carries the result. Every other event keeps its default
+     * mapping.
+     */
+    @Override
+    public void emit(AiEvent event) {
+        switch (event) {
+            case AiEvent.EntityComplete entity -> {
+                if (entity.entity() != null) {
+                    taskCtx.addArtifact(Artifact.named(entity.typeName(), "Structured response",
+                            List.of(Part.data(asData(entity.entity())))));
+                }
+            }
+            case AiEvent.EntityStart ignored -> { }
+            case AiEvent.StructuredField ignored -> { }
+            default -> StreamingSession.super.emit(event);
+        }
+    }
+
+    /**
+     * A JSON object as a map; any other JSON value under {@code "value"}. A
+     * top-level field whose value is null is left out, as an absent field: a
+     * data part holds no null value.
+     */
+    static Map<String, Object> asData(Object entity) {
+        Object tree = DATA_MAPPER.convertValue(entity, Object.class);
+        var data = new java.util.LinkedHashMap<String, Object>();
+        if (tree instanceof Map<?, ?> map) {
+            map.forEach((key, value) -> {
+                if (value != null) {
+                    data.put(String.valueOf(key), value);
+                }
+            });
+        } else if (tree != null) {
+            data.put("value", tree);
+        }
+        return data;
     }
 
     @Override

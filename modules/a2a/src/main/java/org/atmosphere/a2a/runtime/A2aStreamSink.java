@@ -16,6 +16,7 @@
 package org.atmosphere.a2a.runtime;
 
 import org.atmosphere.a2a.types.Task;
+import org.atmosphere.a2a.types.TaskArtifactUpdateEvent;
 import org.atmosphere.a2a.types.TaskStatusUpdateEvent;
 
 /**
@@ -34,6 +35,14 @@ public interface A2aStreamSink {
 
     /** The next piece of the answer, as the skill produces it. */
     void token(String text);
+
+    /**
+     * An artifact with a part that is not text (a data or file part, such as
+     * the parsed object of a structured answer), sent whole: its text, if
+     * any, already reached {@link #token(String)}.
+     */
+    default void artifact(TaskArtifactUpdateEvent update) {
+    }
 
     /** The task's status when the stream ends (a terminal state). */
     default void status(TaskStatusUpdateEvent update) {

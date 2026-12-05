@@ -25,6 +25,7 @@ import org.atmosphere.a2a.annotation.AgentSkillHandler;
 import org.atmosphere.a2a.annotation.AgentSkillParam;
 import org.atmosphere.a2a.registry.A2aRegistry;
 import org.atmosphere.a2a.types.Artifact;
+import org.atmosphere.a2a.types.Part;
 import org.atmosphere.cpr.ApplicationConfig;
 import org.atmosphere.cpr.AsyncIOWriter;
 import org.atmosphere.cpr.AsyncIOWriterAdapter;
@@ -100,6 +101,16 @@ class A2aHandlerSseFramingTest {
             task.emitToken("par");
             task.emitToken("tial");
             task.fail("model unavailable");
+        }
+
+        @AgentSkill(id = "typed", name = "Typed", description = "Streams JSON, then its parsed object")
+        @AgentSkillHandler
+        public void typed(TaskContext task, @AgentSkillParam(name = "message") String message) {
+            task.emitToken("{\"city\":");
+            task.emitToken("\"Montreal\"}");
+            task.addArtifact(Artifact.named("CityInfo", "Structured response",
+                    List.of(Part.data(java.util.Map.of("city", "Montreal")))));
+            task.complete("done");
         }
 
         @AgentSkill(id = "tokens", name = "Tokens", description = "Streams three tokens")
@@ -375,6 +386,18 @@ class A2aHandlerSseFramingTest {
                 "[DONE]"), describe(events));
     }
 
+    /**
+     * A data part (a structured answer's parsed object) reaches a streaming
+     * client as its own artifact, after the text artifact's last chunk and
+     * before the terminal status, as the unary response carries it in the task.
+     */
+    @Test
+    void aDataArtifactIsStreamedWholeBeforeTheStatus() throws Exception {
+        var events = stream("typed");
+        assertEquals(List.of("task", "artifact:{\"city\":", "artifact:\"Montreal\"}!",
+                "data:CityInfo:Montreal!", "status:TASK_STATE_COMPLETED", "[DONE]"), describe(events));
+    }
+
     @Test
     void aCancelledStreamClosesItsArtifactBeforeTheCanceledStatus() throws Exception {
         // No chunk follows a cancel: the artifact so far ends with lastChunk,
@@ -409,8 +432,14 @@ class A2aHandlerSseFramingTest {
                 out.add("task");
             } else if (result.has("artifactUpdate")) {
                 var update = result.get("artifactUpdate");
-                out.add("artifact:" + update.get("artifact").get("parts").get(0).get("text").stringValue()
-                        + (update.get("lastChunk").booleanValue() ? "!" : ""));
+                var part = update.get("artifact").get("parts").get(0);
+                var last = update.get("lastChunk").booleanValue() ? "!" : "";
+                if (part.has("data")) {
+                    out.add("data:" + update.get("artifact").get("name").stringValue() + ":"
+                            + part.get("data").get("city").stringValue() + last);
+                } else {
+                    out.add("artifact:" + part.get("text").stringValue() + last);
+                }
             } else if (result.has("statusUpdate")) {
                 out.add("status:" + result.get("statusUpdate").get("status").get("state").stringValue());
             } else {

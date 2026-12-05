@@ -124,6 +124,56 @@ class A2aProtocolHandlerTest {
         }
     }
 
+    /** Answers with JSON text and the parsed object as a data artifact. */
+    static class DataAgent {
+        @AgentSkill(id = "data", name = "Data", description = "Answers with a data part")
+        @AgentSkillHandler
+        public void data(TaskContext task, @AgentSkillParam(name = "message") String message) {
+            task.addArtifact(Artifact.named("CityInfo", "Structured response",
+                    java.util.List.of(org.atmosphere.a2a.types.Part.data(
+                            java.util.Map.of("city", "Montreal")))));
+            task.complete("{\"city\":\"Montreal\"}");
+        }
+    }
+
+    /**
+     * A client that resubscribes to a task gets its data artifact whole, as a
+     * streaming client of the original call and a unary GetTask do; only text
+     * parts used to be replayed.
+     */
+    @Test
+    void resubscribingReplaysADataArtifactWhole() throws Exception {
+        var registry = new A2aRegistry();
+        registry.scan(new DataAgent());
+        var tm = new TaskManager();
+        try {
+            var card = registry.buildAgentCard("data", "Data", "1.0", "/a2a");
+            var h = new A2aProtocolHandler(registry, tm, card);
+            var sent = mapper.readTree(h.handleMessage(streamRequest("Montreal?")
+                    .replace("SendStreamingMessage", "SendMessage")));
+            var taskId = sent.get("result").get("task").get("id").stringValue();
+
+            var artifacts = new ArrayList<org.atmosphere.a2a.types.TaskArtifactUpdateEvent>();
+            h.handleStreamingMessage("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"SubscribeToTask\","
+                    + "\"params\":{\"id\":\"" + taskId + "\"}}", new A2aStreamSink() {
+                        @Override
+                        public void token(String text) {
+                        }
+
+                        @Override
+                        public void artifact(org.atmosphere.a2a.types.TaskArtifactUpdateEvent update) {
+                            artifacts.add(update);
+                        }
+                    });
+
+            assertEquals(1, artifacts.size(), "the data artifact is replayed once: " + artifacts);
+            assertEquals(taskId, artifacts.getFirst().taskId());
+            assertEquals("Montreal", artifacts.getFirst().artifact().parts().getFirst().data().get("city"));
+        } finally {
+            tm.shutdown();
+        }
+    }
+
     /** Always throws — exercises the streaming error-frame path. */
     static class FailingAgent {
         @AgentSkill(id = "boom", name = "Boom", description = "Always fails")

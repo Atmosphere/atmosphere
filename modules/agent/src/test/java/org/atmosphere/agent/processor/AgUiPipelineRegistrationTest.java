@@ -78,13 +78,13 @@ class AgUiPipelineRegistrationTest {
         var register = AgentProcessor.class.getDeclaredMethod(
                 "registerAgUi",
                 AtmosphereFramework.class, Object.class, Method.class, Map.class,
-                String.class, AiPipeline.class, List.class);
+                String.class, AiPipeline.class, Class.class, List.class);
         register.setAccessible(true);
 
         var target = new StreamingAgent();
         var protocols = new ArrayList<String>();
         register.invoke(processor, framework, target, promptMethod(), Map.of(),
-                basePath, pipeline, protocols);
+                basePath, pipeline, null, protocols);
 
         assertTrue(protocols.contains("ag-ui"),
                 "registerAgUi should record the ag-ui protocol");

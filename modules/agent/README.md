@@ -92,6 +92,30 @@ Two `@Agent` shapes:
 - **Web-facing**: `@Prompt` method present; reachable via WebSocket/SSE
   at `/atmosphere/agent/{name}`. Log format: `Agent '...' registered at /atmosphere/agent/{name} (...)`.
 
+## Typed answers on the protocol surfaces
+
+`@Agent(responseAs = CityInfo.class)` makes the agent's WebSocket path and
+its in-process calls (`AgentDirectory`) answer with a `CityInfo`. Its A2A,
+AG-UI and OpenAI-compatible surfaces keep answering with text, so their
+clients do not start receiving JSON they never asked for. List the surfaces
+that should answer with the type in `responseAsOn`:
+
+```java
+@Agent(name = "cities", responseAs = CityInfo.class,
+       responseAsOn = {ProtocolSurface.A2A, ProtocolSurface.AG_UI, ProtocolSurface.OPENAI})
+```
+
+| Surface | What a listed surface's client receives |
+|---------|------------------------------------------|
+| `A2A` | The task's text is the model's JSON; the parsed object is added as an artifact named after the type, with one data part (a top-level field whose value is null is left out). `SendStreamingMessage` streams the JSON as text chunks, then sends that artifact whole before the final status; `SubscribeToTask` replays it |
+| `AG_UI` | Each parsed field as a `STATE_DELTA` patch under `/entity/fields/`, then the parsed object in a `STATE_SNAPSHOT` |
+| `OPENAI` | The completion's content is the model's JSON |
+
+Each listed surface asks the model for the type's JSON on every turn. Listing
+a surface without a `responseAs` fails the agent's registration. A headless
+agent has no `@Prompt` turn, so `responseAsOn` has no effect there (logged as
+a warning).
+
 ## `@Message` results are room-wide
 
 A web-facing agent may also declare a `@Message` method. It runs on a message

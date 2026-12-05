@@ -44,7 +44,7 @@ public final class TurnSpec<T> {
     public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(120);
 
     /** The request-metadata key naming a turn's structured type. */
-    static final String RESPONSE_TYPE_METADATA_KEY = "ai.responseType";
+    static final String RESPONSE_TYPE_METADATA_KEY = org.atmosphere.ai.AiRequest.RESPONSE_TYPE_METADATA_KEY;
 
     /**
      * Metadata keys a caller may not set through {@link #metadata(String, Object)}:

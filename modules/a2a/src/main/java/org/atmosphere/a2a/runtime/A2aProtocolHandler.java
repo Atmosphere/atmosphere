@@ -428,6 +428,14 @@ public final class A2aProtocolHandler {
             if (tokenCount.get() == 0 && !taskCtx.isCancelled()) {
                 emitFinalResult(taskCtx, safeToken);
             }
+            // An artifact the token stream cannot carry (a data or file part,
+            // such as a structured answer's parsed object) is sent whole, as
+            // the unary response returns it in the task (Mode Parity #7).
+            if (!taskCtx.isCancelled()) {
+                for (var artifact : taskCtx.artifacts()) {
+                    emitWholeArtifact(taskCtx.taskId(), taskCtx.contextId(), artifact, sink, writeLock);
+                }
+            }
             // The stream ends with the task's status (COMPLETED, CANCELED, ...).
             synchronized (writeLock) {
                 sink.status(statusEvent(taskCtx));
@@ -477,7 +485,7 @@ public final class A2aProtocolHandler {
         var terminal = new CountDownLatch(1);
         Consumer<TaskArtifactUpdateEvent> artifactListener = ev -> {
             if (taskId.equals(ev.taskId())) {
-                emitArtifact(ev.artifact(), onToken, seen);
+                emitArtifact(ctx, ev.artifact(), onToken, seen, sink, writeLock);
             }
         };
         Consumer<TaskStatusUpdateEvent> statusListener = ev -> {
@@ -491,7 +499,7 @@ public final class A2aProtocolHandler {
         try {
             // Replay events the reconnecting client missed.
             for (var artifact : ctx.artifacts()) {
-                emitArtifact(artifact, onToken, seen);
+                emitArtifact(ctx, artifact, onToken, seen, sink, writeLock);
             }
             // Stream subsequent events until the task terminates (bounded wait).
             if (!ctx.state().isTerminal()) {
@@ -510,9 +518,13 @@ public final class A2aProtocolHandler {
         }
     }
 
-    /** Emit an artifact's text parts once, skipping any already-seen artifactId. */
-    private static void emitArtifact(Artifact artifact, Consumer<String> onToken,
-                                     Set<String> seen) {
+    /**
+     * Emit an artifact once, skipping any already-seen artifactId: its text
+     * parts as tokens, and the artifact whole when it has a part that is not
+     * text.
+     */
+    private static void emitArtifact(TaskContext ctx, Artifact artifact, Consumer<String> onToken,
+                                     Set<String> seen, A2aStreamSink sink, Object writeLock) {
         if (artifact == null || artifact.parts() == null) {
             return;
         }
@@ -523,6 +535,20 @@ public final class A2aProtocolHandler {
             if (part.text() != null && !part.text().isEmpty()) {
                 onToken.accept(part.text());
             }
+        }
+        emitWholeArtifact(ctx.taskId(), ctx.contextId(), artifact, sink, writeLock);
+    }
+
+    /** Send {@code artifact} whole to {@code sink} when it has a part that is not text. */
+    private static void emitWholeArtifact(String taskId, String contextId, Artifact artifact,
+                                          A2aStreamSink sink, Object writeLock) {
+        if (artifact == null || artifact.parts() == null
+                || artifact.parts().stream().allMatch(part -> part.text() != null)) {
+            return;
+        }
+        synchronized (writeLock) {
+            sink.artifact(new TaskArtifactUpdateEvent(taskId, contextId, artifact,
+                    false, true, null));
         }
     }
 
