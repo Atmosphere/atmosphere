@@ -59,7 +59,8 @@ public final class OpenAiServingRegistrar {
      * @param memory    the agent's conversation memory (may be {@code null};
      *                  client-supplied history is then not threaded)
      * @return {@code true} when serving is enabled and the pipeline was
-     *         registered, {@code false} when the endpoint is disabled
+     *         registered, {@code false} when the endpoint is disabled or the
+     *         application was destroyed
      */
     public static synchronized boolean registerAgent(AtmosphereFramework framework, String name,
                                                      AiPipeline pipeline,
@@ -69,31 +70,39 @@ public final class OpenAiServingRegistrar {
         if (!serving.enabled()) {
             return false;
         }
-        var properties = config.properties();
-        var handler = (OpenAiChatHandler) properties.get(HANDLER_PROPERTY);
-        if (handler == null) {
-            handler = new OpenAiChatHandler(serving);
-            List<AtmosphereInterceptor> interceptors = new ArrayList<>();
-            framework.addAtmosphereHandler(OpenAiServing.CHAT_COMPLETIONS_PATH,
-                    handler, interceptors);
-            framework.addAtmosphereHandler(OpenAiServing.MODELS_PATH,
-                    handler, new ArrayList<>());
-            properties.put(HANDLER_PROPERTY, handler);
-            logger.info("OpenAI-compatible chat completions endpoint enabled at {} "
-                            + "(model listing at {}, configured model mappings: {})",
-                    OpenAiServing.CHAT_COMPLETIONS_PATH, OpenAiServing.MODELS_PATH,
-                    serving.models().isEmpty() ? "none — registered agent names are served"
-                            : serving.models().keySet());
-            if (serving.apiKey() == null) {
-                logger.warn("OpenAI-compatible endpoint has no atmosphere.ai.openai.api-key "
-                        + "configured — the endpoint performs no authentication of its own and "
-                        + "relies on framework-level interceptors (e.g. AuthInterceptor). Do not "
-                        + "expose it publicly without one of the two.");
-            }
+        // Published for the life of the application: its shutdown removes the
+        // handler, and a destroyed application registers nothing.
+        var published = org.atmosphere.ai.ApplicationProperties.<OpenAiChatHandler>computeIfAbsent(
+                config, HANDLER_PROPERTY, () -> createHandler(framework, serving),
+                OpenAiChatHandler::destroy);
+        if (published.isEmpty()) {
+            return false;
         }
+        var handler = published.get();
         handler.register(name, pipeline, memory);
         logger.debug("Agent '{}' registered with the OpenAI-compatible serving endpoint", name);
         return true;
+    }
+
+    private static OpenAiChatHandler createHandler(AtmosphereFramework framework, OpenAiServing serving) {
+        var handler = new OpenAiChatHandler(serving);
+        List<AtmosphereInterceptor> interceptors = new ArrayList<>();
+        framework.addAtmosphereHandler(OpenAiServing.CHAT_COMPLETIONS_PATH,
+                handler, interceptors);
+        framework.addAtmosphereHandler(OpenAiServing.MODELS_PATH,
+                handler, new ArrayList<>());
+        logger.info("OpenAI-compatible chat completions endpoint enabled at {} "
+                        + "(model listing at {}, configured model mappings: {})",
+                OpenAiServing.CHAT_COMPLETIONS_PATH, OpenAiServing.MODELS_PATH,
+                serving.models().isEmpty() ? "none — registered agent names are served"
+                        : serving.models().keySet());
+        if (serving.apiKey() == null) {
+            logger.warn("OpenAI-compatible endpoint has no atmosphere.ai.openai.api-key "
+                    + "configured — the endpoint performs no authentication of its own and "
+                    + "relies on framework-level interceptors (e.g. AuthInterceptor). Do not "
+                    + "expose it publicly without one of the two.");
+        }
+        return handler;
     }
 
     /**

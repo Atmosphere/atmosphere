@@ -62,7 +62,8 @@ public final class BatchServingRegistrar {
      *                  batch items dispatch under unique per-item keys that
      *                  the executor clears afterwards
      * @return {@code true} when the batch surface is enabled and the pipeline
-     *         was registered, {@code false} when the endpoint is disabled
+     *         was registered, {@code false} when the endpoint is disabled or
+     *         the application was destroyed
      */
     public static synchronized boolean registerAgent(AtmosphereFramework framework, String name,
                                                      AiPipeline pipeline,
@@ -72,12 +73,16 @@ public final class BatchServingRegistrar {
         if (!serving.enabled()) {
             return false;
         }
-        var properties = config.properties();
-        var handler = (BatchHandler) properties.get(HANDLER_PROPERTY);
-        if (handler == null) {
-            handler = createHandler(framework, serving);
-            properties.put(HANDLER_PROPERTY, handler);
+        // Published for the life of the application: its shutdown removes the
+        // handler, and a destroyed application registers nothing (the handler
+        // created while it was destroyed is released here, Invariant #1).
+        var published = org.atmosphere.ai.ApplicationProperties.<BatchHandler>computeIfAbsent(
+                config, HANDLER_PROPERTY, () -> createHandler(framework, serving),
+                BatchHandler::destroy);
+        if (published.isEmpty()) {
+            return false;
         }
+        var handler = published.get();
         handler.register(name, pipeline, memory);
         logger.debug("Agent '{}' registered with the batch endpoint", name);
         return true;

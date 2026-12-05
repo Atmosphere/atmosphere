@@ -321,19 +321,18 @@ public class CoordinatorProcessor implements Processor<Object> {
             // admin read plane (/api/admin/coordinators, CoordinatorController)
             // reports the live roster (Runtime Truth). String-bridged key — the
             // admin module reads it without a compile-time dep on this processor.
-            // The property bag is an untyped Map<String, Object> and this module
-            // owns the key, so the cast is safe by construction.
-            @SuppressWarnings("unchecked")
-            var fleetRegistry = (Map<String, AgentFleet>) framework.getAtmosphereConfig()
-                    .properties()
-                    .computeIfAbsent("org.atmosphere.coordinator.fleets",
-                            k -> new java.util.concurrent.ConcurrentHashMap<String, AgentFleet>());
-            fleetRegistry.put(coordinatorName, fleet);
+            // Published for the life of the application: its shutdown removes
+            // the registry.
+            var registeredFleet = fleet;
+            org.atmosphere.ai.ApplicationProperties.<Map<String, AgentFleet>>computeIfAbsent(
+                            framework.getAtmosphereConfig(), "org.atmosphere.coordinator.fleets",
+                            ConcurrentHashMap::new)
+                    .ifPresent(fleetRegistry -> fleetRegistry.put(coordinatorName, registeredFleet));
             // In-JVM dispatch is live for this coordinator — publish the
             // in-memory bridge (the SPI file's old comment claimed this
             // registration existed; now it does — registre#22).
             org.atmosphere.ai.bridge.ProtocolBridgeRegistry.install(
-                    framework.getAtmosphereConfig().properties(),
+                    framework.getAtmosphereConfig(),
                     new org.atmosphere.coordinator.bridge.InMemoryProtocolBridge(framework));
             var responseType = annotation.responseAs() == Void.class
                     ? null : annotation.responseAs();
@@ -1328,7 +1327,7 @@ public class CoordinatorProcessor implements Processor<Object> {
             // The A2A protocol is live on this framework — publish its bridge
             // so the admin plane reports reachable protocols (registre#22).
             org.atmosphere.ai.bridge.ProtocolBridgeRegistry.install(
-                    framework.getAtmosphereConfig().properties(),
+                    framework.getAtmosphereConfig(),
                     new org.atmosphere.a2a.bridge.A2aProtocolBridge(framework));
             var a2aHandler =
                     new org.atmosphere.a2a.runtime.A2aHandler(protocolHandler);
@@ -1411,7 +1410,7 @@ public class CoordinatorProcessor implements Processor<Object> {
             framework.addAtmosphereHandler(basePath + "/agui", handler, new ArrayList<>());
             protocols.add("ag-ui");
             org.atmosphere.ai.bridge.ProtocolBridgeRegistry.install(
-                    framework.getAtmosphereConfig().properties(),
+                    framework.getAtmosphereConfig(),
                     new org.atmosphere.agui.bridge.AgUiProtocolBridge(framework));
             logger.debug("AG-UI endpoint registered at {}/agui", basePath);
         } catch (Exception e) {

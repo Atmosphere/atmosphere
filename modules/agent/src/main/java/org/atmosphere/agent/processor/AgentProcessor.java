@@ -200,16 +200,15 @@ public class AgentProcessor implements Processor<Object> {
             // Publish the agent's state into the framework registry so the
             // admin control plane can serve /api/admin/agents/{id}/... from
             // the SAME instances the runtime uses (registre#21). String-
-            // bridged key: StateController.STATES_PROPERTY.
+            // bridged key: StateController.STATES_PROPERTY. Published for the
+            // life of the application: its shutdown removes the registry.
             if (agentInjectables.get(org.atmosphere.ai.state.AgentState.class)
                     instanceof org.atmosphere.ai.state.AgentState agentState) {
-                @SuppressWarnings("unchecked")
-                var stateRegistry = (java.util.Map<String, org.atmosphere.ai.state.AgentState>)
-                        framework.getAtmosphereConfig().properties().computeIfAbsent(
-                                "org.atmosphere.agent.states",
-                                k -> new java.util.concurrent.ConcurrentHashMap<
-                                        String, org.atmosphere.ai.state.AgentState>());
-                stateRegistry.put(agentName, agentState);
+                org.atmosphere.ai.ApplicationProperties
+                        .<java.util.Map<String, org.atmosphere.ai.state.AgentState>>computeIfAbsent(
+                                framework.getAtmosphereConfig(), "org.atmosphere.agent.states",
+                                java.util.concurrent.ConcurrentHashMap::new)
+                        .ifPresent(stateRegistry -> stateRegistry.put(agentName, agentState));
             }
             if (workspaceDef != null) {
                 agentInjectables.put(AgentDefinition.class, workspaceDef);
@@ -596,7 +595,7 @@ public class AgentProcessor implements Processor<Object> {
                     // bridge so the admin plane reports reachable protocols
                     // from runtime truth (registre#22).
                     org.atmosphere.ai.bridge.ProtocolBridgeRegistry.install(
-                            framework.getAtmosphereConfig().properties(),
+                            framework.getAtmosphereConfig(),
                             new org.atmosphere.a2a.bridge.A2aProtocolBridge(framework));
 
                     framework.addAtmosphereHandler(a2aEndpoint, a2aHandler, new java.util.ArrayList<>());
@@ -1141,7 +1140,7 @@ public class AgentProcessor implements Processor<Object> {
             framework.addAtmosphereHandler(basePath + "/agui", handler, new java.util.ArrayList<>());
             protocols.add("ag-ui");
             org.atmosphere.ai.bridge.ProtocolBridgeRegistry.install(
-                    framework.getAtmosphereConfig().properties(),
+                    framework.getAtmosphereConfig(),
                     new org.atmosphere.agui.bridge.AgUiProtocolBridge(framework));
             logger.debug("AG-UI endpoint registered at {}/agui", basePath);
         } catch (Exception e) {

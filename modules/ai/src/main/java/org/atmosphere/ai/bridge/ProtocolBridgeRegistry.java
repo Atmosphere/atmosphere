@@ -83,17 +83,32 @@ public final class ProtocolBridgeRegistry {
     public static final String PROPERTY = "org.atmosphere.ai.bridge.registry";
 
     /**
-     * Install {@code bridge} into the framework's shared registry, creating
-     * the registry (with ServiceLoader discovery) on first use. This is the
-     * registration path the protocol processors call at init — the in-tree
-     * bridges all need an {@code AtmosphereFramework} at construction, so
-     * they cannot ride a no-arg ServiceLoader entry.
+     * Install {@code bridge} into the registry kept in a bare property map,
+     * creating it on first use. Nothing removes it: the map has no application
+     * lifecycle. Framework code that holds an application uses
+     * {@link #install(org.atmosphere.cpr.AtmosphereConfig, ProtocolBridge)},
+     * whose registry leaves with the application's shutdown.
      */
     public static ProtocolBridgeRegistry install(
             java.util.Map<String, Object> frameworkProperties, ProtocolBridge bridge) {
         var registry = (ProtocolBridgeRegistry) frameworkProperties
                 .computeIfAbsent(PROPERTY, k -> new ProtocolBridgeRegistry());
         registry.register(bridge);
+        return registry;
+    }
+
+    /**
+     * Install {@code bridge} into the application's shared registry, creating
+     * the registry on first use for the life of the application: its shutdown
+     * removes the registry, and a destroyed application installs nothing.
+     *
+     * @return the registry, or empty when the application was destroyed
+     */
+    public static Optional<ProtocolBridgeRegistry> install(
+            org.atmosphere.cpr.AtmosphereConfig config, ProtocolBridge bridge) {
+        var registry = org.atmosphere.ai.ApplicationProperties.<ProtocolBridgeRegistry>computeIfAbsent(
+                config, PROPERTY, ProtocolBridgeRegistry::new);
+        registry.ifPresent(r -> r.register(bridge));
         return registry;
     }
 
