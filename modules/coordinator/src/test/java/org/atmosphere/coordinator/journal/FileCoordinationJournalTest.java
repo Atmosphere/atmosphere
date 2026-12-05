@@ -198,6 +198,9 @@ class FileCoordinationJournalTest {
                     new CoordinationEvent.CircuitStateChanged("cAll", "alpha",
                             "CLOSED", "OPEN", now)));
             first.recordEnveloped(EventEnvelope.root(
+                    new CoordinationEvent.AgentSuperseded("cAll", "beta", "do",
+                            Duration.ofMillis(40), now)));
+            first.recordEnveloped(EventEnvelope.root(
                     new CoordinationEvent.CoordinationCompleted("cAll",
                             Duration.ofMillis(100), 1, now)));
         } finally {
@@ -208,7 +211,9 @@ class FileCoordinationJournalTest {
         second.start();
         try {
             var events = second.retrieve("cAll");
-            assertEquals(10, events.size(), "all 10 non-commitment event variants must round-trip");
+            assertEquals(11, events.size(), "all 11 non-commitment event variants must round-trip");
+            assertEquals(new CoordinationEvent.AgentSuperseded("cAll", "beta", "do",
+                    Duration.ofMillis(40), now), events.get(9));
         } finally {
             second.stop();
         }

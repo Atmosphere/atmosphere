@@ -65,6 +65,9 @@ public interface JournalFormat {
                     case CoordinationEvent.AgentFailed e ->
                             row(sb, "FAILED", e.agentName(), e.error(),
                                     e.duration().toMillis() + "ms");
+                    case CoordinationEvent.AgentSuperseded e ->
+                            row(sb, "SUPERSEDED", e.agentName(), e.skill(),
+                                    e.duration().toMillis() + "ms");
                     case CoordinationEvent.AgentEvaluated e -> {
                         var detail = e.skipped()
                                 ? String.format("[%s] skipped", e.evaluatorName())

@@ -212,6 +212,7 @@ public final class FileCoordinationJournal implements CoordinationJournal {
             @JsonSubTypes.Type(value = CoordinationEvent.AgentDispatched.class, name = "AgentDispatched"),
             @JsonSubTypes.Type(value = CoordinationEvent.AgentCompleted.class, name = "AgentCompleted"),
             @JsonSubTypes.Type(value = CoordinationEvent.AgentFailed.class, name = "AgentFailed"),
+            @JsonSubTypes.Type(value = CoordinationEvent.AgentSuperseded.class, name = "AgentSuperseded"),
             @JsonSubTypes.Type(value = CoordinationEvent.AgentEvaluated.class, name = "AgentEvaluated"),
             @JsonSubTypes.Type(value = CoordinationEvent.AgentHandoff.class, name = "AgentHandoff"),
             @JsonSubTypes.Type(value = CoordinationEvent.RouteEvaluated.class, name = "RouteEvaluated"),

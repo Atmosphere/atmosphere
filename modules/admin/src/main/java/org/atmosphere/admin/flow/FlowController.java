@@ -76,6 +76,7 @@ public final class FlowController {
             case CoordinationEvent.AgentDispatched d -> d.timestamp();
             case CoordinationEvent.AgentCompleted c -> c.timestamp();
             case CoordinationEvent.AgentFailed f -> f.timestamp();
+            case CoordinationEvent.AgentSuperseded s -> s.timestamp();
             default -> java.time.Instant.EPOCH;
         };
     }
@@ -149,6 +150,17 @@ public final class FlowController {
                         existing.failures++;
                     }
                 }
+                case CoordinationEvent.AgentSuperseded superseded -> {
+                    // A gather's loser: cancelled while it ran, neither a
+                    // success nor a failure of the agent.
+                    nodeSet.add(superseded.agentName());
+                    var from = coordinatorByRun.getOrDefault(
+                            superseded.coordinationId(), "unknown");
+                    var existing = edgeAgg.get(from + "->" + superseded.agentName());
+                    if (existing != null) {
+                        existing.superseded++;
+                    }
+                }
                 default -> {
                     // handoff, route-evaluated, etc. don't affect the base graph
                 }
@@ -169,6 +181,7 @@ public final class FlowController {
                     "dispatches", e.dispatches,
                     "successes", e.successes,
                     "failures", e.failures,
+                    "superseded", e.superseded,
                     "averageDurationMs", avgMs));
         }
         var graph = new LinkedHashMap<String, Object>();
@@ -184,6 +197,7 @@ public final class FlowController {
         int dispatches;
         int successes;
         int failures;
+        int superseded;
         long totalDurationMs;
 
         EdgeKey(String from, String to) {

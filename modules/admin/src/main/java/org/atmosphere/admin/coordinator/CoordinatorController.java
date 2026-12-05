@@ -281,6 +281,11 @@ public final class CoordinatorController {
                 info.put("skill", e.skill());
                 info.put("error", e.error());
             }
+            case CoordinationEvent.AgentSuperseded e -> {
+                info.put("agentName", e.agentName());
+                info.put("skill", e.skill());
+                info.put("duration", e.duration().toString());
+            }
             case CoordinationEvent.AgentEvaluated e -> {
                 info.put("agentName", e.agentName());
                 info.put("evaluatorName", e.evaluatorName());

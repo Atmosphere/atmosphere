@@ -22,6 +22,7 @@ import org.atmosphere.coordinator.evaluation.Evaluation;
 import org.atmosphere.coordinator.fleet.AgentActivity;
 import org.atmosphere.coordinator.fleet.AgentActivityListener;
 import org.atmosphere.coordinator.fleet.AgentCall;
+import org.atmosphere.coordinator.fleet.AgentExecution;
 import org.atmosphere.coordinator.fleet.AgentFleet;
 import org.atmosphere.coordinator.fleet.AgentProxy;
 import org.atmosphere.coordinator.fleet.AgentResult;
@@ -226,6 +227,162 @@ public final class JournalingAgentFleet implements AgentFleet, AutoCloseable {
                         calls.length, Instant.now())));
 
         return results;
+    }
+
+    /**
+     * Journals a non-blocking fan-out like {@link #parallel}: one
+     * {@code CoordinationStarted}, an {@code AgentDispatched} per call, then
+     * the wrapped fleet's own {@code parallelCancellable} runs the calls (its
+     * dispatch permits apply). Each branch records {@code AgentCompleted} or
+     * {@code AgentFailed} when it ends, or {@link CoordinationEvent.AgentSuperseded}
+     * when its handle is cancelled while it still runs (a gather's loser), and
+     * the cancel reaches the worker. {@code CoordinationCompleted} follows the
+     * last branch.
+     */
+    @Override
+    public Map<String, AgentExecution> parallelCancellable(AgentCall... calls) {
+        var coordId = coordinationId();
+        var start = Instant.now();
+        var startedId = journal.recordEnveloped(EventEnvelope.root(
+                new CoordinationEvent.CoordinationStarted(
+                        coordId, coordinatorName, start)));
+        var dispatchIds = new java.util.ArrayList<String>(calls.length);
+        for (var agentCall : calls) {
+            var dispatchId = journal.recordEnveloped(EventEnvelope.childOf(
+                    startedId,
+                    new CoordinationEvent.AgentDispatched(
+                            coordId, agentCall.agentName(), agentCall.skill(),
+                            agentCall.args(), Instant.now())));
+            dispatchIds.add(dispatchId);
+            emitCommitmentRecord(coordId, dispatchId, agentCall, "started");
+        }
+
+        Map<String, AgentExecution> handles;
+        try {
+            handles = delegate.parallelCancellable(calls);
+        } catch (RuntimeException e) {
+            // Nothing was dispatched: close every record opened above.
+            for (int i = 0; i < calls.length; i++) {
+                journal.recordEnveloped(EventEnvelope.childOf(
+                        dispatchIds.get(i),
+                        new CoordinationEvent.AgentFailed(
+                                coordId, calls[i].agentName(), calls[i].skill(),
+                                String.valueOf(e.getMessage()),
+                                Duration.between(start, Instant.now()), Instant.now())));
+            }
+            journal.recordEnveloped(EventEnvelope.childOf(
+                    startedId,
+                    new CoordinationEvent.CoordinationCompleted(
+                            coordId, Duration.between(start, Instant.now()),
+                            calls.length, Instant.now())));
+            throw e;
+        }
+        if (handles.size() != calls.length) {
+            for (var execution : handles.values()) {
+                if (execution instanceof AgentExecution.Running running) {
+                    running.cancel();
+                }
+            }
+            throw new IllegalStateException("Wrapped fleet returned " + handles.size()
+                    + " handle(s) for " + calls.length + " call(s)");
+        }
+        var unsettled = new java.util.concurrent.atomic.AtomicInteger(calls.length);
+        Runnable settledOne = () -> {
+            if (unsettled.decrementAndGet() == 0) {
+                journal.recordEnveloped(EventEnvelope.childOf(
+                        startedId,
+                        new CoordinationEvent.CoordinationCompleted(
+                                coordId, Duration.between(start, Instant.now()),
+                                calls.length, Instant.now())));
+            }
+        };
+        var journaled = new java.util.LinkedHashMap<String, AgentExecution>();
+        int idx = 0;
+        for (var entry : handles.entrySet()) {
+            var agentCall = calls[idx];
+            var dispatchId = dispatchIds.get(idx);
+            idx++;
+            switch (entry.getValue()) {
+                case AgentExecution.Done done -> {
+                    var completedId = recordResult(coordId, dispatchId, done.result());
+                    autoEvaluate(coordId, completedId, done.result(), agentCall);
+                    settledOne.run();
+                    journaled.put(entry.getKey(), done);
+                }
+                case AgentExecution.Running running -> journaled.put(entry.getKey(),
+                        journalRunning(coordId, dispatchId, agentCall, running, settledOne));
+            }
+        }
+        return journaled;
+    }
+
+    /**
+     * A handle on {@code running} whose end is journaled once: its result, its
+     * failure, or {@code AgentSuperseded} when the returned handle is cancelled
+     * before the call ended, in which case the cancel is passed to the call.
+     */
+    private AgentExecution.Running journalRunning(String coordId, String dispatchId,
+                                                  AgentCall agentCall,
+                                                  AgentExecution.Running running,
+                                                  Runnable settledOne) {
+        var source = running.future();
+        var recorded = new java.util.concurrent.atomic.AtomicBoolean();
+        // Whichever comes first, the call's end or the handle's cancel, owns
+        // the record: a call that already ended (its result possibly still
+        // being journaled) cannot be cancelled, so it is never reported
+        // superseded, and the handle completes only once its end is journaled.
+        var observed = new java.util.concurrent.CompletableFuture<AgentResult>() {
+            @Override
+            public boolean cancel(boolean mayInterruptIfRunning) {
+                if (!recorded.compareAndSet(false, true)) {
+                    return false;
+                }
+                journal.recordEnveloped(EventEnvelope.childOf(
+                        dispatchId,
+                        new CoordinationEvent.AgentSuperseded(
+                                coordId, running.agentName(), running.skill(),
+                                Duration.between(running.startedAt(), Instant.now()),
+                                Instant.now())));
+                settledOne.run();
+                boolean cancelled = super.cancel(mayInterruptIfRunning);
+                source.cancel(true);
+                return cancelled;
+            }
+        };
+        source.whenComplete((result, error) -> {
+            if (!recorded.compareAndSet(false, true)) {
+                return;
+            }
+            try {
+                if (result != null) {
+                    var completedId = recordResult(coordId, dispatchId, result);
+                    autoEvaluate(coordId, completedId, result, agentCall);
+                } else {
+                    journal.recordEnveloped(EventEnvelope.childOf(
+                            dispatchId,
+                            new CoordinationEvent.AgentFailed(
+                                    coordId, running.agentName(), running.skill(),
+                                    source.isCancelled() ? "Cancelled"
+                                            : error == null ? "No result" : String.valueOf(error.getMessage()),
+                                    Duration.between(running.startedAt(), Instant.now()),
+                                    Instant.now())));
+                }
+                settledOne.run();
+            } finally {
+                if (error == null) {
+                    observed.complete(result);
+                } else {
+                    observed.completeExceptionally(error);
+                }
+            }
+        });
+        return new AgentExecution.Running(running.agentName(), running.skill(),
+                running.startedAt(), observed);
+    }
+
+    @Override
+    public boolean isCancelled() {
+        return delegate.isCancelled();
     }
 
     @Override

@@ -150,6 +150,7 @@ public final class CoordinationProjection {
             case CoordinationEvent.AgentDispatched e -> e.agentName();
             case CoordinationEvent.AgentCompleted e -> e.agentName();
             case CoordinationEvent.AgentFailed e -> e.agentName();
+            case CoordinationEvent.AgentSuperseded e -> e.agentName();
             case CoordinationEvent.AgentEvaluated e -> e.agentName();
             case CoordinationEvent.AgentActivityChanged e -> e.agentName();
             case CoordinationEvent.CircuitStateChanged e -> e.agentName();

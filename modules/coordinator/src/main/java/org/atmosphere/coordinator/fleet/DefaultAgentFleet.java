@@ -224,6 +224,11 @@ public final class DefaultAgentFleet implements AgentFleet {
     }
 
     @Override
+    public boolean isCancelled() {
+        return cancelled.getAsBoolean();
+    }
+
+    @Override
     public AgentFleet withParentRun(String parentRunId) {
         if (parentRunId == null || parentRunId.isBlank()) {
             return this;
@@ -403,13 +408,20 @@ public final class DefaultAgentFleet implements AgentFleet {
      */
     @Override
     public Map<String, AgentExecution> parallelCancellable(AgentCall... calls) {
+        // Resolve every agent before starting any worker: an unknown name
+        // fails the whole fan-out without leaving earlier branches running.
+        var timeouts = new long[calls.length];
+        for (int i = 0; i < calls.length; i++) {
+            timeouts[i] = timeoutFor(agent(calls[i].agentName()));
+        }
         var results = new LinkedHashMap<String, AgentExecution>();
         var nameCount = new HashMap<String, Integer>();
-        for (var agentCall : calls) {
+        for (int i = 0; i < calls.length; i++) {
+            var agentCall = calls[i];
             var name = agentCall.agentName();
             var count = nameCount.merge(name, 1, Integer::sum);
             var key = count == 1 ? name : name + "#" + count;
-            var timeoutMs = timeoutFor(agent(name));
+            var timeoutMs = timeouts[i];
             var future = new CompletableFuture<AgentResult>();
             var worker = Thread.ofVirtual().unstarted(() -> {
                 try {

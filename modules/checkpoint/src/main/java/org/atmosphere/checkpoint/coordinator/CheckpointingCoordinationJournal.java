@@ -173,6 +173,7 @@ public final class CheckpointingCoordinationJournal<S> implements CoordinationJo
             case CoordinationEvent.AgentDispatched e -> e.agentName();
             case CoordinationEvent.AgentCompleted e -> e.agentName();
             case CoordinationEvent.AgentFailed e -> e.agentName();
+            case CoordinationEvent.AgentSuperseded e -> e.agentName();
             case CoordinationEvent.AgentEvaluated e -> e.agentName();
             case CoordinationEvent.AgentHandoff e -> e.toAgent();
             case CoordinationEvent.RouteEvaluated e -> e.selectedAgent();

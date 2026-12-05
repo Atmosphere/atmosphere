@@ -89,6 +89,27 @@ public sealed interface CoordinationEvent {
     }
 
     /**
+     * A dispatch its coordinator cancelled while it was still running, and
+     * whose cancel reached it: a loser of a gathered fan-out
+     * ({@code AgentFleet.parallel(Gather, ...)}) or a
+     * {@code parallelCancellable} handle the coordinator cancelled. Its result,
+     * if the agent still produced one, was discarded. Recorded as a child of
+     * the branch's {@link AgentDispatched}.
+     */
+    record AgentSuperseded(
+            String coordinationId,
+            String agentName,
+            String skill,
+            Duration duration,
+            Instant timestamp
+    ) implements CoordinationEvent {
+        @Override
+        public String toLogLine() {
+            return "SUPERSEDED  " + agentName + " (" + duration.toMillis() + "ms)";
+        }
+    }
+
+    /**
      * An agent result was evaluated. {@code skipped} marks an evaluation that
      * did not take place (no judge, a failed judge call, an answer without a
      * score): its {@code score} carries no information and renders as skipped.

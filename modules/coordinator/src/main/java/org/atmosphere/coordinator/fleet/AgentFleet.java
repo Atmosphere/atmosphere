@@ -315,6 +315,12 @@ public interface AgentFleet extends org.atmosphere.ai.TurnScoped {
      * Unlike {@link #parallel}, this does not block — callers control when
      * to join and can cancel individual executions.
      *
+     * <p>The map holds one handle per call, in call order, keyed by the
+     * calls as given ({@code agent}, {@code agent#2}, ...). A fleet that decorates another one
+     * forwards this method to it, so the decorated fleet's dispatch permits
+     * and its own decoration apply, and cancelling a handle reaches the
+     * worker running the call.</p>
+     *
      * @param calls the calls to dispatch
      * @return map of agent name to execution handle
      */
@@ -329,6 +335,59 @@ public interface AgentFleet extends org.atmosphere.ai.TurnScoped {
             results.put(key, proxy.callWithHandle(agentCall.skill(), agentCall.args()));
         }
         return results;
+    }
+
+    /**
+     * Fan out {@code calls} and return as soon as {@code rule} is satisfied or
+     * can no longer be, cancelling every branch still running at that point:
+     *
+     * <pre>{@code
+     * var g = fleet.parallel(Gather.first().within(Duration.ofSeconds(20)),
+     *         fleet.call("fast-analyst", "assess", Map.of("q", q)),
+     *         fleet.call("deep-analyst", "assess", Map.of("q", q)));
+     * if (g.satisfied()) {
+     *     session.send(g.accepted().getFirst().text());
+     * }
+     * }</pre>
+     *
+     * <p>Branches are dispatched through {@link #parallelCancellable}, so a
+     * governed, journaled or permit-bounded fleet applies its interceptors,
+     * journal and {@code maxParallel} permits to every branch; an interceptor's
+     * deny is a failed branch. The gather owns the executions it starts and
+     * cancels only those. A cancelled branch's worker is interrupted, which
+     * stops a dispatch waiting on its transport; a runtime that ignores the
+     * interrupt may finish in the background, but its result is discarded and
+     * the branch is reported as superseded.</p>
+     *
+     * <p>The returned {@link Gathered} settles every branch. It is unsatisfied
+     * when the rule became unsatisfiable (e.g. {@code AtLeast(3)} of three once
+     * one branch failed), the rule's deadline expired, the run was cancelled
+     * ({@link #isCancelled()}, e.g. the {@code @Prompt} turn of a
+     * {@link #forTurn} fleet), or the calling thread was interrupted (its
+     * interrupt flag is restored). A run already cancelled dispatches nothing.
+     * {@link AgentProxy#stream} is never used by a gather.</p>
+     *
+     * @param rule  when the fan-out is done
+     * @param calls the calls to fan out; at least one
+     * @return the settled outcome
+     * @throws IllegalArgumentException if {@code calls} is empty or holds
+     *         {@code null}, names an unknown agent, or {@code rule} is an
+     *         {@link Gather.AtLeast} asking more than {@code calls.length}
+     */
+    default Gathered parallel(Gather rule, AgentCall... calls) {
+        return GatherRun.gather(this, rule, calls);
+    }
+
+    /**
+     * Whether the run this fleet works for was cancelled: a fleet given a
+     * cancellation through {@link #withCancellation} (or {@link #forTurn})
+     * answers it here. Default {@code false}; a fleet that decorates another
+     * one answers for it.
+     *
+     * @return whether nothing more may be delegated for this run
+     */
+    default boolean isCancelled() {
+        return false;
     }
 
     /**

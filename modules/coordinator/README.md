@@ -81,6 +81,34 @@ public void onPrompt(String message, AgentFleet fleet, StreamingSession session)
 
 `AgentCall` is a pure spec record (no side effects). It is created by `fleet.call()` and executed by `parallel()` or `pipeline()`. The same call spec can be reused across invocations.
 
+## Gathered Fan-out
+
+`fleet.parallel(Gather rule, AgentCall... calls)` fans out like `parallel()` but returns as soon as `rule` is satisfied or can no longer be, and cancels the branches still running: their worker is interrupted, which stops a dispatch waiting on its transport.
+
+```java
+var g = fleet.parallel(Gather.first().within(Duration.ofSeconds(20)),
+        fleet.call("fast-analyst", "assess", Map.of("q", q)),
+        fleet.call("deep-analyst", "assess", Map.of("q", q)),
+        fleet.call("local-analyst", "assess", Map.of("q", q)));
+if (g.satisfied()) {
+    session.send(g.accepted().getFirst().text());
+}
+var quorum = fleet.parallel(Gather.atLeast(2).within(Duration.ofSeconds(30)), calls);
+```
+
+| Rule | Satisfied when | Unsatisfiable when |
+|------|----------------|--------------------|
+| `Gather.all()` | every branch succeeded | one branch failed |
+| `Gather.first()` | one branch succeeded | every branch failed |
+| `Gather.firstWhere(predicate)` | one result passes the `Predicate<AgentResult>` (it sees failed results too; a predicate that throws counts as not passing) | no result passed |
+| `Gather.atLeast(n)` | `n` branches succeeded | fewer than `n` branches can still succeed |
+
+`within(Duration)` returns a copy with a deadline (positive; `null` means the per-agent timeouts only). `atLeast(n)` needs `1 <= n <= calls.length`; no calls, a `null` call, an unknown agent or a non-positive deadline throw `IllegalArgumentException` before anything is dispatched.
+
+The result is a `Gathered(satisfied, accepted, settled, superseded)` record. Every branch is settled when it is returned: `accepted` holds the results that counted toward the rule in completion order, `settled` maps every branch, in call order and keyed by the calls as given (`agent`, `agent#2`, ...), to its result, and `superseded` names the branches the gather cancelled while they were still running; a branch that had already finished keeps its own result. `satisfied` is `false` when the rule became unsatisfiable, the deadline expired, the run was cancelled (`fleet.isCancelled()`, e.g. the `@Prompt` turn of the fleet `forTurn` gives) or the calling thread was interrupted (its interrupt flag is restored). On a cancelled run nothing is dispatched.
+
+The gather dispatches through the fleet's own `parallelCancellable()`, and `InterceptingAgentFleet` and `JournalingAgentFleet` forward that method to the fleet they wrap. So every branch passes the fleet interceptors (a governance deny is a failed branch, never dispatched), counts against `@Fleet(maxParallel)`, and is journaled: one `CoordinationStarted`, an `AgentDispatched` per branch, then `AgentCompleted`/`AgentFailed`, or `AgentSuperseded` (a child of the branch's `AgentDispatched`) for a cancelled loser. A runtime that ignores the interrupt may finish in the background; its result is discarded. The predicate form of `firstWhere` is Java only; branches are never streamed.
+
 ## Coordination Journal
 
 The journal records the full execution graph of every coordination. It is discovered via `ServiceLoader` — drop `InMemoryCoordinationJournal` (or a custom implementation) into `META-INF/services/org.atmosphere.coordinator.journal.CoordinationJournal` and journaling activates automatically. `fleet.journal()` returns `CoordinationJournal.NOOP` when no journal is registered.
@@ -117,6 +145,7 @@ public void onPrompt(String message, AgentFleet fleet, StreamingSession session)
 | `AgentDispatched` | coordinationId, agentName, skill, args, timestamp |
 | `AgentCompleted` | coordinationId, agentName, skill, resultText, duration, timestamp |
 | `AgentFailed` | coordinationId, agentName, skill, error, duration, timestamp |
+| `AgentSuperseded` | coordinationId, agentName, skill, duration, timestamp |
 | `AgentEvaluated` | coordinationId, agentName, evaluatorName, score, passed, timestamp |
 | `AgentActivityChanged` | coordinationId, agentName, activityType, detail, timestamp |
 | `CoordinationCompleted` | coordinationId, totalDuration, agentCallCount, timestamp |

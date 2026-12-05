@@ -104,6 +104,76 @@ public final class InterceptingAgentFleet implements AgentFleet {
         return Map.copyOf(merged);
     }
 
+    /**
+     * Runs the interceptor chain on each call, then hands the admitted (or
+     * rewritten) calls to the wrapped fleet's own {@code parallelCancellable}
+     * in one fan-out, so its dispatch permits and decoration apply and a
+     * cancelled handle reaches the worker running the call. A denied call is
+     * a {@link AgentExecution.Done} failed result and is not dispatched.
+     * Keys are those of {@link AgentFleet#parallel(AgentCall...)} over the
+     * calls as given.
+     */
+    @Override
+    public Map<String, AgentExecution> parallelCancellable(AgentCall... calls) {
+        var keys = new ArrayList<String>(calls.length);
+        var nameCount = new java.util.HashMap<String, Integer>();
+        for (var call : calls) {
+            var count = nameCount.merge(call.agentName(), 1, Integer::sum);
+            keys.add(count == 1 ? call.agentName() : call.agentName() + "#" + count);
+        }
+        var denied = new LinkedHashMap<String, AgentExecution>();
+        var admittedKeys = new ArrayList<String>(calls.length);
+        var admitted = new ArrayList<AgentCall>(calls.length);
+        for (int i = 0; i < calls.length; i++) {
+            var call = calls[i];
+            switch (runChain(call)) {
+                case FleetInterceptor.Decision.Proceed ignored -> {
+                    admittedKeys.add(keys.get(i));
+                    admitted.add(call);
+                }
+                case FleetInterceptor.Decision.Rewrite rewrite -> {
+                    admittedKeys.add(keys.get(i));
+                    admitted.add(rewrite.modifiedCall());
+                }
+                case FleetInterceptor.Decision.Deny deny -> denied.put(keys.get(i),
+                        new AgentExecution.Done(call.agentName(),
+                                AgentResult.failure(call.agentName(), call.skill(),
+                                        "fleet-interceptor denied: " + deny.reason(),
+                                        Duration.ZERO)));
+            }
+        }
+        var started = admitted.isEmpty()
+                ? Map.<String, AgentExecution>of()
+                : delegate.parallelCancellable(admitted.toArray(AgentCall[]::new));
+        if (started.size() != admitted.size()) {
+            // The handles we cannot key are still ours: cancel them before failing.
+            started.values().forEach(InterceptingAgentFleet::cancelIfRunning);
+            throw new IllegalStateException("Wrapped fleet returned " + started.size()
+                    + " handle(s) for " + admitted.size() + " call(s)");
+        }
+        var byKey = new java.util.HashMap<String, AgentExecution>();
+        var handles = started.values().iterator();
+        for (var key : admittedKeys) {
+            byKey.put(key, handles.next());
+        }
+        var result = new LinkedHashMap<String, AgentExecution>();
+        for (var key : keys) {
+            result.put(key, denied.containsKey(key) ? denied.get(key) : byKey.get(key));
+        }
+        return result;
+    }
+
+    private static void cancelIfRunning(AgentExecution execution) {
+        if (execution instanceof AgentExecution.Running running) {
+            running.cancel();
+        }
+    }
+
+    @Override
+    public boolean isCancelled() {
+        return delegate.isCancelled();
+    }
+
     @Override
     public AgentFleet withActivityListener(AgentActivityListener listener) {
         return new InterceptingAgentFleet(delegate.withActivityListener(listener), interceptors);

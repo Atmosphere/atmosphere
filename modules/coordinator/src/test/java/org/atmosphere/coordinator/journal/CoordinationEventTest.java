@@ -90,6 +90,16 @@ class CoordinationEventTest {
     }
 
     @Test
+    void agentSupersededRendersInTheLogAndMarkdownFormats() {
+        var event = new CoordinationEvent.AgentSuperseded(
+                "c1", "slow-analyst", "assess", Duration.ofMillis(120), Instant.now());
+
+        assertEquals("SUPERSEDED  slow-analyst (120ms)", event.toLogLine());
+        assertTrue(JournalFormat.MARKDOWN.format(java.util.List.of(event))
+                .contains("| SUPERSEDED | slow-analyst | assess | 120ms |"));
+    }
+
+    @Test
     void sealedInterfacePermitsAllVariants() {
         CoordinationEvent event = new CoordinationEvent.CoordinationStarted("c1", "ceo", Instant.now());
         var matched = switch (event) {
@@ -97,6 +107,7 @@ class CoordinationEventTest {
             case CoordinationEvent.AgentDispatched ignored -> false;
             case CoordinationEvent.AgentCompleted ignored -> false;
             case CoordinationEvent.AgentFailed ignored -> false;
+            case CoordinationEvent.AgentSuperseded ignored -> false;
             case CoordinationEvent.AgentEvaluated ignored -> false;
             case CoordinationEvent.AgentHandoff ignored -> false;
             case CoordinationEvent.RouteEvaluated ignored -> false;

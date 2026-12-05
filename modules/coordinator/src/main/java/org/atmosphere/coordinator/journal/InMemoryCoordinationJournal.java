@@ -151,6 +151,7 @@ public final class InMemoryCoordinationJournal implements CoordinationJournal {
             case CoordinationEvent.AgentDispatched e -> agentName.equals(e.agentName());
             case CoordinationEvent.AgentCompleted e -> agentName.equals(e.agentName());
             case CoordinationEvent.AgentFailed e -> agentName.equals(e.agentName());
+            case CoordinationEvent.AgentSuperseded e -> agentName.equals(e.agentName());
             case CoordinationEvent.AgentEvaluated e -> agentName.equals(e.agentName());
             case CoordinationEvent.AgentHandoff e -> agentName.equals(e.fromAgent())
                     || agentName.equals(e.toAgent());
