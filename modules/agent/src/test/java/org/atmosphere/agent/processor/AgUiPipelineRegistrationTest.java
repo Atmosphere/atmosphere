@@ -27,6 +27,7 @@ import org.mockito.ArgumentCaptor;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -76,13 +77,13 @@ class AgUiPipelineRegistrationTest {
 
         var register = AgentProcessor.class.getDeclaredMethod(
                 "registerAgUi",
-                AtmosphereFramework.class, Object.class, Method.class,
+                AtmosphereFramework.class, Object.class, Method.class, Map.class,
                 String.class, AiPipeline.class, List.class);
         register.setAccessible(true);
 
         var target = new StreamingAgent();
         var protocols = new ArrayList<String>();
-        register.invoke(processor, framework, target, promptMethod(),
+        register.invoke(processor, framework, target, promptMethod(), Map.of(),
                 basePath, pipeline, protocols);
 
         assertTrue(protocols.contains("ag-ui"),

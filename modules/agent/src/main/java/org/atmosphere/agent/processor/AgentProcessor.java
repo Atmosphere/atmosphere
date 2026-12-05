@@ -303,11 +303,15 @@ public class AgentProcessor implements Processor<Object> {
             // parameters identically on the A2A / AG-UI / channel paths
             // (Correctness Invariant #7, Mode Parity).
             pipeline.setToolInjectables(agentInjectables);
+            // The @Prompt method gets the same injectables on A2A and AG-UI as
+            // on the web path and in-process (Mode Parity #7).
+            var promptInjectables = java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<Class<?>, Object>(agentInjectables));
             registerA2a(framework, annotation, skillFile, commandRegistry,
-                    commandRouter, promptTarget, promptMethod, pipeline,
+                    commandRouter, promptTarget, promptMethod, promptInjectables, pipeline,
                     path, protocols);
             registerMcp(framework, annotation, skillFile, toolRegistry, path, protocols);
-            registerAgUi(framework, promptTarget, promptMethod, path, pipeline, protocols);
+            registerAgUi(framework, promptTarget, promptMethod, promptInjectables,
+                    path, pipeline, protocols);
             // CHANNELS.md selects which channel types this agent serves; it
             // merges with any "Channels" section in the skill file. An empty
             // list means all channels (ChannelAiBridge default). Credentials
@@ -940,6 +944,7 @@ public class AgentProcessor implements Processor<Object> {
                              SkillFileParser skillFile, CommandRegistry commandRegistry,
                              CommandRouter commandRouter,
                              Object promptTarget, Method promptMethod,
+                             java.util.Map<Class<?>, Object> promptInjectables,
                              org.atmosphere.ai.AiPipeline pipeline,
                              String basePath, List<String> protocols) {
         if (!ClasspathDetector.hasA2a()) {
@@ -981,7 +986,8 @@ public class AgentProcessor implements Processor<Object> {
             var registry = new org.atmosphere.a2a.registry.A2aRegistry();
 
             // Register executable skill handlers so A2A SendMessage can find them
-            var bridge = new SkillBridge(commandRouter, promptTarget, promptMethod);
+            var bridge = new SkillBridge(commandRouter, promptTarget, promptMethod,
+                    promptInjectables);
             bridge.setPipeline(pipeline);
             var handleCmdMethod = SkillBridge.class.getDeclaredMethod(
                     "handleCommand", org.atmosphere.a2a.runtime.TaskContext.class, String.class);
@@ -1116,6 +1122,7 @@ public class AgentProcessor implements Processor<Object> {
      */
     private void registerAgUi(AtmosphereFramework framework,
                                Object promptTarget, Method promptMethod,
+                               java.util.Map<Class<?>, Object> promptInjectables,
                                String basePath,
                                org.atmosphere.ai.AiPipeline pipeline,
                                List<String> protocols) {
@@ -1123,7 +1130,7 @@ public class AgentProcessor implements Processor<Object> {
             return;
         }
         try {
-            var bridge = new AgUiAgentBridge(promptTarget, promptMethod, pipeline);
+            var bridge = new AgUiAgentBridge(promptTarget, promptMethod, promptInjectables, pipeline);
             var actionMethod = AgUiAgentBridge.class.getDeclaredMethod(
                     "onAction",
                     org.atmosphere.agui.runtime.RunContext.class,
@@ -1152,15 +1159,18 @@ public class AgentProcessor implements Processor<Object> {
     // a public method on a package-private class is not cross-package accessible.
     public static class AgUiAgentBridge {
         private final org.atmosphere.ai.processor.PromptMethodInvoker promptInvoker;
+        private final java.util.Map<Class<?>, Object> injectables;
         private final org.atmosphere.ai.AiPipeline pipeline;
 
         AgUiAgentBridge(Object promptTarget, Method promptMethod,
+                        java.util.Map<Class<?>, Object> injectables,
                         org.atmosphere.ai.AiPipeline pipeline) {
             // Shared @Prompt dispatch seam — same binding (and @SandboxTool
             // scope) as the web path, so AG-UI keeps Mode Parity (#7) for
             // prompt methods with framework-injected parameters.
             this.promptInvoker = org.atmosphere.ai.processor.PromptMethodInvoker
                     .forMethod(promptTarget, promptMethod);
+            this.injectables = java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(injectables));
             this.pipeline = pipeline;
         }
 
@@ -1180,7 +1190,7 @@ public class AgentProcessor implements Processor<Object> {
                         session.stream(message);
                         return;
                     }
-                    promptInvoker.invoke(message, session, null, java.util.Map.of());
+                    promptInvoker.invoke(message, session, null, injectables);
                 } catch (java.lang.reflect.InvocationTargetException e) {
                     session.error(e.getCause() != null ? e.getCause() : e);
                 } catch (Exception e) {
@@ -1202,17 +1212,20 @@ public class AgentProcessor implements Processor<Object> {
     static class SkillBridge implements org.atmosphere.a2a.runtime.PipelineBackedSkill {
         private final CommandRouter commandRouter;
         private final org.atmosphere.ai.processor.PromptMethodInvoker promptInvoker;
+        private final java.util.Map<Class<?>, Object> injectables;
         private final String commandPrefix;
         private volatile org.atmosphere.ai.AiPipeline pipeline;
 
         /** Primary constructor for the default (NL) bridge. */
-        SkillBridge(CommandRouter commandRouter, Object promptTarget, Method promptMethod) {
+        SkillBridge(CommandRouter commandRouter, Object promptTarget, Method promptMethod,
+                    java.util.Map<Class<?>, Object> injectables) {
             this.commandRouter = commandRouter;
             // Shared @Prompt dispatch seam — same binding (and @SandboxTool
             // scope) as the web path, so A2A keeps Mode Parity (#7) for
             // prompt methods with framework-injected parameters.
             this.promptInvoker = org.atmosphere.ai.processor.PromptMethodInvoker
                     .forMethod(promptTarget, promptMethod);
+            this.injectables = java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(injectables));
             this.commandPrefix = null;
         }
 
@@ -1220,6 +1233,7 @@ public class AgentProcessor implements Processor<Object> {
         SkillBridge(SkillBridge parent, String commandPrefix) {
             this.commandRouter = parent.commandRouter;
             this.promptInvoker = parent.promptInvoker;
+            this.injectables = parent.injectables;
             this.commandPrefix = commandPrefix;
             this.pipeline = parent.pipeline;
         }
@@ -1287,7 +1301,7 @@ public class AgentProcessor implements Processor<Object> {
                 if (pipeline != null && admission.isEmpty()) {
                     collector.stream(message);
                 } else {
-                    promptInvoker.invoke(message, collector, null, java.util.Map.of());
+                    promptInvoker.invoke(message, collector, null, injectables);
                 }
                 collector.awaitAndFinalize(120_000L);
             } catch (java.lang.reflect.InvocationTargetException e) {

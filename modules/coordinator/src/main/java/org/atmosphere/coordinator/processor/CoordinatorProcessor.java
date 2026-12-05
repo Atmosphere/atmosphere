@@ -450,12 +450,16 @@ public class CoordinatorProcessor implements Processor<Object> {
                     }
                 }
             }
+            // The @Prompt method gets the same injectables on A2A and AG-UI as
+            // on the web path and in-process, the fleet bound to the turn
+            // (Mode Parity #7).
+            var promptInjectables = java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<Class<?>, Object>(injectables));
             registerA2a(framework, annotation,
-                    promptTarget, promptMethod, fleet,
+                    promptTarget, promptMethod, promptInjectables,
                     pipeline, path, guardrails, protocols);
             registerMcp(framework, annotation, toolRegistry, path, guardrails, protocols);
             registerAgUi(framework, promptTarget, promptMethod, path,
-                    pipeline, fleet, protocols);
+                    pipeline, promptInjectables, protocols);
             wireChannelBridge(coordinatorName, commandRouter, instance, systemPrompt,
                     pipeline, channels, protocols);
 
@@ -1275,7 +1279,7 @@ public class CoordinatorProcessor implements Processor<Object> {
 
     private void registerA2a(AtmosphereFramework framework, Coordinator annotation,
                              Object promptTarget,
-                             Method promptMethod, AgentFleet fleet,
+                             Method promptMethod, Map<Class<?>, Object> promptInjectables,
                              AiPipeline pipeline, String basePath,
                              List<String> guardrails, List<String> protocols) {
         if (!ClasspathDetector.hasA2a()) {
@@ -1284,10 +1288,10 @@ public class CoordinatorProcessor implements Processor<Object> {
         try {
             var registry = new org.atmosphere.a2a.registry.A2aRegistry();
 
-            // Register a bridge that properly handles the coordinator's @Prompt
-            // signature (String, AgentFleet, StreamingSession) by injecting the
-            // fleet and a collecting StreamingSession
-            var bridge = new A2aCoordinatorBridge(promptTarget, promptMethod, fleet);
+            // Register a bridge that binds the coordinator's @Prompt parameters
+            // as the web path does (the turn's fleet, the foundation primitives,
+            // the AgentDirectory) with a collecting StreamingSession
+            var bridge = new A2aCoordinatorBridge(promptTarget, promptMethod, promptInjectables);
             bridge.setPipeline(pipeline);
             var handleMethod = A2aCoordinatorBridge.class.getDeclaredMethod(
                     "handlePrompt",
@@ -1391,12 +1395,12 @@ public class CoordinatorProcessor implements Processor<Object> {
     private void registerAgUi(AtmosphereFramework framework,
                                Object promptTarget, Method promptMethod,
                                String basePath, AiPipeline pipeline,
-                               AgentFleet fleet, List<String> protocols) {
+                               Map<Class<?>, Object> promptInjectables, List<String> protocols) {
         if (!ClasspathDetector.hasAgUi()) {
             return;
         }
         try {
-            var bridge = new AgUiCoordinatorBridge(promptTarget, promptMethod, fleet, pipeline);
+            var bridge = new AgUiCoordinatorBridge(promptTarget, promptMethod, promptInjectables, pipeline);
             var actionMethod = AgUiCoordinatorBridge.class.getDeclaredMethod(
                     "onAction",
                     org.atmosphere.agui.runtime.RunContext.class,
@@ -1421,16 +1425,18 @@ public class CoordinatorProcessor implements Processor<Object> {
      * {@link org.atmosphere.agui.runtime.RunContext}-based action protocol.
      */
     static class AgUiCoordinatorBridge {
-        private final Object promptTarget;
-        private final Method bridgedPromptMethod;
-        private final AgentFleet fleet;
+        private final org.atmosphere.ai.processor.PromptMethodInvoker promptInvoker;
+        private final Map<Class<?>, Object> injectables;
         private final AiPipeline pipeline;
 
         AgUiCoordinatorBridge(Object promptTarget, Method promptMethod,
-                              AgentFleet fleet, AiPipeline pipeline) {
-            this.promptTarget = promptTarget;
-            this.bridgedPromptMethod = promptMethod;
-            this.fleet = fleet;
+                              Map<Class<?>, Object> injectables, AiPipeline pipeline) {
+            // Shared @Prompt dispatch seam: the same parameter binding (the
+            // fleet bound to the turn, the injectables, @SandboxTool scope) as
+            // the web path (Mode Parity #7).
+            this.promptInvoker = org.atmosphere.ai.processor.PromptMethodInvoker
+                    .forMethod(promptTarget, promptMethod);
+            this.injectables = java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(injectables));
             this.pipeline = pipeline;
         }
 
@@ -1449,18 +1455,7 @@ public class CoordinatorProcessor implements Processor<Object> {
                         session.stream(message);
                         return;
                     }
-                    var paramTypes = bridgedPromptMethod.getParameterTypes();
-                    var args = new Object[paramTypes.length];
-                    for (var i = 0; i < paramTypes.length; i++) {
-                        if (paramTypes[i] == String.class) {
-                            args[i] = message;
-                        } else if (StreamingSession.class.isAssignableFrom(paramTypes[i])) {
-                            args[i] = session;
-                        } else if (AgentFleet.class.isAssignableFrom(paramTypes[i])) {
-                            args[i] = fleet.forTurn(session);
-                        }
-                    }
-                    bridgedPromptMethod.invoke(promptTarget, args);
+                    promptInvoker.invoke(message, session, null, injectables);
                 } catch (java.lang.reflect.InvocationTargetException e) {
                     session.error(e.getCause() != null ? e.getCause() : e);
                 } catch (Exception e) {
@@ -1476,20 +1471,21 @@ public class CoordinatorProcessor implements Processor<Object> {
 
     /**
      * Bridge between the coordinator's {@code @Prompt} method and the A2A
-     * protocol. Handles the coordinator's prompt signature by injecting
-     * the {@link AgentFleet} and a collecting {@link StreamingSession}.
+     * protocol. Binds the coordinator's prompt parameters as the web path does
+     * (the {@link AgentFleet} bound to the turn and the other injectables)
+     * with a collecting {@link StreamingSession}.
      */
     static class A2aCoordinatorBridge implements org.atmosphere.a2a.runtime.PipelineBackedSkill {
-        private final Object promptTarget;
-        private final Method bridgedPromptMethod;
-        private final AgentFleet fleet;
+        private final org.atmosphere.ai.processor.PromptMethodInvoker promptInvoker;
+        private final Map<Class<?>, Object> injectables;
         private volatile AiPipeline pipeline;
 
         A2aCoordinatorBridge(Object promptTarget, Method promptMethod,
-                             AgentFleet fleet) {
-            this.promptTarget = promptTarget;
-            this.bridgedPromptMethod = promptMethod;
-            this.fleet = fleet;
+                             Map<Class<?>, Object> injectables) {
+            // Shared @Prompt dispatch seam, as on the AG-UI bridge above.
+            this.promptInvoker = org.atmosphere.ai.processor.PromptMethodInvoker
+                    .forMethod(promptTarget, promptMethod);
+            this.injectables = java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(injectables));
         }
 
         void setPipeline(AiPipeline pipeline) {
@@ -1528,19 +1524,7 @@ public class CoordinatorProcessor implements Processor<Object> {
                     collector.awaitAndFinalize(120_000L);
                     return;
                 }
-                bridgedPromptMethod.setAccessible(true);
-                var paramTypes = bridgedPromptMethod.getParameterTypes();
-                var args = new Object[paramTypes.length];
-                for (var i = 0; i < paramTypes.length; i++) {
-                    if (paramTypes[i] == String.class) {
-                        args[i] = message;
-                    } else if (StreamingSession.class.isAssignableFrom(paramTypes[i])) {
-                        args[i] = collector;
-                    } else if (AgentFleet.class.isAssignableFrom(paramTypes[i])) {
-                        args[i] = fleet.forTurn(collector);
-                    }
-                }
-                bridgedPromptMethod.invoke(promptTarget, args);
+                promptInvoker.invoke(message, collector, null, injectables);
                 collector.awaitAndFinalize(120_000L);
             } catch (java.lang.reflect.InvocationTargetException e) {
                 var cause = e.getCause() != null ? e.getCause() : e;

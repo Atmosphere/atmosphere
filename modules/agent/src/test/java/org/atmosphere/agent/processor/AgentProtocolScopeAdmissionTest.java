@@ -98,7 +98,7 @@ class AgentProtocolScopeAdmissionTest {
 
     private TaskContext a2a(String message) throws Exception {
         var bridge = new AgentProcessor.SkillBridge(null, ceo,
-                Ceo.class.getMethod("onPrompt", String.class, StreamingSession.class));
+                Ceo.class.getMethod("onPrompt", String.class, StreamingSession.class), Map.of());
         bridge.setPipeline(pipeline);
         var task = new TaskContext("task-1", "ctx-1");
         bridge.handlePrompt(task, message);
@@ -107,7 +107,7 @@ class AgentProtocolScopeAdmissionTest {
 
     private PipelineSession agUi(String message) throws Exception {
         var bridge = new AgentProcessor.AgUiAgentBridge(ceo,
-                Ceo.class.getMethod("onPrompt", String.class, StreamingSession.class), pipeline);
+                Ceo.class.getMethod("onPrompt", String.class, StreamingSession.class), Map.of(), pipeline);
         var context = new RunContext("thread-1", "run-1",
                 List.of(Map.<String, Object>of("role", "user", "content", message)),
                 Map.of(), Map.of(), List.of());
