@@ -17,6 +17,7 @@ package org.atmosphere.coordinator.processor;
 
 import org.atmosphere.agent.ClasspathDetector;
 import org.atmosphere.agent.annotation.Agent;
+import org.atmosphere.agent.annotation.ProtocolSurface;
 import org.atmosphere.agent.command.CommandRegistry;
 import org.atmosphere.agent.command.CommandRouter;
 import org.atmosphere.agent.processor.AgentHandler;
@@ -195,6 +196,10 @@ public class CoordinatorProcessor implements Processor<Object> {
 
             var coordinatorName = annotation.name();
             var path = "/atmosphere/agent/" + coordinatorName;
+            // The protocol surfaces that also answer with responseAs; the
+            // WebSocket path and in-process calls always do. Checked before
+            // anything is built.
+            var typedSurfaces = typedSurfaces(annotation, coordinatorName);
 
             // Harness preset: one-shot install per framework (same marker
             // pattern as the @AiEndpoint path — Mode Parity). Gates the
@@ -455,10 +460,12 @@ public class CoordinatorProcessor implements Processor<Object> {
             var promptInjectables = java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<Class<?>, Object>(injectables));
             registerA2a(framework, annotation,
                     promptTarget, promptMethod, promptInjectables,
-                    pipeline, path, guardrails, protocols);
+                    pipeline, typedSurfaces.contains(ProtocolSurface.A2A) ? responseType : null,
+                    path, guardrails, protocols);
             registerMcp(framework, annotation, toolRegistry, path, guardrails, protocols);
             registerAgUi(framework, promptTarget, promptMethod, path,
-                    pipeline, promptInjectables, protocols);
+                    pipeline, typedSurfaces.contains(ProtocolSurface.AG_UI) ? responseType : null,
+                    promptInjectables, protocols);
             wireChannelBridge(coordinatorName, commandRouter, instance, systemPrompt,
                     pipeline, channels, protocols);
 
@@ -1276,10 +1283,33 @@ public class CoordinatorProcessor implements Processor<Object> {
 
     // --- Protocol bridge registration ---
 
+    /**
+     * The protocol surfaces of {@code annotation} that answer with its
+     * {@code responseAs}. Listing one without a {@code responseAs}, or the
+     * OpenAI-compatible surface a coordinator does not serve, is a declaration
+     * error: the surface would silently keep answering with text.
+     */
+    static java.util.Set<ProtocolSurface> typedSurfaces(Coordinator annotation, String coordinatorName) {
+        var surfaces = annotation.responseAsOn();
+        if (surfaces.length == 0) {
+            return java.util.Set.of();
+        }
+        if (annotation.responseAs() == Void.class) {
+            throw new IllegalArgumentException("@Coordinator '" + coordinatorName + "' lists responseAsOn "
+                    + java.util.Arrays.toString(surfaces) + " but declares no responseAs");
+        }
+        var typed = java.util.EnumSet.copyOf(java.util.Arrays.asList(surfaces));
+        if (typed.contains(ProtocolSurface.OPENAI)) {
+            throw new IllegalArgumentException("@Coordinator '" + coordinatorName + "' lists responseAsOn "
+                    + "OPENAI, but a coordinator serves no OpenAI-compatible surface");
+        }
+        return typed;
+    }
+
     private void registerA2a(AtmosphereFramework framework, Coordinator annotation,
                              Object promptTarget,
                              Method promptMethod, Map<Class<?>, Object> promptInjectables,
-                             AiPipeline pipeline, String basePath,
+                             AiPipeline pipeline, Class<?> responseType, String basePath,
                              List<String> guardrails, List<String> protocols) {
         if (!ClasspathDetector.hasA2a()) {
             return;
@@ -1292,6 +1322,7 @@ public class CoordinatorProcessor implements Processor<Object> {
             // the AgentDirectory) with a collecting StreamingSession
             var bridge = new A2aCoordinatorBridge(promptTarget, promptMethod, promptInjectables);
             bridge.setPipeline(pipeline);
+            bridge.setResponseType(responseType);
             var handleMethod = A2aCoordinatorBridge.class.getDeclaredMethod(
                     "handlePrompt",
                     org.atmosphere.a2a.runtime.TaskContext.class, String.class);
@@ -1393,13 +1424,14 @@ public class CoordinatorProcessor implements Processor<Object> {
      */
     private void registerAgUi(AtmosphereFramework framework,
                                Object promptTarget, Method promptMethod,
-                               String basePath, AiPipeline pipeline,
+                               String basePath, AiPipeline pipeline, Class<?> responseType,
                                Map<Class<?>, Object> promptInjectables, List<String> protocols) {
         if (!ClasspathDetector.hasAgUi()) {
             return;
         }
         try {
-            var bridge = new AgUiCoordinatorBridge(promptTarget, promptMethod, promptInjectables, pipeline);
+            var bridge = new AgUiCoordinatorBridge(promptTarget, promptMethod, promptInjectables, pipeline,
+                    responseType);
             var actionMethod = AgUiCoordinatorBridge.class.getDeclaredMethod(
                     "onAction",
                     org.atmosphere.agui.runtime.RunContext.class,
@@ -1427,9 +1459,20 @@ public class CoordinatorProcessor implements Processor<Object> {
         private final org.atmosphere.ai.processor.PromptMethodInvoker promptInvoker;
         private final Map<Class<?>, Object> injectables;
         private final AiPipeline pipeline;
+        private final Class<?> responseType;
 
         AgUiCoordinatorBridge(Object promptTarget, Method promptMethod,
                               Map<Class<?>, Object> injectables, AiPipeline pipeline) {
+            this(promptTarget, promptMethod, injectables, pipeline, null);
+        }
+
+        /**
+         * @param responseType the structured type the AG-UI surface answers
+         *                     with, or {@code null} for text
+         */
+        AgUiCoordinatorBridge(Object promptTarget, Method promptMethod,
+                              Map<Class<?>, Object> injectables, AiPipeline pipeline,
+                              Class<?> responseType) {
             // Shared @Prompt dispatch seam: the same parameter binding (the
             // fleet bound to the turn, the injectables, @SandboxTool scope) as
             // the web path (Mode Parity #7).
@@ -1437,11 +1480,14 @@ public class CoordinatorProcessor implements Processor<Object> {
                     .forMethod(promptTarget, promptMethod);
             this.injectables = java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(injectables));
             this.pipeline = pipeline;
+            this.responseType = responseType;
         }
 
         @SuppressWarnings("unused") // invoked reflectively by AgUiHandler
         public void onAction(org.atmosphere.agui.runtime.RunContext context,
-                             StreamingSession session) {
+                             StreamingSession wireSession) {
+            var session = org.atmosphere.agui.runtime.AgUiHandler.typedSession(
+                    pipeline, context, wireSession, responseType);
             var message = context.lastUserMessage();
             if (message != null && !message.isBlank()) {
                 // The coordinator's scope admits the user's message before
@@ -1478,6 +1524,7 @@ public class CoordinatorProcessor implements Processor<Object> {
         private final org.atmosphere.ai.processor.PromptMethodInvoker promptInvoker;
         private final Map<Class<?>, Object> injectables;
         private volatile AiPipeline pipeline;
+        private volatile Class<?> responseType;
 
         A2aCoordinatorBridge(Object promptTarget, Method promptMethod,
                              Map<Class<?>, Object> injectables) {
@@ -1489,6 +1536,14 @@ public class CoordinatorProcessor implements Processor<Object> {
 
         void setPipeline(AiPipeline pipeline) {
             this.pipeline = pipeline;
+        }
+
+        /**
+         * Set the structured type the A2A surface answers with, or
+         * {@code null} for text.
+         */
+        void setResponseType(Class<?> responseType) {
+            this.responseType = responseType;
         }
 
         @SuppressWarnings("unused") // invoked reflectively by A2aProtocolHandler
@@ -1511,7 +1566,7 @@ public class CoordinatorProcessor implements Processor<Object> {
                 return;
             }
 
-            var collector = new A2aCoordinatorCollector(taskCtx, pipeline);
+            var collector = new A2aCoordinatorCollector(taskCtx, pipeline, responseType);
             // The coordinator's scope admits the user's message before @Prompt
             // runs; a breach streams it, rendering the redirect or the denial.
             var admission = pipeline != null
@@ -1547,8 +1602,8 @@ public class CoordinatorProcessor implements Processor<Object> {
      */
     static final class A2aCoordinatorCollector extends org.atmosphere.a2a.runtime.A2aStreamCollector {
         A2aCoordinatorCollector(org.atmosphere.a2a.runtime.TaskContext taskCtx,
-                                AiPipeline pipeline) {
-            super(taskCtx, pipeline);
+                                AiPipeline pipeline, Class<?> responseType) {
+            super(taskCtx, pipeline, responseType);
         }
     }
 

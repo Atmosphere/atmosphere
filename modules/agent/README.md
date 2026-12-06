@@ -114,7 +114,8 @@ that should answer with the type in `responseAsOn`:
 Each listed surface asks the model for the type's JSON on every turn. Listing
 a surface without a `responseAs` fails the agent's registration. A headless
 agent has no `@Prompt` turn, so `responseAsOn` has no effect there (logged as
-a warning).
+a warning). `@Coordinator` takes the same `responseAsOn` for its A2A and AG-UI
+surfaces; it serves no OpenAI-compatible surface, so `OPENAI` is refused there.
 
 ## `@Message` results are room-wide
 

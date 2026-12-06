@@ -16,7 +16,8 @@
 package org.atmosphere.agent.annotation;
 
 /**
- * A protocol surface of an {@code @Agent} that can answer with the agent's
+ * A protocol surface of an {@code @Agent} (or an {@code @Coordinator}, through
+ * its own {@code responseAsOn}) that can answer with the agent's
  * {@link Agent#responseAs()} type. The agent's WebSocket path and in-process
  * calls through {@code AgentDirectory} always do; these surfaces do only when
  * listed in {@link Agent#responseAsOn()}, because their clients would otherwise
@@ -41,7 +42,8 @@ public enum ProtocolSurface {
 
     /**
      * The OpenAI-compatible chat completions endpoint: the model is asked for
-     * the type's JSON, which is the completion's content.
+     * the type's JSON, which is the completion's content. An {@code @Agent}
+     * only: a coordinator serves no OpenAI-compatible surface.
      */
     OPENAI
 }

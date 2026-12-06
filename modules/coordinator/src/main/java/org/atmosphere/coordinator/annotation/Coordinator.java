@@ -15,6 +15,7 @@
  */
 package org.atmosphere.coordinator.annotation;
 
+import org.atmosphere.agent.annotation.ProtocolSurface;
 import org.atmosphere.ai.preset.Harness;
 import org.atmosphere.coordinator.journal.JournalFormat;
 
@@ -102,9 +103,24 @@ public @interface Coordinator {
      * parses the LLM JSON response into the specified type and emits
      * {@code EntityStart}, {@code StructuredField}, and {@code EntityComplete} events.
      *
+     * <p>The coordinator's WebSocket path and in-process calls answer with
+     * this type. Its A2A and AG-UI surfaces keep answering with text unless
+     * {@link #responseAsOn()} lists them.</p>
+     *
      * @see org.atmosphere.ai.annotation.AiEndpoint#responseAs()
      */
     Class<?> responseAs() default Void.class;
+
+    /**
+     * The protocol surfaces that also answer with {@link #responseAs()}, on
+     * top of the WebSocket path and in-process calls: {@link ProtocolSurface#A2A}
+     * and {@link ProtocolSurface#AG_UI}. Empty by default, so the coordinator's
+     * A2A and AG-UI clients receive text. A coordinator serves no
+     * OpenAI-compatible surface (its turns run its {@code @Prompt} and fleet),
+     * so listing {@link ProtocolSurface#OPENAI} fails its registration, as
+     * does listing a surface without declaring {@link #responseAs()}.
+     */
+    ProtocolSurface[] responseAsOn() default {};
 
     /**
      * Journal format to auto-emit as a tool card after the {@code @Prompt} method completes.

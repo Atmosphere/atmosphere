@@ -542,6 +542,29 @@ public final class AgUiHandler implements AtmosphereHandler {
         }
     }
 
+    /**
+     * The session a {@code @Prompt} method sees on an AG-UI surface that
+     * answers with {@code responseType}: its {@code stream} asks the pipeline
+     * for that type, so the parsed fields and object reach the client as state
+     * events. Without a type or a pipeline, {@code wireSession} itself.
+     *
+     * @param responseType the structured type, or {@code null} for text
+     */
+    public static StreamingSession typedSession(org.atmosphere.ai.AiPipeline pipeline, RunContext runContext,
+                                                StreamingSession wireSession, Class<?> responseType) {
+        if (responseType == null || pipeline == null) {
+            return wireSession;
+        }
+        var metadata = java.util.Map.<String, Object>of(
+                org.atmosphere.ai.AiRequest.RESPONSE_TYPE_METADATA_KEY, responseType);
+        return new org.atmosphere.ai.DelegatingStreamingSession(wireSession) {
+            @Override
+            public void stream(String message) {
+                streamThroughPipeline(pipeline, runContext, message, delegate, metadata);
+            }
+        };
+    }
+
     private static final class NoOpStreamingSession implements StreamingSession {
         private final String id = UUID.randomUUID().toString();
         private final AtomicBoolean closed = new AtomicBoolean(false);

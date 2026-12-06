@@ -1221,7 +1221,8 @@ public class AgentProcessor implements Processor<Object> {
         @SuppressWarnings("unused") // invoked reflectively by AgUiHandler
         public void onAction(org.atmosphere.agui.runtime.RunContext context,
                              org.atmosphere.ai.StreamingSession wireSession) {
-            var session = typed(context, wireSession);
+            var session = org.atmosphere.agui.runtime.AgUiHandler.typedSession(
+                    pipeline, context, wireSession, responseType);
             var message = context.lastUserMessage();
             if (message != null && !message.isBlank()) {
                 // The agent's scope admits the user's message before @Prompt
@@ -1246,27 +1247,6 @@ public class AgentProcessor implements Processor<Object> {
             } else {
                 session.complete();
             }
-        }
-
-        /**
-         * The session the {@code @Prompt} method sees: when the AG-UI surface
-         * answers with a structured type, its {@code stream} asks the pipeline
-         * for that type; otherwise the wire session itself.
-         */
-        private org.atmosphere.ai.StreamingSession typed(org.atmosphere.agui.runtime.RunContext context,
-                                                         org.atmosphere.ai.StreamingSession wireSession) {
-            if (responseType == null || pipeline == null) {
-                return wireSession;
-            }
-            var metadata = java.util.Map.<String, Object>of(
-                    org.atmosphere.ai.AiRequest.RESPONSE_TYPE_METADATA_KEY, responseType);
-            return new org.atmosphere.ai.DelegatingStreamingSession(wireSession) {
-                @Override
-                public void stream(String message) {
-                    org.atmosphere.agui.runtime.AgUiHandler.streamThroughPipeline(
-                            pipeline, context, message, delegate, metadata);
-                }
-            };
         }
     }
 

@@ -361,7 +361,7 @@ Circular fleet dependencies (coordinator A manages coordinator B which manages A
 
 | Class / Interface | Description |
 |-------------------|-------------|
-| `@Coordinator` | Marks a class as a coordinator; attributes: `name`, `skillFile`, `description`, `version`, `responseAs` (structured-output type), `journalFormat` (auto-emit journal as tool card) |
+| `@Coordinator` | Marks a class as a coordinator; attributes: `name`, `skillFile`, `description`, `version`, `responseAs` (structured-output type), `responseAsOn` (`ProtocolSurface.A2A` / `AG_UI`: the protocol surfaces that also answer with that type; empty by default, `OPENAI` is refused because a coordinator serves no OpenAI-compatible surface), `journalFormat` (auto-emit journal as tool card) |
 | `@Fleet` | Declares the set of agents this coordinator manages; `maxParallel` caps simultaneous sub-agent dispatches (default 16) |
 | `@AgentRef` | Reference to a single agent by class (`type`) or name (`value`); attributes: `version`, `required`, `weight`, `maxRetries`, `circuitBreaker`, `timeoutMs` |
 | `AgentFleet` | Injected into `@Prompt` methods; provides `agent()`, `agents()`, `available()`, `call()`, `parallel()`, `pipeline()`, `evaluate()`, `journal()` |
