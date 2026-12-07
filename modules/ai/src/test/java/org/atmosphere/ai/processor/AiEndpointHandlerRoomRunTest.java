@@ -109,6 +109,9 @@ class AiEndpointHandlerRoomRunTest {
     static final AtomicReference<CountDownLatch> RESUME = new AtomicReference<>();
     /** The thread the {@code @Prompt} method runs on. */
     static final AtomicReference<Thread> PROMPT_THREAD = new AtomicReference<>();
+    /** The session the {@code @Prompt} method of {@link ScopeCapturingEndpoint} got, and the scope it carried. */
+    static final AtomicReference<StreamingSession> PROMPT_SESSION = new AtomicReference<>();
+    static final AtomicReference<org.atmosphere.ai.resume.DurableRunContext> PROMPT_SCOPE = new AtomicReference<>();
 
     private AtmosphereConfig config;
     private DefaultBroadcasterFactory factory;
@@ -130,6 +133,8 @@ class AiEndpointHandlerRoomRunTest {
         SENT_FIRST.set(new CountDownLatch(1));
         RESUME.set(new CountDownLatch(1));
         PROMPT_THREAD.set(null);
+        PROMPT_SESSION.set(null);
+        PROMPT_SCOPE.set(null);
         config = new AtmosphereFramework().getAtmosphereConfig();
         factory = new DefaultBroadcasterFactory();
         factory.configure(DefaultBroadcaster.class, "NEVER", config);
@@ -560,6 +565,39 @@ class AiEndpointHandlerRoomRunTest {
                 completes ? org.atmosphere.ai.resume.EffectStatus.COMMITTED
                         : org.atmosphere.ai.resume.EffectStatus.FAILED);
         verify(journal, timeout(10_000)).releaseLease(RUN_ID.get(), "test-owner");
+    }
+
+    /**
+     * A durable run's session carries the run's scope while the run goes on,
+     * so the journaled seams of whichever runtime drives it record against
+     * it, and drops it at the run's end, so nothing after that end journals
+     * into a finished run. The spine is the application's own: none is
+     * installed process-wide, and the scope is not in the JVM-wide map.
+     */
+    @Test
+    void aDurableRunsSessionCarriesItsScopeUntilTheRunEnds() throws Exception {
+        var journal = new org.atmosphere.ai.resume.InMemoryEffectJournal();
+        org.atmosphere.ai.resume.DurableRuns.of(config).install(new org.atmosphere.ai.resume.DurableRunSpine(
+                journal, new org.atmosphere.ai.resume.DurableRunConfig(true, java.time.Duration.ofMinutes(5), true),
+                "test-owner"));
+        handler = newHandler(new HeldRuntime(), ScopeCapturingEndpoint.class, false);
+
+        handler.dispatchPrompt(subscriber("alice"), "explain");
+        awaitRunId();
+        awaitPromptReturned();
+
+        var scope = PROMPT_SCOPE.get();
+        assertTrue(scope != null, "the run's session carries its scope while the run goes on");
+        assertEquals(RUN_ID.get(), scope.runId());
+        assertFalse(org.atmosphere.ai.resume.DurableRunSpineHolder.get().enabled(),
+                "the spine is the application's, not process-wide");
+        assertNull(org.atmosphere.ai.resume.DurableRunScopeHolder.get(RUN_ID.get()),
+                "the scope is not in the JVM-wide map");
+        awaitRunEnd();
+        assertNull(org.atmosphere.ai.resume.DurableRunContext.of(PROMPT_SESSION.get()),
+                "the run is over: its session carries its scope no more");
+        assertTrue(journal.claimLease(RUN_ID.get(), "other", java.time.Duration.ofMinutes(5)),
+                "the run's drive completed and released its lease");
     }
 
     /**
@@ -1442,6 +1480,21 @@ class AiEndpointHandlerRoomRunTest {
             SENT_FIRST.get().countDown();
             RESUME.get().await(10, TimeUnit.SECONDS);
             session.send("after-leave");
+        }
+    }
+
+    /** Records the session it got and the durable scope it carried, then completes. */
+    @AiEndpoint(path = PATH, broadcastReply = true)
+    static final class ScopeCapturingEndpoint {
+
+        @Prompt
+        public void onPrompt(String message, StreamingSession session) {
+            PROMPT_THREAD.set(Thread.currentThread());
+            PROMPT_SESSION.set(session);
+            PROMPT_SCOPE.set(org.atmosphere.ai.resume.DurableRunContext.of(session));
+            RUN_ID.set(session.runId().orElseThrow());
+            session.send("only");
+            session.complete();
         }
     }
 

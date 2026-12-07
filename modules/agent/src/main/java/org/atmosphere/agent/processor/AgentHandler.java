@@ -228,6 +228,17 @@ public class AgentHandler extends AbstractReflectorAtmosphereHandler
         return aiDelegate.acceptHandoff(resource, message);
     }
 
+    /**
+     * The wrapped endpoint is initialized with this handler, the one the
+     * framework registered: it registers its re-drive context with its
+     * application then, as an unwrapped endpoint does.
+     */
+    @Override
+    public void init(org.atmosphere.cpr.AtmosphereConfig config) throws jakarta.servlet.ServletException {
+        super.init(config);
+        aiDelegate.init(config);
+    }
+
     @Override
     public void destroy() {
         aiDelegate.destroy();

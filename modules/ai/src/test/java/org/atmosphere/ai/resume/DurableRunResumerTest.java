@@ -80,7 +80,6 @@ class DurableRunResumerTest {
         assertEquals("conv-1", ctx.conversationId());
         assertEquals("alice", ctx.userId());
         assertEquals(2, ctx.history().size(), "the non-system, non-final turns are prior history");
-        assertNull(DurableRunScopeHolder.get(RUN_ID), "the run is finalized and its scope removed");
         assertTrue(journal.claimLease(RUN_ID, "other", TTL), "the lease is released after the re-drive");
     }
 

@@ -20,17 +20,11 @@ import org.atmosphere.ai.StreamingSession;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Process-wide registry of active {@link DurableRunContext}s keyed by
- * {@code runId}, mirroring {@link RunRegistryHolder} but per-run rather than
- * singleton. The durable-run spine {@linkplain #install installs} a context when
- * it begins driving a run and {@linkplain #remove removes} it on the terminal
- * path; every {@code executeWithApproval} call site resolves the context for the
- * current run via {@link #current(StreamingSession)} using the one handle that
- * reaches all runtimes — {@code session.runId()}.
- *
- * <p>When durable runs are disabled no context is ever installed, so
- * {@link #current} returns {@code null} and the journaled seams take their
- * byte-identical fast path.</p>
+ * A process-wide map from {@code runId} to a {@link DurableRunContext}, for
+ * code that drives a run with no session to carry its scope. The framework does
+ * not use it: a run's scope travels with the run's session, and
+ * {@link DurableRunContext#of} reads this map only when the session carries
+ * none. Code that installs a scope here removes it on the run's terminal path.
  *
  * @since 4.0
  */

@@ -62,12 +62,42 @@ class DurableRunSpineAutoConfigurationTest {
         DurableRunScopeHolder.clear();
     }
 
+    /**
+     * Two applications in one JVM each get their own spine, and closing one
+     * leaves the other's in place. The spine used to be one per JVM: the
+     * second installer replaced the first's, and the first context to close
+     * disabled durable runs for every application still running.
+     */
+    @Test
+    void eachApplicationHasItsOwnSpineAndClosingOneKeepsTheOther() {
+        var durable = contextRunner.withPropertyValues(
+                "atmosphere.durable-runs.enabled=true",
+                "atmosphere.durable-runs.journal=memory");
+        durable.run(first -> {
+            var firstSpine = spineOf(first);
+            durable.run(second -> {
+                assertThat(spineOf(second).enabled()).isTrue();
+                assertThat(spineOf(second))
+                        .as("the second application builds its own spine")
+                        .isNotSameAs(firstSpine);
+                assertThat(spineOf(first)).as("the first keeps its own").isSameAs(firstSpine);
+            });
+            assertThat(spineOf(first))
+                    .as("closing the second application leaves the first's spine in place")
+                    .isSameAs(firstSpine);
+            assertThat(firstSpine.enabled()).isTrue();
+            assertThat(DurableRunSpineHolder.get().enabled())
+                    .as("no application installs into the process default")
+                    .isFalse();
+        });
+    }
+
     @Test
     void offByDefaultInstallsNoSpine() {
         contextRunner.run(context -> {
             assertThat(context)
                     .doesNotHaveBean(AtmosphereAiAutoConfiguration.DurableRunSpineInstaller.class);
-            assertThat(DurableRunSpineHolder.get().enabled())
+            assertThat(spineOf(context).enabled())
                     .as("no opt-in means the default disabled spine")
                     .isFalse();
         });
@@ -84,7 +114,7 @@ class DurableRunSpineAutoConfigurationTest {
                 .run(context -> {
                     assertThat(context)
                             .hasSingleBean(AtmosphereAiAutoConfiguration.DurableRunSpineInstaller.class);
-                    var spine = DurableRunSpineHolder.get();
+                    var spine = spineOf(context);
                     assertThat(spine.enabled()).isTrue();
                     assertThat(spine.journal().durable())
                             .as("the bundled SQLite journal is crash-durable")
@@ -94,7 +124,10 @@ class DurableRunSpineAutoConfigurationTest {
                     // run reaches, with the autoconfig-installed spine driving it.
                     var runId = "run-it";
                     var ctx = spine.beginDrive(runId, "alice", "/chat").orElseThrow();
-                    var session = new RunSession(runId);
+                    assertThat(ctx.approvalExpiry())
+                            .as("beside the SQLite journal, the application's runs arm its approval-expiry backstop")
+                            .isNotNull();
+                    var session = new RunSession(runId, ctx);
                     var executor = new CountingExecutor();
                     var echo = new ToolDefinition("echo", "echo", List.of(), "string", executor, null, 0);
                     var result = ToolExecutionHelper.executeWithApproval(
@@ -123,7 +156,7 @@ class DurableRunSpineAutoConfigurationTest {
                         "atmosphere.durable-runs.enabled=true",
                         "atmosphere.durable-runs.journal=memory")
                 .run(context -> {
-                    var spine = DurableRunSpineHolder.get();
+                    var spine = spineOf(context);
                     assertThat(spine.enabled()).isTrue();
                     assertThat(spine.journal())
                             .as("the memory journal backs the spine")
@@ -140,7 +173,7 @@ class DurableRunSpineAutoConfigurationTest {
         contextRunner
                 .withBean(org.atmosphere.ai.resume.EffectJournal.class, () -> supplied)
                 .withPropertyValues("atmosphere.durable-runs.enabled=true")
-                .run(context -> assertThat(DurableRunSpineHolder.get().journal())
+                .run(context -> assertThat(spineOf(context).journal())
                         .as("a supplied EffectJournal bean wins over the bundled default")
                         .isSameAs(supplied));
     }
@@ -152,7 +185,14 @@ class DurableRunSpineAutoConfigurationTest {
         }
     }
 
-    private record RunSession(String id) implements StreamingSession {
+    /** A run's session, carrying its durable scope as the endpoint handler's does. */
+    private record RunSession(String id, org.atmosphere.ai.resume.DurableRunContext scope)
+            implements StreamingSession {
+        @Override
+        public java.util.Map<Class<?>, Object> injectables() {
+            return java.util.Map.of(org.atmosphere.ai.resume.DurableRunContext.class, scope);
+        }
+
         @Override
         public Optional<String> runId() {
             return Optional.of(id);
@@ -195,5 +235,12 @@ class DurableRunSpineAutoConfigurationTest {
         public boolean isClosed() {
             return false;
         }
+    }
+
+    /** The spine of the application {@code context} serves. */
+    private static org.atmosphere.ai.resume.DurableRunSpine spineOf(
+            org.springframework.context.ApplicationContext context) {
+        return org.atmosphere.ai.resume.DurableRuns.of(
+                context.getBean(org.atmosphere.cpr.AtmosphereFramework.class).getAtmosphereConfig()).spine();
     }
 }

@@ -24,7 +24,6 @@ import org.atmosphere.ai.approval.ApprovalStrategy;
 import org.atmosphere.ai.approval.PendingApproval;
 import org.atmosphere.ai.approval.ToolApprovalPolicy;
 import org.atmosphere.ai.resume.DurableRunContext;
-import org.atmosphere.ai.resume.DurableRunScopeHolder;
 import org.atmosphere.ai.resume.EffectJournal;
 import org.atmosphere.ai.resume.EffectKeys;
 import org.atmosphere.ai.resume.EffectKind;
@@ -616,7 +615,7 @@ public final class ToolExecutionHelper {
                                           ApprovalStrategy strategy,
                                           ToolApprovalPolicy policy,
                                           Map<Class<?>, Object> injectables) {
-        var ctx = DurableRunScopeHolder.current(session);
+        var ctx = DurableRunContext.of(session);
         if (ctx == null || ctx.journal() == EffectJournal.NOOP) {
             // Durable runs off: byte-identical live path, no memoization.
             return executeWithApprovalLive(toolName, tool, args, session, strategy, policy, injectables)
@@ -1049,7 +1048,7 @@ public final class ToolExecutionHelper {
                                                              StreamingSession session,
                                                              ApprovalStrategy strategy,
                                                              ApprovalDeadline deadline) {
-        var ctx = DurableRunScopeHolder.current(session);
+        var ctx = DurableRunContext.of(session);
         if (ctx == null || ctx.journal() == EffectJournal.NOOP) {
             return awaitLiveApproval(approvalId, toolName, tool, args, session, strategy, deadline);
         }
@@ -1088,7 +1087,7 @@ public final class ToolExecutionHelper {
         // FAILED at its deadline (registre#26 — expiry no longer happens
         // only "when someone happens to look"). markFailed never demotes a
         // COMMITTED decision, so the timer-vs-decision race is safe.
-        var expiry = org.atmosphere.ai.approval.ApprovalExpiryHolder.current();
+        var expiry = ctx.approvalExpiry();
         if (expiry != null) {
             var timeout = tool.approvalTimeout() > 0 ? tool.approvalTimeout() : 300;
             try {

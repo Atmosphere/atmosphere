@@ -30,7 +30,6 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -78,7 +77,6 @@ class DurableRunAdminResumeTest {
         assertEquals(DurableRunResumer.Status.RESUMED, status);
         assertNotNull(runtime.captured, "the run is re-driven through the registered endpoint runtime");
         assertEquals("hi", runtime.captured.message());
-        assertNull(DurableRunScopeHolder.get(RUN_ID), "the run is finalized and its scope removed");
         assertTrue(journal.claimLease(RUN_ID, "other", TTL), "the lease is released after the admin re-drive");
     }
 

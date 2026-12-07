@@ -612,12 +612,28 @@ per-runtime capability. It is deliberately *not* advertised through
 `AiCapability` (no `DURABLE_RUN`/`TOOL_REPLAY` enum): the feature is opt-in and
 the resolved journal may be in-memory, so a static capability flag would assert
 crash-durability the runtime cannot confirm (Runtime Truth, Invariant #5). The
-truthful runtime surface is `DurableRunSpineHolder.get().enabled()` plus
-`journal.durable()`.
+truthful runtime surface is the application's spine,
+`DurableRuns.of(config).spine().enabled()`, plus `journal.durable()`.
 
-> **Framework parity:** both Spring Boot (autoconfig + bundled SQLite) and Quarkus
-> (`AtmosphereDurableRunsProducer` registered by a `@BuildStep`, installed on
-> `StartupEvent`) ship enablement. The cross-runtime *runtime* matrix (tool memo
+### One application, one spine
+
+The spine, the approval-expiry backstop its runs arm, and the re-drive context of each
+`@AiEndpoint` belong to the application (`DurableRuns.of(config)`), so two applications
+in one JVM (two Spring contexts, a test next to an app) each drive their own runs
+through their own journal, and one's shutdown leaves the other's durable runs on. An
+`@AiEndpoint` registers its re-drive context when it is deployed, so an admin re-drive
+after a restart (`atmosphere_resume_run`) finds it before any request, and finds only
+its own application's. A run's `DurableRunContext` travels with the run's session
+(`DurableRunContext.of(session)`), not in a JVM-wide map keyed by run id.
+`DurableRunSpineHolder`, `ApprovalExpiryHolder`, `DurableRunScopeHolder` and
+`ResumableEndpointRegistry` remain as the process default for code with no
+application: an application that installs nothing uses them, and the Spring and
+Quarkus integrations no longer install into them.
+
+> **Framework parity:** Spring Boot 4 and 3 (autoconfig + bundled SQLite, with the
+> approval-expiry backstop beside it on both) and Quarkus 3 and 4
+> (`AtmosphereDurableRunsProducer` registered by a `@BuildStep`, built on
+> `StartupEvent` and installed on the application once its servlet is up) ship enablement. The cross-runtime *runtime* matrix (tool memo
 > across all runtimes, BuiltIn round replay) is framework-agnostic and shared by
 > both.
 

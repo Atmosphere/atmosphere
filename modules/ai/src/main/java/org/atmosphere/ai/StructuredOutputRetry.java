@@ -129,7 +129,7 @@ final class StructuredOutputRetry {
                 return;
             }
 
-            var buffer = new BufferingSession(finalTarget.sessionId());
+            var buffer = new BufferingSession(finalTarget);
             var handle = runtime.executeWithHandle(attemptContext, buffer);
             currentHandle.set(handle);
             try {
@@ -225,13 +225,32 @@ final class StructuredOutputRetry {
      */
     private static final class BufferingSession implements StreamingSession {
         private final String sessionId;
+        private final StreamingSession target;
         private final StringBuilder buffer = new StringBuilder();
         private volatile TokenUsage usage;
         private volatile Throwable failure;
         private volatile boolean closed;
 
-        BufferingSession(String sessionId) {
-            this.sessionId = "retry-attempt-" + sessionId;
+        BufferingSession(StreamingSession target) {
+            this.target = target;
+            this.sessionId = "retry-attempt-" + target.sessionId();
+        }
+
+        /**
+         * The target's tool injectables reach the attempt's {@code @AiTool}
+         * methods. Its durable scope does not: each attempt's rounds would share
+         * one journal key, so a retry would replay the rejected attempt instead
+         * of asking the model again. A retried turn is not journaled.
+         */
+        @Override
+        public java.util.Map<Class<?>, Object> injectables() {
+            var carried = target.injectables();
+            if (!carried.containsKey(org.atmosphere.ai.resume.DurableRunContext.class)) {
+                return carried;
+            }
+            var withoutScope = new java.util.LinkedHashMap<Class<?>, Object>(carried);
+            withoutScope.remove(org.atmosphere.ai.resume.DurableRunContext.class);
+            return java.util.Map.copyOf(withoutScope);
         }
 
         @Override

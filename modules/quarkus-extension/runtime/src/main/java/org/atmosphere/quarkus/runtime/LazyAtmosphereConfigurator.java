@@ -64,6 +64,8 @@ public class LazyAtmosphereConfigurator extends ServerEndpointConfig.Configurato
     static final class FrameworkHolder {
         final AtomicReference<AtmosphereFramework> ref = new AtomicReference<>();
         final CountDownLatch latch = new CountDownLatch(1);
+        // Actions waiting for this lifecycle's framework (whenFramework).
+        final java.util.List<java.util.function.Consumer<AtmosphereFramework>> pending = new java.util.ArrayList<>();
     }
 
     /**
@@ -87,9 +89,49 @@ public class LazyAtmosphereConfigurator extends ServerEndpointConfig.Configurato
      */
     static void setFramework(AtmosphereFramework framework) {
         FrameworkHolder h = holder.get();
-        h.ref.set(framework);
+        java.util.List<java.util.function.Consumer<AtmosphereFramework>> actions;
+        synchronized (h) {
+            h.ref.set(framework);
+            actions = java.util.List.copyOf(h.pending);
+            h.pending.clear();
+        }
+        // Before the latch opens, so what they install is in place before a
+        // WebSocket upgrade waiting on it proceeds.
+        for (var action : actions) {
+            run(action, framework);
+        }
         h.latch.countDown();
         logger.debug("AtmosphereFramework reference set in configurator");
+    }
+
+    /**
+     * Run {@code action} with this lifecycle's framework: now when it is
+     * initialized, else when {@link QuarkusAtmosphereServlet#init} sets it,
+     * before the framework serves a WebSocket upgrade. Never blocks, so a
+     * startup observer can install per-application state on the framework
+     * whatever the order of the servlet's initialization and its own.
+     *
+     * @param action what to do with the framework; a failure is logged
+     */
+    static void whenFramework(java.util.function.Consumer<AtmosphereFramework> action) {
+        FrameworkHolder h = holder.get();
+        AtmosphereFramework ready;
+        synchronized (h) {
+            ready = h.ref.get();
+            if (ready == null) {
+                h.pending.add(action);
+                return;
+            }
+        }
+        run(action, ready);
+    }
+
+    private static void run(java.util.function.Consumer<AtmosphereFramework> action, AtmosphereFramework framework) {
+        try {
+            action.accept(framework);
+        } catch (RuntimeException e) {
+            logger.warn("An action waiting for the AtmosphereFramework failed", e);
+        }
     }
 
     /**

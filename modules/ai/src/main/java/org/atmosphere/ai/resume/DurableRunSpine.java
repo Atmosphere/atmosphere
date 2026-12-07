@@ -26,12 +26,12 @@ import java.util.Optional;
  * into a live production consumer of the {@link EffectJournal}. The endpoint
  * handler asks the spine to {@linkplain #beginDrive begin driving} a run right
  * after it assigns the {@code runId}; the spine claims the single-writer lease
- * and installs a {@link DurableRunContext} in {@link DurableRunScopeHolder}
- * <em>before</em> the {@code @Prompt} body dispatches. From that point every
+ * and hands back a {@link DurableRunContext}, which the caller attaches to the
+ * run's session <em>before</em> the {@code @Prompt} body dispatches. From that point every
  * journaled seam — the cross-runtime tool memo in
  * {@code ToolExecutionHelper.executeWithApproval} and the BuiltIn LLM-round
- * replay in {@code OpenAiCompatibleClient} — resolves the scope from
- * {@code session.runId()} and records (or, on a re-drive, replays) its effects.
+ * replay in {@code OpenAiCompatibleClient} — resolves the scope from the
+ * session ({@link DurableRunContext#of}) and records (or, on a re-drive, replays) its effects.
  * On the run's terminal path the handler calls {@link #completeDrive} exactly
  * once, which marks the run terminal, prunes or retains its history per
  * {@link DurableRunConfig#retainOnSuccess()}, and releases the lease.
@@ -46,8 +46,9 @@ import java.util.Optional;
  *
  * <h2>Ownership &amp; terminal completeness (Invariants&nbsp;#1/#2)</h2>
  *
- * The spine owns exactly two resources per run: the lease and the installed
- * scope. {@link #completeDrive} releases both on <em>every</em> terminal path —
+ * The spine owns one resource per run: the lease. The scope is the caller's to
+ * attach and drop with the run's session. {@link #completeDrive} releases the
+ * lease on <em>every</em> terminal path —
  * success, failure, cancel, timeout — even if marking the run terminal throws,
  * so a finished run never strands a lease that would block a later re-drive.
  *
@@ -60,6 +61,7 @@ public final class DurableRunSpine {
     private final EffectJournal journal;
     private final DurableRunConfig config;
     private final String owner;
+    private final org.atmosphere.ai.approval.ApprovalExpiry approvalExpiry;
 
     /**
      * @param journal the resolved effect journal (may be {@link EffectJournal#NOOP})
@@ -69,6 +71,20 @@ public final class DurableRunSpine {
      *                claims the run under its own owner after the lease expires
      */
     public DurableRunSpine(EffectJournal journal, DurableRunConfig config, String owner) {
+        this(journal, config, owner, null);
+    }
+
+    /**
+     * {@link #DurableRunSpine(EffectJournal, DurableRunConfig, String)} for an
+     * application that arms a wall-clock backstop on each pending approval of
+     * its runs: every {@link DurableRunContext} it hands out carries it.
+     *
+     * @param approvalExpiry the application's approval expiry, or {@code null}
+     *                       for none
+     */
+    public DurableRunSpine(EffectJournal journal, DurableRunConfig config, String owner,
+                           org.atmosphere.ai.approval.ApprovalExpiry approvalExpiry) {
+        this.approvalExpiry = approvalExpiry;
         this.journal = Objects.requireNonNull(journal, "journal");
         this.config = Objects.requireNonNull(config, "config");
         this.owner = Objects.requireNonNull(owner, "owner");
@@ -91,8 +107,8 @@ public final class DurableRunSpine {
 
     /**
      * Begin driving {@code runId} durably: claim the single-writer lease and
-     * install the run scope so the journaled seams record against it. Returns
-     * the installed {@link DurableRunContext}, or {@link Optional#empty()} when
+     * open the run scope the caller attaches to the run's session, so the
+     * journaled seams record against it. Returns the {@link DurableRunContext}, or {@link Optional#empty()} when
      * durable runs are disabled (the fast path) or the lease could not be
      * claimed (another writer holds this run — never the case for a freshly
      * registered first-drive runId, but guarded so a duplicate id can never
@@ -117,17 +133,16 @@ public final class DurableRunSpine {
             logger.warn("Durable run {}: lease already held; driving non-durably this turn", runId);
             return Optional.empty();
         }
-        var ctx = new DurableRunContext(runId, journal, false, owner, userId, endpointPath);
-        DurableRunScopeHolder.install(runId, ctx);
-        logger.debug("Durable run {}: scope installed, lease held by {}", runId, owner);
+        var ctx = new DurableRunContext(runId, journal, false, owner, userId, endpointPath, approvalExpiry);
+        logger.debug("Durable run {}: scope begun, lease held by {}", runId, owner);
         return Optional.of(ctx);
     }
 
     /**
      * Complete a run begun via {@link #beginDrive}: mark it terminal, prune or
      * retain its history per {@link DurableRunConfig#retainOnSuccess()}, and
-     * release the lease and scope. Idempotent-safe and exception-safe — the
-     * lease and scope are always released even if marking terminal throws, so no
+     * release the lease. Idempotent-safe and exception-safe — the lease is
+     * always released even if marking terminal throws, so no
      * finished run strands a lease (Invariants&nbsp;#1/#2).
      *
      * @param context the scope returned by {@link #beginDrive}
@@ -147,7 +162,6 @@ public final class DurableRunSpine {
             logger.warn("Durable run {}: error finalizing journal; releasing lease anyway", runId, e);
         } finally {
             journal.releaseLease(runId, context.owner());
-            DurableRunScopeHolder.remove(runId);
             logger.debug("Durable run {}: terminal ({}), lease released", runId, success ? "ok" : "failed");
         }
     }
@@ -156,7 +170,8 @@ public final class DurableRunSpine {
      * Take over a crashed run for a re-drive. Claims the (now free or expired)
      * lease, reads the recorded {@link EffectRecord.RunSeed}, and — fail-closed —
      * refuses if the requester is not the run's principal (Inv #6). On success it
-     * installs a <em>replay-mode</em> scope so the re-drive replays every
+     * opens a <em>replay-mode</em> scope, which the caller attaches to the
+     * re-drive's session, so the re-drive replays every
      * committed round and tool from the journal (zero provider HTTP, side effects
      * run at most once) and only the uncommitted tail executes live. The caller
      * reconstructs the request from the returned seed plus its live tool set,
@@ -218,8 +233,8 @@ public final class DurableRunSpine {
             logger.warn("Durable run {}: resume refused — requester is not the run principal", runId);
             return new ResumeOutcome.Refused(runId);
         }
-        var ctx = new DurableRunContext(runId, journal, true, owner, seed.userId(), seed.endpointPath());
-        DurableRunScopeHolder.install(runId, ctx);
+        var ctx = new DurableRunContext(runId, journal, true, owner, seed.userId(), seed.endpointPath(),
+                approvalExpiry);
         logger.info("Durable run {}: resuming in replay mode ({})", runId,
                 ownerChecked ? "owner" : "admin");
         return new ResumeOutcome.Resume(ctx, seed);

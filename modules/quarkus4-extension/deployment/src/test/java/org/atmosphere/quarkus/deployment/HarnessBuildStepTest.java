@@ -90,8 +90,8 @@ public class HarnessBuildStepTest {
         assertTrue(producer.installed(),
                 "harness.enabled=true must install the durable-run spine without an "
                         + "explicit quarkus.atmosphere.durable-runs.enabled=true");
-        assertTrue(DurableRunSpineHolder.get().enabled(),
-                "DurableRunSpineHolder must report an enabled spine");
+        assertTrue(applicationSpine().enabled(),
+                "the application must have an enabled spine");
     }
 
     @Test
@@ -111,5 +111,17 @@ public class HarnessBuildStepTest {
         assertTrue(response.body().contains("\"harness\":{\"durable-runs\":\"ACTIVE\"}"),
                 "the console info payload must carry the published harness runtime-state map: "
                         + response.body());
+    }
+
+    /**
+     * The durable-run spine of the application under test: the one installed
+     * on the framework the extension's servlet created (the process default
+     * when there is none).
+     */
+    private static org.atmosphere.ai.resume.DurableRunSpine applicationSpine() {
+        var framework = org.atmosphere.quarkus.runtime.LazyAtmosphereConfigurator.getFramework();
+        return framework != null
+                ? org.atmosphere.ai.resume.DurableRuns.of(framework.getAtmosphereConfig()).spine()
+                : DurableRunSpineHolder.get();
     }
 }

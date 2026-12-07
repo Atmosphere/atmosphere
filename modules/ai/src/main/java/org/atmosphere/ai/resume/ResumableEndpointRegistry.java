@@ -24,13 +24,11 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 /**
- * Process-wide map from an {@code @AiEndpoint} path to the live runtime and tool
- * set needed to re-drive one of its runs. The reconnect-triggered resume has this
- * context locally (it <em>is</em> the endpoint's handler), but an admin-triggered
- * re-drive starts from only a run id; it reads the run seed's
- * {@link EffectRecord.RunSeed#endpointPath() endpointPath} and looks the live
- * context up here so it can reconstruct and dispatch the run. Each
- * {@code AiEndpointHandler} registers itself on construction.
+ * The process default map from an {@code @AiEndpoint} path to the live runtime
+ * and tool set needed to re-drive one of its runs, for code with no
+ * application. An {@code AiEndpointHandler} registers with its own application
+ * when deployed ({@link DurableRuns#registerEndpoint}); an application's admin
+ * re-drive falls back to this map only for a path it has not registered.
  *
  * @since 4.0
  */

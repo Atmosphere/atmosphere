@@ -186,7 +186,8 @@ class DurableRunCrashResumeCycleTest {
         assertTrue(scope.isPresent(), "the spine is enabled and drives this run");
 
         var liveHttp = httpSequence(TOOL_CALL_ROUND, FINAL_ANSWER_ROUND);
-        var liveSession = new RunSession();
+        // The live run's session carries its scope, as the endpoint handler's does.
+        var liveSession = new RunSession(scope.get());
         new DriverRuntime(client(liveHttp)).execute(context(List.of(tool)), liveSession);
 
         assertTrue(liveSession.completed, "the live run completed both rounds before the crash");
@@ -285,6 +286,20 @@ class DurableRunCrashResumeCycleTest {
         private final StringBuilder text = new StringBuilder();
         private final List<AiEvent> events = new ArrayList<>();
         private volatile boolean completed;
+        private final DurableRunContext scope;
+
+        RunSession() {
+            this(null);
+        }
+
+        RunSession(DurableRunContext scope) {
+            this.scope = scope;
+        }
+
+        @Override
+        public java.util.Map<Class<?>, Object> injectables() {
+            return scope != null ? java.util.Map.of(DurableRunContext.class, scope) : java.util.Map.of();
+        }
 
         private String text() {
             return text.toString();

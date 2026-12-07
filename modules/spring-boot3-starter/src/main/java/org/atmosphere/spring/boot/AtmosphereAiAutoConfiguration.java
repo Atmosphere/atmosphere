@@ -1036,8 +1036,9 @@ public class AtmosphereAiAutoConfiguration {
     public DurableRunSpineInstaller atmosphereDurableRunSpineInstaller(
             AtmosphereProperties properties,
             org.springframework.beans.factory.ObjectProvider<org.atmosphere.ai.resume.EffectJournal>
-                    journalProvider) {
-        return new DurableRunSpineInstaller(properties.getDurableRuns(), journalProvider);
+                    journalProvider,
+            AtmosphereFramework framework) {
+        return new DurableRunSpineInstaller(properties.getDurableRuns(), journalProvider, framework);
     }
 
     /**
@@ -1086,12 +1087,24 @@ public class AtmosphereAiAutoConfiguration {
         // Non-null only when this installer created the journal — so destroy()
         // closes a journal we own but never a user-supplied bean (Invariant #1).
         private org.atmosphere.ai.resume.EffectJournal ownedJournal;
+        // Set when the bundled SQLite journal opened, so the approval-expiry
+        // backstop can put its timer store beside it (registre#26).
+        private String sqliteJournalPath;
+        // The timer service + store the expiry factory created; closed on
+        // shutdown (Invariant #1).
+        private DurableApprovalExpiryFactory.Handle expiryHandle;
+        // The application the spine is installed on, and the spine this
+        // installer put there: shutdown removes that one only.
+        private final AtmosphereFramework framework;
+        private org.atmosphere.ai.resume.DurableRunSpine installedSpine;
 
         DurableRunSpineInstaller(AtmosphereProperties.DurableRunsProperties config,
                                  org.springframework.beans.factory.ObjectProvider<
-                                         org.atmosphere.ai.resume.EffectJournal> journalProvider) {
+                                         org.atmosphere.ai.resume.EffectJournal> journalProvider,
+                                 AtmosphereFramework framework) {
             this.config = config;
             this.journalProvider = journalProvider;
+            this.framework = framework;
         }
 
         @Override
@@ -1107,8 +1120,24 @@ public class AtmosphereAiAutoConfiguration {
             var spineConfig = new org.atmosphere.ai.resume.DurableRunConfig(
                     true, config.getLeaseTtl(), config.isRetainOnSuccess());
             var owner = "atmosphere-" + java.util.UUID.randomUUID();
-            org.atmosphere.ai.resume.DurableRunSpineHolder.install(
-                    new org.atmosphere.ai.resume.DurableRunSpine(journal, spineConfig, owner));
+            if (sqliteJournalPath != null) {
+                // Restart-surviving approval expiry (registre#26): durable
+                // timers beside the crash-durable journal auto-fail approvals
+                // whose deadline passed while the process was down.
+                try {
+                    expiryHandle = DurableApprovalExpiryFactory.start(sqliteJournalPath, journal);
+                    logger.info("Durable approval-expiry backstop armed (timers={}.timers)",
+                            sqliteJournalPath);
+                } catch (RuntimeException e) {
+                    logger.warn("Durable approval-expiry backstop could not start ({}); "
+                            + "approvals expire only via the live await deadline", e.toString());
+                }
+            }
+            // The spine, and the approval expiry its runs arm, belong to this
+            // application only (Invariant #1).
+            installedSpine = new org.atmosphere.ai.resume.DurableRunSpine(journal, spineConfig, owner,
+                    expiryHandle != null ? expiryHandle.expiry() : null);
+            org.atmosphere.ai.resume.DurableRuns.of(framework.getAtmosphereConfig()).install(installedSpine);
             if (journal.durable()) {
                 logger.info("Durable agent runs enabled (journal={}, crash-durable, retainOnSuccess={})",
                         journal.name(), config.isRetainOnSuccess());
@@ -1129,7 +1158,9 @@ public class AtmosphereAiAutoConfiguration {
                 var path = config.getPath().replace(
                         "${java.io.tmpdir}", System.getProperty("java.io.tmpdir"));
                 try {
-                    return SqliteEffectJournalFactory.create(path, maxRuns, maxEffects);
+                    var journal = SqliteEffectJournalFactory.create(path, maxRuns, maxEffects);
+                    sqliteJournalPath = path;
+                    return journal;
                 } catch (RuntimeException e) {
                     logger.error("Failed to open the SQLite effect journal at {} — falling back to the "
                             + "in-memory journal (NOT crash-durable)", path, e);
@@ -1146,7 +1177,16 @@ public class AtmosphereAiAutoConfiguration {
 
         @Override
         public void destroy() {
-            org.atmosphere.ai.resume.DurableRunSpineHolder.reset();
+            if (installedSpine != null) {
+                org.atmosphere.ai.resume.DurableRuns.of(framework.getAtmosphereConfig()).uninstall(installedSpine);
+            }
+            if (expiryHandle != null) {
+                try {
+                    expiryHandle.close();
+                } catch (Exception e) {
+                    logger.debug("Error closing the approval-expiry backstop on shutdown", e);
+                }
+            }
             if (ownedJournal instanceof AutoCloseable closeable) {
                 try {
                     closeable.close();

@@ -51,7 +51,19 @@ public class HarnessDurableRunsOptOutTest {
         assertNotNull(producer, "AtmosphereDurableRunsProducer must be CDI-resolvable");
         assertFalse(producer.installed(),
                 "ai.harness.durable-runs=false must block the harness's durable-runs implication");
-        assertFalse(DurableRunSpineHolder.get().enabled(),
+        assertFalse(applicationSpine().enabled(),
                 "the spine must stay at the disabled default when the opt-out key is set");
+    }
+
+    /**
+     * The durable-run spine of the application under test: the one installed
+     * on the framework the extension's servlet created (the process default
+     * when there is none).
+     */
+    private static org.atmosphere.ai.resume.DurableRunSpine applicationSpine() {
+        var framework = org.atmosphere.quarkus.runtime.LazyAtmosphereConfigurator.getFramework();
+        return framework != null
+                ? org.atmosphere.ai.resume.DurableRuns.of(framework.getAtmosphereConfig()).spine()
+                : DurableRunSpineHolder.get();
     }
 }

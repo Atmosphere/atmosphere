@@ -60,9 +60,28 @@ public final class DurableRunResumer {
     }
 
     private final DurableRunSpine spine;
+    private final java.util.function.Function<String, java.util.Optional<ResumableEndpointRegistry.EndpointContext>>
+            endpoints;
 
+    /**
+     * A resumer whose admin re-drive resolves endpoints in the process
+     * default ({@link ResumableEndpointRegistry}). Framework code uses its
+     * application's, {@link DurableRuns#resumer()}.
+     */
     public DurableRunResumer(DurableRunSpine spine) {
+        this(spine, ResumableEndpointRegistry::lookup);
+    }
+
+    /**
+     * @param spine     the spine the runs are resumed through
+     * @param endpoints the live re-drive context of an endpoint path, for an
+     *                  admin re-drive
+     */
+    public DurableRunResumer(DurableRunSpine spine,
+                             java.util.function.Function<String,
+                                     java.util.Optional<ResumableEndpointRegistry.EndpointContext>> endpoints) {
         this.spine = Objects.requireNonNull(spine, "spine");
+        this.endpoints = Objects.requireNonNull(endpoints, "endpoints");
     }
 
     /**
@@ -94,8 +113,8 @@ public final class DurableRunResumer {
      * Admin re-drive: take over the run regardless of its owner (the caller is
      * authorized by an admin role at the endpoint's authz gate, not run
      * ownership). The endpoint's live runtime and tool set are resolved from the
-     * recorded {@link EffectRecord.RunSeed#endpointPath() endpointPath} via
-     * {@link ResumableEndpointRegistry}; a run whose endpoint is no longer
+     * recorded {@link EffectRecord.RunSeed#endpointPath() endpointPath} through
+     * this resumer's endpoints; a run whose endpoint is no longer
      * registered cannot be re-driven and is finalized as failed.
      *
      * @param runId        the run to resume
@@ -105,7 +124,7 @@ public final class DurableRunResumer {
         Objects.requireNonNull(freshSession, "freshSession");
         var outcome = spine.beginResumeAsAdmin(runId);
         if (outcome instanceof DurableRunSpine.ResumeOutcome.Resume resume) {
-            var endpoint = ResumableEndpointRegistry.lookup(resume.seed().endpointPath());
+            var endpoint = endpoints.apply(resume.seed().endpointPath());
             if (endpoint.isEmpty()) {
                 logger.warn("Admin resume of run {}: endpoint '{}' is not registered; cannot re-drive",
                         resume.context().runId(), resume.seed().endpointPath());
@@ -130,6 +149,10 @@ public final class DurableRunResumer {
         }
         var resume = (DurableRunSpine.ResumeOutcome.Resume) outcome;
         var context = resume.context();
+        // The re-drive's session carries the run's scope, so its journaled
+        // seams replay against it whichever runtime drives it.
+        var scoped = new ScopedRunSession(freshSession, context);
+        freshSession = scoped;
         var ok = false;
         try {
             var execContext = reconstruct(resume.seed(), liveTools, approvalStrategy,
@@ -142,6 +165,7 @@ public final class DurableRunResumer {
                 freshSession.error(e);
             }
         } finally {
+            scoped.end();
             spine.completeDrive(context, ok);
         }
         return Status.RESUMED;

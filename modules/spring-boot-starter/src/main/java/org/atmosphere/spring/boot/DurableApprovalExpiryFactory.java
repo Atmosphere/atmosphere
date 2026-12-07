@@ -51,19 +51,17 @@ final class DurableApprovalExpiryFactory {
     }
 
     /**
-     * Builds, starts, and installs the backstop into
-     * {@code ApprovalExpiryHolder}; the caller resets the holder and closes
-     * the returned handle on shutdown.
+     * Builds and starts the backstop; the caller hands {@link Handle#expiry()}
+     * to its application's spine and closes the returned handle on shutdown.
      *
      * @param journalPath the effect journal's database path; the timer store
      *                    lives beside it as {@code <journalPath>.timers}
      */
-    static AutoCloseable start(String journalPath, EffectJournal journal) {
+    static Handle start(String journalPath, EffectJournal journal) {
         var store = new SqliteDurableTimerStore(Path.of(journalPath + ".timers"));
         var service = new DurableTimerService(store);
         var expiry = new DurableApprovalExpiry(service, journal);
         service.start();
-        org.atmosphere.ai.approval.ApprovalExpiryHolder.install(expiry);
         return new Handle(service, store, expiry);
     }
 }

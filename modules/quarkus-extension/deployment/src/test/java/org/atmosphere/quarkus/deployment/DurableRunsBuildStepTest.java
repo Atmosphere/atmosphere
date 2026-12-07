@@ -90,8 +90,10 @@ public class DurableRunsBuildStepTest {
         assertTrue(producer.installed(),
                 "Producer must have installed the durable-run spine during StartupEvent");
 
-        var spine = DurableRunSpineHolder.get();
-        assertTrue(spine.enabled(), "DurableRunSpineHolder must report an enabled spine");
+        var spine = applicationSpine();
+        assertTrue(spine.enabled(), "the application must have an enabled spine");
+        assertTrue(!DurableRunSpineHolder.get().enabled(),
+                "the spine is installed on the application, not process-wide");
         assertTrue(spine.journal().durable(),
                 "journal=sqlite + atmosphere-checkpoint present must resolve the crash-durable "
                         + "SQLite journal, not the in-memory fallback");
@@ -100,7 +102,9 @@ public class DurableRunsBuildStepTest {
         // with the producer-installed spine driving it.
         var runId = "run-quarkus-it";
         var ctx = spine.beginDrive(runId, "alice", "/chat").orElseThrow();
-        var session = new RunSession(runId);
+        assertNotNull(ctx.approvalExpiry(),
+                "beside the SQLite journal, the application's runs arm its approval-expiry backstop");
+        var session = new RunSession(runId, ctx);
         var executor = new CountingExecutor();
         var echo = new ToolDefinition("echo", "echo", List.of(), "string", executor, null, 0);
         var result = ToolExecutionHelper.executeWithApproval(
@@ -118,6 +122,18 @@ public class DurableRunsBuildStepTest {
 
         spine.completeDrive(ctx, true);
     }
+
+    /**
+     * The durable-run spine of the application under test: the one installed
+     * on the framework the extension's servlet created (the process default
+     * when there is none).
+     */
+    private static org.atmosphere.ai.resume.DurableRunSpine applicationSpine() {
+        var framework = org.atmosphere.quarkus.runtime.LazyAtmosphereConfigurator.getFramework();
+        return framework != null
+                ? org.atmosphere.ai.resume.DurableRuns.of(framework.getAtmosphereConfig()).spine()
+                : DurableRunSpineHolder.get();
+    }
 }
 
 /** Test tool executor returning a fixed result. */
@@ -128,8 +144,13 @@ final class CountingExecutor implements ToolExecutor {
     }
 }
 
-/** Minimal {@link StreamingSession} that reports a fixed run id. */
-record RunSession(String id) implements StreamingSession {
+/** A run's session, carrying its durable scope as the endpoint handler's does. */
+record RunSession(String id, org.atmosphere.ai.resume.DurableRunContext scope) implements StreamingSession {
+    @Override
+    public java.util.Map<Class<?>, Object> injectables() {
+        return java.util.Map.of(org.atmosphere.ai.resume.DurableRunContext.class, scope);
+    }
+
     @Override
     public Optional<String> runId() {
         return Optional.of(id);

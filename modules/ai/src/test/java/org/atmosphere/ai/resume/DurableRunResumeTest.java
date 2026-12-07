@@ -40,7 +40,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -117,7 +116,7 @@ class DurableRunResumeTest {
         var echo = new ToolDefinition("echo", "echo", List.of(), "string", executor, null, 0);
         var request = ChatCompletionRequest.builder(resume.seed().model())
                 .messages(resume.seed().messages()).tools(List.of(echo)).build();
-        var session = new ResumeSession();
+        var session = new ResumeSession(resume.context());
 
         client.streamChatCompletion(request, session);
         spine.completeDrive(resume.context(), true);
@@ -128,7 +127,6 @@ class DurableRunResumeTest {
         assertTrue(session.frames().contains("ToolStart") && session.frames().contains("ToolResult"),
                 "the recorded tool round re-emits its frames");
         verify(httpClient, never()).send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class));
-        assertNull(DurableRunScopeHolder.get(RUN_ID), "completeDrive removes the scope");
         assertTrue(journal.claimLease(RUN_ID, "other", TTL), "completeDrive releases the lease");
     }
 
@@ -140,7 +138,6 @@ class DurableRunResumeTest {
         var outcome = spine(journal).beginResume(RUN_ID, "bob");
 
         assertInstanceOf(DurableRunSpine.ResumeOutcome.Refused.class, outcome);
-        assertNull(DurableRunScopeHolder.get(RUN_ID), "no scope is installed for a refused resume");
         assertTrue(journal.claimLease(RUN_ID, "other", TTL),
                 "the lease is released on refusal, never stranded");
     }
@@ -189,10 +186,21 @@ class DurableRunResumeTest {
         }
     }
 
+    /** The re-drive's session, carrying the run's scope as the resumer's does. */
     private static final class ResumeSession implements StreamingSession {
         private final StringBuilder text = new StringBuilder();
         private final List<String> frames = new ArrayList<>();
         private boolean completed;
+        private final DurableRunContext scope;
+
+        ResumeSession(DurableRunContext scope) {
+            this.scope = scope;
+        }
+
+        @Override
+        public java.util.Map<Class<?>, Object> injectables() {
+            return scope != null ? java.util.Map.of(DurableRunContext.class, scope) : java.util.Map.of();
+        }
 
         private String text() {
             return text.toString();

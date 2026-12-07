@@ -27,10 +27,10 @@ import java.time.Instant;
  *
  * <p>The shipped implementation is {@code DurableApprovalExpiry} in the
  * {@code atmosphere-checkpoint} module, backed by {@code DurableTimerService}
- * (timers persist and re-arm across restarts). It is installed via
- * {@link ApprovalExpiryHolder} by the Spring / Quarkus durable-run wiring
- * when the crash-durable SQLite journal is active; without an installed
- * instance the live {@code future.get(timeout)} deadline remains the only
+ * (timers persist and re-arm across restarts). The Spring / Quarkus durable-run
+ * wiring gives it to its application's {@code DurableRunSpine} when the
+ * crash-durable SQLite journal is active, and each run of that application arms
+ * it; without one (nor a process default in {@link ApprovalExpiryHolder}) the live {@code future.get(timeout)} deadline remains the only
  * enforcement, exactly as before.</p>
  *
  * @since 4.0

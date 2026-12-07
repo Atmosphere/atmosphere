@@ -25,7 +25,7 @@ import jakarta.inject.Inject;
 
 import org.atmosphere.ai.resume.DurableRunConfig;
 import org.atmosphere.ai.resume.DurableRunSpine;
-import org.atmosphere.ai.resume.DurableRunSpineHolder;
+import org.atmosphere.ai.resume.DurableRuns;
 import org.atmosphere.ai.resume.EffectJournal;
 import org.atmosphere.ai.resume.InMemoryEffectJournal;
 import org.slf4j.Logger;
@@ -42,7 +42,7 @@ import java.util.UUID;
  * unless the operator opts out with
  * {@code quarkus.atmosphere.ai.harness.durable-runs=false}) — it resolves an
  * {@link EffectJournal} and installs the effect-journal-backed
- * {@link DurableRunSpine} via {@link DurableRunSpineHolder}, so committed LLM
+ * {@link DurableRunSpine} on the application's {@link DurableRuns}, so committed LLM
  * rounds and tool calls replay deterministically after a crash.
  *
  * <p>The journal is resolved as: a user-supplied {@link EffectJournal} CDI bean,
@@ -50,7 +50,7 @@ import java.util.UUID;
  * {@code atmosphere-checkpoint} module is present, else the in-memory journal
  * with a NOT-crash-durable warning (Correctness Invariant #5).</p>
  *
- * <p>{@link #onShutdown(ShutdownEvent)} resets the holder and closes a journal
+ * <p>{@link #onShutdown(ShutdownEvent)} removes the spine and closes a journal
  * this bean created (but never a user-supplied bean) so a Quarkus dev-mode live
  * reload does not leak the previous journal — symmetric to
  * {@code DisposableBean.destroy()} in the Spring configuration (Ownership,
@@ -80,6 +80,10 @@ public class AtmosphereDurableRunsProducer {
     // journal we own but never a user-supplied bean (Correctness Invariant #1).
     private volatile EffectJournal ownedJournal;
     private volatile boolean installed;
+    // The spine this bean built, and the application it was installed on once
+    // the framework was up: shutdown removes that spine only.
+    private volatile DurableRunSpine spine;
+    private volatile org.atmosphere.cpr.AtmosphereConfig installedOn;
 
     /**
      * Installs the durable-run spine on application startup when
@@ -122,11 +126,18 @@ public class AtmosphereDurableRunsProducer {
         }
         var spineConfig = new DurableRunConfig(true, durable.leaseTtl(), durable.retainOnSuccess());
         var owner = "atmosphere-" + UUID.randomUUID();
-        DurableRunSpineHolder.install(new DurableRunSpine(journal, spineConfig, owner));
+        var expiry = sqliteJournalPath != null ? startApprovalExpiry(sqliteJournalPath, journal) : null;
+        // The spine, and the approval expiry its runs arm, belong to this
+        // application only (Invariant #1): installed on its framework once
+        // the servlet has created it.
+        var built = new DurableRunSpine(journal, spineConfig, owner, expiry);
+        spine = built;
         installed = true;
-        if (sqliteJournalPath != null) {
-            startApprovalExpiry(sqliteJournalPath, journal);
-        }
+        LazyAtmosphereConfigurator.whenFramework(framework -> {
+            var application = framework.getAtmosphereConfig();
+            DurableRuns.of(application).install(built);
+            installedOn = application;
+        });
         if (journal.durable()) {
             logger.info("Durable agent runs enabled (journal={}, crash-durable, retainOnSuccess={})",
                     journal.name(), durable.retainOnSuccess());
@@ -220,7 +231,7 @@ public class AtmosphereDurableRunsProducer {
      * {@link #loadClass} as a parameter. A failure degrades to the live
      * await-deadline-only behaviour with a WARN, never a startup failure.
      */
-    private void startApprovalExpiry(String journalPath, EffectJournal journal) {
+    private org.atmosphere.ai.approval.ApprovalExpiry startApprovalExpiry(String journalPath, EffectJournal journal) {
         try {
             var storeClass = loadClass("org.atmosphere.checkpoint.SqliteDurableTimerStore");
             var store = storeClass.getConstructor(java.nio.file.Path.class)
@@ -233,12 +244,13 @@ public class AtmosphereDurableRunsProducer {
                     .getConstructor(serviceClass, EffectJournal.class)
                     .newInstance(service, journal);
             serviceClass.getMethod("start").invoke(service);
-            org.atmosphere.ai.approval.ApprovalExpiryHolder.install(expiry);
             expiryCloseables = java.util.List.of((AutoCloseable) service, (AutoCloseable) store);
             logger.info("Durable approval-expiry backstop armed (timers={}.timers)", journalPath);
+            return expiry;
         } catch (ReflectiveOperationException | RuntimeException e) {
             logger.warn("Durable approval-expiry backstop could not start ({}); "
                     + "approvals expire only via the live await deadline", e.toString());
+            return null;
         }
     }
 
@@ -256,7 +268,7 @@ public class AtmosphereDurableRunsProducer {
     }
 
     /**
-     * Resets {@link DurableRunSpineHolder} on shutdown and closes a journal this
+     * Removes the spine from its application on shutdown and closes a journal this
      * bean created, keeping dev-mode live reload from leaking the previous journal.
      *
      * @param event the Quarkus shutdown event (unused, present so Arc fires the
@@ -266,8 +278,12 @@ public class AtmosphereDurableRunsProducer {
         if (!installed) {
             return;
         }
-        DurableRunSpineHolder.reset();
-        org.atmosphere.ai.approval.ApprovalExpiryHolder.reset();
+        var application = installedOn;
+        if (application != null && spine != null) {
+            DurableRuns.of(application).uninstall(spine);
+        }
+        installedOn = null;
+        spine = null;
         installed = false;
         for (var closeable : expiryCloseables) {
             try {

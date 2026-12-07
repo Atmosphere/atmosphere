@@ -50,7 +50,19 @@ public class DurableRunsExplicitFalseWinsTest {
         assertNotNull(producer, "AtmosphereDurableRunsProducer must be CDI-resolvable");
         assertFalse(producer.installed(),
                 "an explicit durable-runs.enabled=false must beat the harness's implication");
-        assertFalse(DurableRunSpineHolder.get().enabled(),
+        assertFalse(applicationSpine().enabled(),
                 "the spine must stay at the disabled default under the explicit opt-out");
+    }
+
+    /**
+     * The durable-run spine of the application under test: the one installed
+     * on the framework the extension's servlet created (the process default
+     * when there is none).
+     */
+    private static org.atmosphere.ai.resume.DurableRunSpine applicationSpine() {
+        var framework = org.atmosphere.quarkus.runtime.LazyAtmosphereConfigurator.getFramework();
+        return framework != null
+                ? org.atmosphere.ai.resume.DurableRuns.of(framework.getAtmosphereConfig()).spine()
+                : DurableRunSpineHolder.get();
     }
 }

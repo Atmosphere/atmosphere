@@ -1,0 +1,149 @@
+/*
+ * Copyright 2008-2026 Async-IO.org
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not
+ * use this file except in compliance with the License. You may obtain a copy of
+ * the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ * WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ * License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package org.atmosphere.ai.resume;
+
+import org.atmosphere.ai.AgentRuntime;
+import org.atmosphere.ai.ApplicationProperties;
+import org.atmosphere.ai.tool.ToolDefinition;
+import org.atmosphere.cpr.AtmosphereConfig;
+
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
+
+/**
+ * The durable-run state of one application: its {@link DurableRunSpine} and the
+ * re-drive context of each of its {@code @AiEndpoint}s, by path. Two
+ * applications in one JVM each have their own, so one's spine, journal and
+ * endpoints never serve the other's runs, and an application's shutdown drops
+ * them (Correctness Invariant #1).
+ *
+ * <p>The Spring and Quarkus integrations {@linkplain #install install} the spine
+ * they build on the application's own instance. An application that installs
+ * none uses {@link DurableRunSpineHolder}'s, the process default, which is
+ * disabled unless code with no application installs one there; the same holds
+ * for an endpoint path this application has not registered and
+ * {@link ResumableEndpointRegistry}.</p>
+ *
+ * <p>A run's {@link DurableRunContext} is not kept here: it travels with the
+ * run's session ({@link DurableRunContext#of}).</p>
+ *
+ * @since 4.0
+ */
+public final class DurableRuns {
+
+    /** The configuration property that holds an application's durable-run state. */
+    static final String PROPERTY = DurableRuns.class.getName();
+
+    private final AtomicReference<DurableRunSpine> spine = new AtomicReference<>();
+    private final ConcurrentHashMap<String, ResumableEndpointRegistry.EndpointContext> endpoints =
+            new ConcurrentHashMap<>();
+
+    private DurableRuns() {
+    }
+
+    /**
+     * The durable-run state of the application {@code config} belongs to,
+     * created on first use. The application's shutdown drops its spine and
+     * endpoints and removes it.
+     *
+     * @param config the application's configuration
+     * @return the application's state; a detached one, with nothing installed,
+     *         once the application was destroyed
+     */
+    public static DurableRuns of(AtmosphereConfig config) {
+        Objects.requireNonNull(config, "config");
+        return ApplicationProperties.<DurableRuns>computeIfAbsent(config, PROPERTY, () -> {
+            var created = new DurableRuns();
+            // The application's shutdown drops its spine and endpoints, not only
+            // the published reference: a handler still holding it finds nothing.
+            config.shutdownHook(created::clear);
+            return created;
+        }, DurableRuns::clear).orElseGet(DurableRuns::new);
+    }
+
+    /**
+     * The application's spine: the one installed here, else the process
+     * default ({@link DurableRunSpineHolder#get()}). Never {@code null}.
+     */
+    public DurableRunSpine spine() {
+        var own = spine.get();
+        return own != null ? own : DurableRunSpineHolder.get();
+    }
+
+    /** Install the application's spine (the Spring or Quarkus durable-runs wiring). */
+    public void install(DurableRunSpine installed) {
+        spine.set(Objects.requireNonNull(installed, "spine"));
+    }
+
+    /**
+     * Remove the application's spine, when it is still {@code installed}: a
+     * spine another installer put in its place stays.
+     *
+     * @return whether {@code installed} was removed
+     */
+    public boolean uninstall(DurableRunSpine installed) {
+        return spine.compareAndSet(installed, null);
+    }
+
+    /**
+     * Register the live re-drive context of the endpoint at {@code endpointPath},
+     * so an admin-triggered resume, which starts from only a run id, can rebuild
+     * the endpoint's runtime and tool set.
+     */
+    public void registerEndpoint(String endpointPath, AgentRuntime runtime,
+                                 Supplier<List<ToolDefinition>> tools) {
+        if (endpointPath != null && runtime != null && tools != null) {
+            endpoints.put(endpointPath, new ResumableEndpointRegistry.EndpointContext(runtime, tools));
+        }
+    }
+
+    /**
+     * Remove the endpoint at {@code endpointPath} when it is still served by
+     * {@code runtime}: an endpoint registered in its place stays.
+     */
+    public void removeEndpoint(String endpointPath, AgentRuntime runtime) {
+        if (endpointPath != null) {
+            endpoints.computeIfPresent(endpointPath, (path, context) -> context.runtime() == runtime ? null : context);
+        }
+    }
+
+    /**
+     * The re-drive context of the endpoint at {@code endpointPath}: this
+     * application's, else one registered in the process default
+     * ({@link ResumableEndpointRegistry#lookup}).
+     */
+    public Optional<ResumableEndpointRegistry.EndpointContext> endpoint(String endpointPath) {
+        if (endpointPath == null) {
+            return Optional.empty();
+        }
+        var own = endpoints.get(endpointPath);
+        return own != null ? Optional.of(own) : ResumableEndpointRegistry.lookup(endpointPath);
+    }
+
+    /** A resumer over the application's spine and endpoints. */
+    public DurableRunResumer resumer() {
+        return new DurableRunResumer(spine(), this::endpoint);
+    }
+
+    private void clear() {
+        spine.set(null);
+        endpoints.clear();
+    }
+}

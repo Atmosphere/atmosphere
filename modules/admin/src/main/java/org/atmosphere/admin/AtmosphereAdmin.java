@@ -66,8 +66,11 @@ public final class AtmosphereAdmin {
     private org.atmosphere.admin.workflow.WorkflowController workflowController;
     private org.atmosphere.admin.state.StateController stateController;
     private org.atmosphere.admin.evals.EvalController evalController;
+    /** The application this admin serves, or {@code null} when it serves none. */
+    private final AtmosphereFramework atmosphereFramework;
 
     public AtmosphereAdmin(AtmosphereFramework framework, int auditLogSize) {
+        this.atmosphereFramework = framework;
         this.frameworkController = framework != null ? new FrameworkController(framework) : null;
         this.agentController = framework != null ? new AgentController(framework) : null;
         this.health = framework != null ? new AtmosphereHealth(framework) : null;
@@ -143,6 +146,11 @@ public final class AtmosphereAdmin {
     }
 
     // ── Accessors ──
+
+    /** The application this admin serves, or {@code null}: for the tools that act on its runs. */
+    AtmosphereFramework atmosphereFramework() {
+        return atmosphereFramework;
+    }
 
     public FrameworkController framework() {
         return frameworkController;

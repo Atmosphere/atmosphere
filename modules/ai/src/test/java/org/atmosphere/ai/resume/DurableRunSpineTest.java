@@ -30,7 +30,6 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -62,12 +61,13 @@ class DurableRunSpineTest {
     }
 
     @Test
-    void beginDriveInstallsScopeAndClaimsLease() {
+    void beginDriveOpensScopeAndClaimsLease() {
         var journal = new InMemoryEffectJournal();
         var scope = spine(journal, false).beginDrive(RUN_ID, "alice", "/chat");
 
-        assertTrue(scope.isPresent(), "an enabled spine installs a scope");
-        assertNotNull(DurableRunScopeHolder.get(RUN_ID), "the scope is reachable by runId");
+        assertTrue(scope.isPresent(), "an enabled spine opens a scope");
+        assertNull(DurableRunScopeHolder.get(RUN_ID),
+                "the scope travels with the run's session, never in the JVM-wide map");
         assertFalse(scope.get().replayMode(), "first drive is not replay");
         assertFalse(journal.claimLease(RUN_ID, "proc-B", TTL),
                 "the single-writer lease is held against another owner");
@@ -79,7 +79,6 @@ class DurableRunSpineTest {
         var scope = DurableRunSpine.disabled().beginDrive(RUN_ID, "alice", "/chat");
 
         assertTrue(scope.isEmpty(), "the default disabled spine installs nothing");
-        assertNull(DurableRunScopeHolder.get(RUN_ID), "no scope is reachable");
         assertTrue(journal.claimLease(RUN_ID, "proc-B", TTL), "no lease was taken");
     }
 
@@ -88,8 +87,8 @@ class DurableRunSpineTest {
         // With the spine driving the run, the runtime-agnostic tool choke point
         // resolves the installed scope and records the call as a committed effect.
         var journal = new InMemoryEffectJournal();
-        spine(journal, false).beginDrive(RUN_ID, "alice", "/chat");
-        var session = new RunSession();
+        var scope = spine(journal, false).beginDrive(RUN_ID, "alice", "/chat").orElseThrow();
+        var session = new RunSession(scope);
         var executor = new CountingExecutor();
 
         var result = ToolExecutionHelper.executeWithApproval(
@@ -107,7 +106,7 @@ class DurableRunSpineTest {
         // The negative control: without a spine the same call takes the live
         // path and writes nothing to the journal.
         var journal = new InMemoryEffectJournal();
-        var session = new RunSession();
+        var session = new RunSession(null);
         var executor = new CountingExecutor();
 
         ToolExecutionHelper.executeWithApproval(
@@ -129,7 +128,6 @@ class DurableRunSpineTest {
         spine.completeDrive(ctx, true);
 
         assertEquals(0, journal.runCount(), "a successful run's history is pruned (retain=false)");
-        assertNull(DurableRunScopeHolder.get(RUN_ID), "the scope is removed on the terminal path");
         assertTrue(journal.claimLease(RUN_ID, "proc-B", TTL), "the lease is released on completion");
     }
 
@@ -145,7 +143,6 @@ class DurableRunSpineTest {
         spine.completeDrive(ctx, false);
 
         assertFalse(journal.fold(RUN_ID).isEmpty(), "a failed run keeps its history for resume");
-        assertNull(DurableRunScopeHolder.get(RUN_ID), "the scope is still removed");
         assertTrue(journal.claimLease(RUN_ID, "proc-B", TTL), "the lease is released even on failure");
     }
 
@@ -162,7 +159,6 @@ class DurableRunSpineTest {
 
         assertTrue(delegate.claimLease(RUN_ID, "proc-B", TTL),
                 "the lease is released in finally despite the markTerminal failure");
-        assertNull(DurableRunScopeHolder.get(RUN_ID), "the scope is removed despite the failure");
     }
 
     // -- helpers --
@@ -182,11 +178,22 @@ class DurableRunSpineTest {
         }
     }
 
-    /** A session that carries the run id so the seam resolves the installed scope. */
+    /** A run's session, carrying its durable scope as the endpoint handler's does. */
     private static final class RunSession implements StreamingSession {
+        private final DurableRunContext scope;
+
+        RunSession(DurableRunContext scope) {
+            this.scope = scope;
+        }
+
         @Override
         public Optional<String> runId() {
             return Optional.of(RUN_ID);
+        }
+
+        @Override
+        public java.util.Map<Class<?>, Object> injectables() {
+            return scope != null ? java.util.Map.of(DurableRunContext.class, scope) : java.util.Map.of();
         }
 
         @Override

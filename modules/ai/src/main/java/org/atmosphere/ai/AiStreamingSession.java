@@ -1249,12 +1249,17 @@ public class AiStreamingSession implements StreamingSession {
      * ...). Threaded into the tool-call loop so {@code @AiTool} methods can
      * declare these types directly — no {@link ThreadLocal} shim. Copied
      * defensively so the handler can mutate its source map without affecting
-     * the session.
+     * the session. The durable scope of the session's run, when it carries
+     * one, stays: replacing the tool injectables never makes a durable run
+     * non-durable.
      */
     public void setInjectables(java.util.Map<Class<?>, Object> source) {
-        this.injectables = source == null || source.isEmpty()
-                ? java.util.Map.of()
-                : java.util.Map.copyOf(source);
+        var next = new java.util.LinkedHashMap<Class<?>, Object>(source != null ? source : java.util.Map.of());
+        var scope = this.injectables.get(org.atmosphere.ai.resume.DurableRunContext.class);
+        if (scope != null) {
+            next.putIfAbsent(org.atmosphere.ai.resume.DurableRunContext.class, scope);
+        }
+        this.injectables = java.util.Map.copyOf(next);
     }
 
     /**
@@ -1266,6 +1271,16 @@ public class AiStreamingSession implements StreamingSession {
     public void putInjectable(Class<?> key, Object value) {
         var next = new java.util.LinkedHashMap<Class<?>, Object>(this.injectables);
         next.put(key, value);
+        this.injectables = java.util.Map.copyOf(next);
+    }
+
+    /** Withdraw the instance this session carries for {@code key}, if any. */
+    public void removeInjectable(Class<?> key) {
+        if (!this.injectables.containsKey(key)) {
+            return;
+        }
+        var next = new java.util.LinkedHashMap<Class<?>, Object>(this.injectables);
+        next.remove(key);
         this.injectables = java.util.Map.copyOf(next);
     }
 

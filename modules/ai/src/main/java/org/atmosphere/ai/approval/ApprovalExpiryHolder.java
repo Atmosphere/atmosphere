@@ -19,11 +19,12 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Process-wide {@link ApprovalExpiry} installation point, mirroring
- * {@code DurableRunSpineHolder}: the framework integration (Spring/Quarkus)
- * installs the durable backstop at startup when the crash-durable journal is
- * active; the default is no backstop, so a deployment that never opts in
- * pays nothing and keeps the pre-existing live-deadline-only behaviour.
+ * The process default {@link ApprovalExpiry}, for code with no application: a
+ * run whose application's spine carries no backstop arms this one, when one is
+ * installed. The Spring and Quarkus integrations do not install here; they give
+ * the backstop to their application's spine, so one application's approvals
+ * never arm another's timers ({@code DurableRunContext#approvalExpiry()}). The
+ * default is none: approvals then expire only through the live await deadline.
  *
  * @since 4.0
  */

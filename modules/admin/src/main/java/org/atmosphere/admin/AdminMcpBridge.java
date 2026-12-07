@@ -179,13 +179,20 @@ public final class AdminMcpBridge {
                         admin.auditLog().record(principal, "resume_run.denied", runId, false, null);
                         return Map.of("error", "unauthorized");
                     }
-                    var spine = org.atmosphere.ai.resume.DurableRunSpineHolder.get();
+                    // The run is re-driven through the spine and endpoints of the
+                    // application this admin serves, never another's.
+                    var framework = admin.atmosphereFramework();
+                    var application = framework != null ? framework.getAtmosphereConfig() : null;
+                    var runs = application != null
+                            ? org.atmosphere.ai.resume.DurableRuns.of(application) : null;
+                    var spine = runs != null ? runs.spine() : org.atmosphere.ai.resume.DurableRunSpineHolder.get();
                     if (!spine.enabled()) {
                         return Map.of("error", "durable runs are not enabled");
                     }
                     var session = new org.atmosphere.ai.resume.CapturingRunSession(runId);
-                    var status = new org.atmosphere.ai.resume.DurableRunResumer(spine)
-                            .resumeAsAdmin(runId, session);
+                    var resumer = runs != null ? runs.resumer()
+                            : new org.atmosphere.ai.resume.DurableRunResumer(spine);
+                    var status = resumer.resumeAsAdmin(runId, session);
                     var success = status == org.atmosphere.ai.resume.DurableRunResumer.Status.RESUMED;
                     admin.auditLog().record(principal, "resume_run", runId, success, status.name());
                     return Map.of("status", status.name(), "output", session.text());

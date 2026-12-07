@@ -162,6 +162,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     private final long suspendTimeout;
     private final String systemPrompt;
     private final String pathTemplate;
+    /** The application this endpoint was deployed in ({@link #init}), or {@code null}. */
+    private volatile AtmosphereConfig durableConfig;
     private final AgentRuntime runtime;
     /** The AI environment last seen on a request ({@link #environmentFor}). */
     private volatile org.atmosphere.ai.AiEnvironment environment;
@@ -388,16 +390,6 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         // ToolSandboxBinding claims the @Prompt method (@SandboxTool), wraps
         // each invocation in a framework-owned sandbox scope.
         this.promptInvoker = PromptMethodInvoker.forMethod(target, promptMethod);
-        // Register this endpoint's live re-drive context so an admin-triggered
-        // crash-resume (which starts from only a run id) can resolve the runtime
-        // and tool set for the run's endpoint path. The reconnect path has this
-        // context locally and does not need the registry.
-        if (pathTemplate != null && runtime != null) {
-            org.atmosphere.ai.resume.ResumableEndpointRegistry.register(pathTemplate, runtime,
-                    () -> toolRegistry != null
-                            ? java.util.List.copyOf(toolRegistry.allTools())
-                            : java.util.List.of());
-        }
         // Last, so a constructor that throws holds nothing: the process-wide
         // sweeper and grace timer, which every path of this endpoint may
         // start (a prompt, a slash command's session, a reattach, a durable
@@ -896,7 +888,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         // A run that handed its turn off: the client follows the turn to the target's run.
         known.ifPresent(run -> org.atmosphere.ai.resume.RunReattachSupport.followHandoff(resource, registry, run));
         if (replayed == 0 && pending != null && known.isEmpty()
-                && !org.atmosphere.ai.resume.DurableRunSpineHolder.get().enabled()) {
+                && !durableSpine(resource).enabled()) {
             // A run id the server has no run by: a prompt the page sent under it
             // before a reload never arrived. The client sends it again.
             org.atmosphere.ai.resume.RunReattachSupport.announceUnknownRun(resource, pending);
@@ -948,8 +940,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      */
     private void maybeResumeCrashedRun(AtmosphereResource resource,
                                        org.atmosphere.ai.resume.RunRegistry registry) {
-        var spine = org.atmosphere.ai.resume.DurableRunSpineHolder.get();
-        if (!spine.enabled()) {
+        if (!durableSpine(resource).enabled()) {
             return;
         }
         var runId = org.atmosphere.ai.resume.RunReattachSupport.pendingRunId(resource);
@@ -971,7 +962,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                         org.atmosphere.ai.tape.TapeRunInfo.resumed(conversationId(resource),
                                 resource.uuid(), pathTemplate, resumeModel(resource),
                                 runtime != null ? runtime.name() : null, runId, principal));
-        var resumer = new org.atmosphere.ai.resume.DurableRunResumer(spine);
+        var resumer = durableResumer(resource);
         Thread.startVirtualThread(() -> {
             try {
                 var status = resumer.resume(runId, principal, tools, null, runtime, session);
@@ -1009,6 +1000,44 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             return found.get();
         }
         return environment();
+    }
+
+    /**
+     * Register this endpoint's live re-drive context with its application, at
+     * deploy, so an admin-triggered crash-resume (which starts from only a run
+     * id) can resolve the runtime and tool set for the run's endpoint path. The
+     * reconnect path has this context locally and does not need it.
+     */
+    @Override
+    public void init(AtmosphereConfig config) throws jakarta.servlet.ServletException {
+        super.init(config);
+        if (config != null && pathTemplate != null && runtime != null) {
+            durableConfig = config;
+            org.atmosphere.ai.resume.DurableRuns.of(config).registerEndpoint(pathTemplate, runtime,
+                    () -> toolRegistry != null
+                            ? java.util.List.copyOf(toolRegistry.allTools())
+                            : java.util.List.of());
+        }
+    }
+
+    /**
+     * The durable-run state of the application {@code resource} belongs to,
+     * else of the application this endpoint was deployed in; none (the process
+     * default spine) for an endpoint used with no application.
+     */
+    private org.atmosphere.ai.resume.DurableRunSpine durableSpine(AtmosphereResource resource) {
+        var config = resource != null && resource.getAtmosphereConfig() != null
+                ? resource.getAtmosphereConfig() : durableConfig;
+        return config != null ? org.atmosphere.ai.resume.DurableRuns.of(config).spine()
+                : org.atmosphere.ai.resume.DurableRunSpineHolder.get();
+    }
+
+    /** The resumer of the application {@code resource} belongs to (see {@link #durableSpine}). */
+    private org.atmosphere.ai.resume.DurableRunResumer durableResumer(AtmosphereResource resource) {
+        var config = resource != null && resource.getAtmosphereConfig() != null
+                ? resource.getAtmosphereConfig() : durableConfig;
+        return config != null ? org.atmosphere.ai.resume.DurableRuns.of(config).resumer()
+                : new org.atmosphere.ai.resume.DurableRunResumer(org.atmosphere.ai.resume.DurableRunSpineHolder.get());
     }
 
     /** The environment last seen on a request, else the runtime's. */
@@ -1466,7 +1495,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         // interrupt) — releasing the lease and marking the run terminal. A run
         // the body left open (leftOpen) completes its drive at its real end
         // instead, succeeded only when its session completed.
-        var durableSpine = org.atmosphere.ai.resume.DurableRunSpineHolder.get();
+        var durableSpine = durableSpine(resource);
         var durableScope = new java.util.concurrent.atomic.AtomicReference<
                 java.util.Optional<org.atmosphere.ai.resume.DurableRunContext>>(java.util.Optional.empty());
         final boolean[] durableSuccess = {false};
@@ -1502,6 +1531,10 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                     // replay) against it. Disabled by default: beginDrive returns empty and
                     // the seams take their byte-identical non-durable path.
                     durableScope.set(durableSpine.beginDrive(handle.runId(), runUserId, pathTemplate));
+                    // The run's session carries its scope, so the journaled seams
+                    // of whichever runtime drives it resolve it (DurableRunContext.of).
+                    durableScope.get().ifPresent(c -> session.putInjectable(
+                            org.atmosphere.ai.resume.DurableRunContext.class, c));
                     // Scope confines what the user asked: admit the inbound message
                     // before the @Prompt method runs, so an off-scope prompt never
                     // drives its work (a coordinator's fleet dispatch, tool calls).
@@ -1555,10 +1588,14 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 } finally {
                     if (leftOpen[0]) {
                         durableScope.get().ifPresent(c -> replayBuffer.whenTerminated().whenComplete((end, failure) ->
-                                completeDurableDrive(durableSpine, c,
+                                completeDurableDrive(durableSpine, session, c,
                                         end != null && "complete".equals(end.type()))));
                     } else {
-                        durableScope.get().ifPresent(c -> durableSpine.completeDrive(c, durableSuccess[0]));
+                        durableScope.get().ifPresent(c -> {
+                            // The run is over: a stream that outlives it journals nothing more.
+                            session.removeInjectable(org.atmosphere.ai.resume.DurableRunContext.class);
+                            durableSpine.completeDrive(c, durableSuccess[0]);
+                        });
                     }
                     businessMdc.keySet().forEach(org.slf4j.MDC::remove);
                     binding.close();
@@ -1802,9 +1839,12 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * the thread that ended the run: a failure is logged, not thrown into it.
      */
     private static void completeDurableDrive(org.atmosphere.ai.resume.DurableRunSpine spine,
+                                             AiStreamingSession session,
                                              org.atmosphere.ai.resume.DurableRunContext context,
                                              boolean success) {
         try {
+            // The run is over: nothing after its end journals into it.
+            session.removeInjectable(org.atmosphere.ai.resume.DurableRunContext.class);
             spine.completeDrive(context, success);
         } catch (RuntimeException e) {
             logger.warn("Could not complete the durable drive of run {}: {}", context.runId(), e.toString(), e);
@@ -2250,6 +2290,10 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             org.atmosphere.ai.resume.RunDisconnectGrace.release();
         }
         liveConnections.clear();
+        var deployedIn = durableConfig;
+        if (deployedIn != null) {
+            org.atmosphere.ai.resume.DurableRuns.of(deployedIn).removeEndpoint(pathTemplate, runtime);
+        }
         super.destroy();
     }
 

@@ -145,6 +145,40 @@ class ToolApprovalDurabilityTest {
                 "the re-driven tool executes live under the replayed approval");
     }
 
+    /**
+     * A gated call of a durable run arms the approval-expiry backstop of the
+     * run's own application (the one its scope carries) before parking, and
+     * cancels it once decided. It used to arm the one process-wide backstop,
+     * so one application's approvals armed timers against another's journal.
+     */
+    @Test
+    void aGatedCallArmsItsRunsApplicationExpiry() {
+        var armed = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var cancelled = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var expiry = new org.atmosphere.ai.approval.ApprovalExpiry() {
+            @Override
+            public void arm(String runId, String effectKey, String toolName, java.time.Instant expiresAt) {
+                armed.add(runId + "/" + toolName);
+            }
+
+            @Override
+            public void cancel(String runId, String effectKey) {
+                cancelled.add(runId);
+            }
+        };
+        DurableRunScopeHolder.install(RUN_ID, new DurableRunContext(RUN_ID, new InMemoryEffectJournal(),
+                false, "owner", "alice", null, expiry));
+
+        assertEquals("deleted row-7", drive(gatedTool(new AtomicInteger()),
+                new CountingStrategy(ApprovalResolution.approve())));
+
+        assertEquals(java.util.List.of(RUN_ID + "/delete_row"), armed,
+                "the run's own backstop is armed before the gate parks");
+        assertEquals(java.util.List.of(RUN_ID), cancelled, "and cancelled once the reviewer decided");
+        assertEquals(null, org.atmosphere.ai.approval.ApprovalExpiryHolder.current(),
+                "nothing was installed process-wide");
+    }
+
     @Test
     void timeoutIsNotReplayedAsADecision() {
         var journal = new InMemoryEffectJournal();

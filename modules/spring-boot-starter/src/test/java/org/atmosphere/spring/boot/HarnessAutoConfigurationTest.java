@@ -162,7 +162,7 @@ class HarnessAutoConfigurationTest {
                 .run(context -> {
                     assertThat(context).hasSingleBean(
                             AtmosphereAiAutoConfiguration.DurableRunSpineInstaller.class);
-                    assertThat(DurableRunSpineHolder.get().enabled())
+                    assertThat(spineOf(context).enabled())
                             .as("the preset implies durable runs when the property is unset")
                             .isTrue();
                 });
@@ -177,7 +177,7 @@ class HarnessAutoConfigurationTest {
                 .run(context -> {
                     assertThat(context).doesNotHaveBean(
                             AtmosphereAiAutoConfiguration.DurableRunSpineInstaller.class);
-                    assertThat(DurableRunSpineHolder.get().enabled())
+                    assertThat(spineOf(context).enabled())
                             .as("an explicit operator opt-out survives the preset")
                             .isFalse();
                 });
@@ -190,7 +190,7 @@ class HarnessAutoConfigurationTest {
                 .run(context -> {
                     assertThat(context).doesNotHaveBean(
                             AtmosphereAiAutoConfiguration.DurableRunSpineInstaller.class);
-                    assertThat(DurableRunSpineHolder.get().enabled()).isFalse();
+                    assertThat(spineOf(context).enabled()).isFalse();
                 });
     }
 
@@ -203,7 +203,7 @@ class HarnessAutoConfigurationTest {
                 .run(context -> {
                     assertThat(context).hasSingleBean(
                             AtmosphereAiAutoConfiguration.DurableRunSpineInstaller.class);
-                    assertThat(DurableRunSpineHolder.get().enabled()).isTrue();
+                    assertThat(spineOf(context).enabled()).isTrue();
                 });
     }
 
@@ -212,7 +212,7 @@ class HarnessAutoConfigurationTest {
         fullRunner.run(context -> {
             assertThat(context).doesNotHaveBean(
                     AtmosphereAiAutoConfiguration.DurableRunSpineInstaller.class);
-            assertThat(DurableRunSpineHolder.get().enabled()).isFalse();
+            assertThat(spineOf(context).enabled()).isFalse();
         });
     }
 
@@ -257,5 +257,12 @@ class HarnessAutoConfigurationTest {
             recorded.put(name, value);
             return super.addInitParameter(name, value);
         }
+    }
+
+    /** The spine of the application {@code context} serves. */
+    private static org.atmosphere.ai.resume.DurableRunSpine spineOf(
+            org.springframework.context.ApplicationContext context) {
+        return org.atmosphere.ai.resume.DurableRuns.of(
+                context.getBean(org.atmosphere.cpr.AtmosphereFramework.class).getAtmosphereConfig()).spine();
     }
 }

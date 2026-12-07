@@ -22,7 +22,6 @@ import org.atmosphere.ai.AiEvent;
 import org.atmosphere.ai.RetryPolicy;
 import org.atmosphere.ai.StreamingSession;
 import org.atmosphere.ai.resume.DurableRunContext;
-import org.atmosphere.ai.resume.DurableRunScopeHolder;
 import org.atmosphere.ai.resume.EffectJournal;
 import org.atmosphere.ai.resume.EffectKeys;
 import org.atmosphere.ai.resume.EffectKind;
@@ -404,7 +403,7 @@ public class OpenAiCompatibleClient implements LlmClient {
         // round is recorded (assistant text + tool calls + usage) and replayed
         // from the journal on resume with no provider HTTP call. Off this path
         // (no scope / NOOP journal) the method is byte-identical to before.
-        var durableCtx = DurableRunScopeHolder.current(session);
+        var durableCtx = DurableRunContext.of(session);
         var durable = durableCtx != null && durableCtx.journal() != EffectJournal.NOOP;
         var roundKey = durable ? EffectKeys.llmRound(durableCtx.runId(), toolRound) : null;
         if (durable) {

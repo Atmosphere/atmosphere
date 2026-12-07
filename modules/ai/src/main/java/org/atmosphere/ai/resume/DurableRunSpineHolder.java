@@ -19,16 +19,12 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Process-wide accessor for the live {@link DurableRunSpine}, same pattern as
- * {@link RunRegistryHolder}. The endpoint handler reaches the one spine instance
- * through this holder to begin and complete each run; auto-configuration
- * (Spring/Quarkus) installs a spine backed by the resolved {@link EffectJournal}
- * at startup, while the default is {@link DurableRunSpine#disabled()} so a plain
- * deployment that never opts in pays nothing.
- *
- * <p>It is the existence of this holder — a real producer on the run path — that
- * turns the durable-execution journal from a published SPI into a primitive
- * reached from an actual HTTP request.</p>
+ * The process default {@link DurableRunSpine}, for code with no application:
+ * an application that installs none of its own ({@link DurableRuns#install})
+ * drives its runs through this one. The Spring and Quarkus integrations install
+ * on their application, never here, so two applications in one JVM never share
+ * a spine. The default is {@link DurableRunSpine#disabled()}: a deployment that
+ * never opts in pays nothing.
  *
  * @since 4.0
  */
