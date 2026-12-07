@@ -21,6 +21,7 @@ import org.atmosphere.ai.annotation.AiEndpoint;
 import org.atmosphere.ai.annotation.Prompt;
 import org.atmosphere.ai.resume.MessageFramingWriter;
 import org.atmosphere.ai.resume.RunReattachSupport;
+import org.atmosphere.ai.resume.RunRegistries;
 import org.atmosphere.ai.resume.RunRegistryHolder;
 import org.atmosphere.config.managed.AnnotatedLifecycle;
 import org.atmosphere.container.BlockingIOCometSupport;
@@ -162,9 +163,9 @@ class AiEndpointHandlerPromptTimeoutFrameTest {
         // The page reloads and sends its prompt again under the id it minted:
         // it is named the run, then replayed what it does not have.
         var out = new StringWriter();
-        var handle = RunRegistryHolder.get().lookupReplayable(clientRunId).orElseThrow();
+        var handle = RunRegistries.of(config).lookupReplayable(clientRunId).orElseThrow();
         assertTrue(RunReattachSupport.reattachPrompt(reattachingResource(clientRunId, out),
-                RunRegistryHolder.get(), handle));
+                RunRegistries.of(config), handle));
         var reloaded = parse(out.toString());
         assertTrue(reloaded.size() >= 2, "the run's name, then its error: " + out);
         assertEquals(RunReattachSupport.RUN_ID_HEADER, reloaded.get(0).path("key").asString(), out.toString());

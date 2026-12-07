@@ -19,22 +19,19 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Process-wide accessor for the live {@link RunRegistry}. Same pattern as
- * {@code AiGatewayHolder}: endpoint handlers and resume interceptors reach
- * a single registry instance through this holder, while tests install a
- * per-test registry via {@link #install(RunRegistry)} and restore the
- * default in teardown.
- *
- * <p>Existence of this holder is what turns {@link AgentResumeHandle} from
- * a published-but-dead API into a real primitive: the endpoint handler
- * registers every in-flight run here, and reattach code paths consult the
- * same holder to look up a runId received on
- * {@code X-Atmosphere-Run-Id}.</p>
+ * The process default {@link RunRegistry}, for code with no application (a
+ * test, a library use). Framework code uses its application's registry
+ * ({@link RunRegistries#of}); an application uses this one instead of its own
+ * only while code with no application has {@linkplain #install installed} one
+ * here, which the Spring and Quarkus integrations never do.
  */
 public final class RunRegistryHolder {
 
     private static final AtomicReference<RunRegistry> HOLDER =
             new AtomicReference<>(new RunRegistry());
+
+    /** Whether the registry held was {@linkplain #install installed}, not the default. */
+    private static volatile boolean installed;
 
     private RunRegistryHolder() {
         // static holder
@@ -43,11 +40,18 @@ public final class RunRegistryHolder {
     /** Install the process-wide registry. */
     public static void install(RunRegistry registry) {
         HOLDER.set(Objects.requireNonNull(registry, "registry"));
+        installed = true;
     }
 
     /** Restore the default in-memory registry. Primarily for tests. */
     public static void reset() {
+        installed = false;
         HOLDER.set(new RunRegistry());
+    }
+
+    /** The registry {@linkplain #install installed} here, if one is: every application then uses it. */
+    public static java.util.Optional<RunRegistry> installed() {
+        return installed ? java.util.Optional.of(HOLDER.get()) : java.util.Optional.empty();
     }
 
     /** Fetch the current registry. Never {@code null}. */

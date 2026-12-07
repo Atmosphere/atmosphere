@@ -21,6 +21,7 @@ import org.atmosphere.ai.StreamingSession;
 import org.atmosphere.ai.annotation.AiEndpoint;
 import org.atmosphere.ai.annotation.Prompt;
 import org.atmosphere.ai.resume.RunEventReplayBuffer;
+import org.atmosphere.ai.resume.RunRegistries;
 import org.atmosphere.ai.resume.RunRegistryHolder;
 import org.atmosphere.config.managed.AnnotatedLifecycle;
 import org.atmosphere.container.BlockingIOCometSupport;
@@ -110,7 +111,7 @@ class AiEndpointHandlerRunReplayBoundsTest {
         handler.dispatchPrompt(client, "go");
 
         // Registered before the @Prompt method runs; it holds the run live until tearDown.
-        var runs = RunRegistryHolder.get().all();
+        var runs = RunRegistries.of(config).all();
         assertEquals(1, runs.size(), "the dispatched prompt registers one run: " + runs);
         var handle = runs.get(0);
         var buffer = handle.replayBuffer();
@@ -134,7 +135,7 @@ class AiEndpointHandlerRunReplayBoundsTest {
 
         handler.dispatchPrompt(client, "go");
 
-        var runs = RunRegistryHolder.get().all();
+        var runs = RunRegistries.of(config).all();
         assertEquals(1, runs.size(), "the dispatched prompt registers one run: " + runs);
         var buffer = runs.get(0).replayBuffer();
         assertEquals(RunEventReplayBuffer.MAX_REPLAY_POSITIONS, buffer.maxReplayPositions());

@@ -242,6 +242,28 @@ class AiStreamingSessionLeftOpenTurnTest {
     }
 
     /**
+     * A session whose run was registered in its application's registry is
+     * swept against that registry, even when its resource carries no
+     * application configuration: the sweep keeps a live run's session reachable
+     * instead of dropping it for a run it looked up in the process default.
+     */
+    @Test
+    void theSweepLooksTheRunUpWhereItWasRegistered() {
+        var applicationRegistry = new org.atmosphere.ai.resume.RunRegistry();
+        var run = new ExecutionHandle.Settable(null);
+        runs.add(run);
+        var handle = applicationRegistry.register("/left-open", "alice", UUID, run,
+                new RunEventReplayBuffer(), null);
+        var session = session(new CollectingSession());
+        session.setRunId(handle.runId(), applicationRegistry);
+
+        AiStreamingSession.sweepExpired(TTL_MS);
+
+        assertTrue(AiStreamingSession.reachableThroughRun(handle.runId()),
+                "the live run is found in the registry it was registered in");
+    }
+
+    /**
      * A session of a run registered in the run registry, whose run ends when
      * the session sent its terminal frame, as the {@code @AiEndpoint} handler
      * ends it, and whose {@code @Prompt} method returned with it open.

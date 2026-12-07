@@ -310,6 +310,8 @@ public class AiStreamingSession implements StreamingSession {
      * via {@code X-Atmosphere-Run-Id}.
      */
     private volatile String runId;
+    /** The registry the run was registered in, or {@code null} (see {@link #runRegistry()}). */
+    private volatile org.atmosphere.ai.resume.RunRegistry runRegistry;
 
     /**
      * Handle returned by the runtime for the currently in-flight prompt.
@@ -580,9 +582,10 @@ public class AiStreamingSession implements StreamingSession {
      */
     private static int sweepRunSessions(long cutoff) {
         var removed = 0;
-        var registry = org.atmosphere.ai.resume.RunRegistryHolder.get();
         for (var entry : RUN_SESSIONS.entrySet()) {
             var session = entry.getValue();
+            // The run is in the registry of the session's own application.
+            var registry = session.runRegistry();
             if (session.terminated.get()) {
                 RUN_SESSIONS.remove(entry.getKey(), session);
                 continue;
@@ -765,6 +768,22 @@ public class AiStreamingSession implements StreamingSession {
     }
 
     /**
+     * The run registry the session's run was registered in
+     * ({@link #setRunId(String, org.atmosphere.ai.resume.RunRegistry)}), else
+     * that of the application its resource belongs to, else the process
+     * default: the registry the handler registered the run in, so the sweep and
+     * a detach find the run where it is.
+     */
+    public org.atmosphere.ai.resume.RunRegistry runRegistry() {
+        var registeredIn = this.runRegistry;
+        if (registeredIn != null) {
+            return registeredIn;
+        }
+        return org.atmosphere.ai.resume.RunRegistries.of(
+                resource != null ? resource.getAtmosphereConfig() : null);
+    }
+
+    /**
      * Detach this session's run for {@code grace} when a client can reattach
      * to it: the run is registered and still live. A run a reattached client
      * already listens to is kept going without a grace.
@@ -777,7 +796,7 @@ public class AiStreamingSession implements StreamingSession {
         if (id == null || grace == null || grace.isZero() || grace.isNegative()) {
             return null;
         }
-        var registry = org.atmosphere.ai.resume.RunRegistryHolder.get();
+        var registry = runRegistry();
         var run = registry.lookup(id);
         if (run.isEmpty()) {
             return null;
@@ -1291,6 +1310,18 @@ public class AiStreamingSession implements StreamingSession {
 
     /** Publish the runId the {@code RunRegistry} assigned on registration. */
     public void setRunId(String runId) {
+        setRunId(runId, null);
+    }
+
+    /**
+     * {@link #setRunId(String)} for a run registered in {@code registry}: the
+     * session's sweep and detach look the run up there.
+     *
+     * @param registry the registry the run was registered in, or {@code null}
+     *                 for that of the resource's application
+     */
+    public void setRunId(String runId, org.atmosphere.ai.resume.RunRegistry registry) {
+        this.runRegistry = registry;
         this.runId = runId;
         // Surface the assigned run id to the client as a metadata frame so a
         // reconnect carries it back (X-Atmosphere-Run-Id) and a server with

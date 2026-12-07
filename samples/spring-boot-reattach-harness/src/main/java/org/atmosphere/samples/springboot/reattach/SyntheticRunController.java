@@ -16,7 +16,9 @@
 package org.atmosphere.samples.springboot.reattach;
 
 import org.atmosphere.ai.ExecutionHandle;
-import org.atmosphere.ai.resume.RunRegistryHolder;
+import org.atmosphere.ai.resume.RunRegistries;
+import org.atmosphere.ai.resume.RunRegistry;
+import org.atmosphere.cpr.AtmosphereFramework;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -34,8 +36,8 @@ import java.util.Map;
  * contract under test is the HTTP header → request attribute → onReady
  * → replay wire; wall-clock timing isn't part of the contract.
  *
- * <p>The synthetic run runs against the same
- * {@link RunRegistryHolder#get()} the real {@code AiEndpointHandler}
+ * <p>The synthetic run is registered in the application's own run registry
+ * ({@link RunRegistries#of}), the one the real {@code AiEndpointHandler}
  * consults, so the reconnect path goes through the identical production
  * code. The only thing synthetic is the producer — events are captured
  * up-front instead of during an active {@code @Prompt} turn.</p>
@@ -46,19 +48,30 @@ public class SyntheticRunController {
 
     private static final Logger logger = LoggerFactory.getLogger(SyntheticRunController.class);
 
+    private final AtmosphereFramework framework;
+
+    public SyntheticRunController(AtmosphereFramework framework) {
+        this.framework = framework;
+    }
+
+    /** The run registry of the application this controller serves. */
+    private RunRegistry registry() {
+        return RunRegistries.of(framework.getAtmosphereConfig());
+    }
+
     /** Events the harness pre-captures so the Playwright assertion can be exact. */
     public static final List<String> SYNTHETIC_EVENTS = List.of(
             "replay-event-0", "replay-event-1", "replay-event-2");
 
     @PostMapping("/synthetic-run")
     public Map<String, Object> registerSyntheticRun() {
-        // Register against the process-wide registry — same instance the
+        // Register against the application's registry — the one the
         // production reattach path consults on reconnect. The
         // ExecutionHandle is a no-op Settable; the harness never
         // actually runs, we just want the registry entry + replay buffer
         // to exist so AiEndpointHandler.onReady → replayPendingRun can
         // drain it on the next connection that carries the run id.
-        var handle = RunRegistryHolder.get().register(
+        var handle = registry().register(
                 "/atmosphere/agent/harness",
                 // Use the anonymous marker so RunReattachSupport's
                 // ownership check admits the reconnecting Playwright
@@ -94,7 +107,7 @@ public class SyntheticRunController {
      */
     @PostMapping("/synthetic-error-run")
     public Map<String, Object> registerSyntheticErrorRun() {
-        var handle = RunRegistryHolder.get().register(
+        var handle = registry().register(
                 "/atmosphere/agent/harness",
                 // Use the anonymous marker so RunReattachSupport's
                 // ownership check admits the reconnecting Playwright

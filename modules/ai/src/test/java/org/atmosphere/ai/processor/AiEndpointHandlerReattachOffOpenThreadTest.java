@@ -19,6 +19,7 @@ import org.atmosphere.ai.AiInterceptor;
 import org.atmosphere.ai.ExecutionHandle;
 import org.atmosphere.ai.StreamingSession;
 import org.atmosphere.ai.resume.RunReattachSupport;
+import org.atmosphere.ai.resume.RunRegistries;
 import org.atmosphere.ai.resume.RunRegistryHolder;
 import org.atmosphere.config.managed.AnnotatedLifecycle;
 import org.atmosphere.cpr.AtmosphereConfig;
@@ -99,7 +100,7 @@ class AiEndpointHandlerReattachOffOpenThreadTest {
 
     @Test
     void aWebSocketReconnectOpenedOnTheEventLoopIsReplayedEveryFrame() throws Exception {
-        var run = RunRegistryHolder.get().register("/ai/grace", "anonymous", "original",
+        var run = RunRegistries.of(config).register("/ai/grace", "anonymous", "original",
                 new ExecutionHandle.Settable(() -> { }));
         var buffer = run.replayBuffer();
         buffer.capture("streaming-text", "one ");

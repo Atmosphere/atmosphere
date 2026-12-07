@@ -23,6 +23,7 @@ import org.atmosphere.ai.annotation.AiEndpoint;
 import org.atmosphere.ai.annotation.Prompt;
 import org.atmosphere.ai.resume.MessageFramingWriter;
 import org.atmosphere.ai.resume.RunReattachSupport;
+import org.atmosphere.ai.resume.RunRegistries;
 import org.atmosphere.ai.resume.RunRegistryHolder;
 import org.atmosphere.config.managed.AnnotatedLifecycle;
 import org.atmosphere.container.BlockingIOCometSupport;
@@ -114,9 +115,9 @@ class AiEndpointHandlerReattachTimeoutTest {
 
         var out = new StringWriter();
         var reattached = reattachingResource(RUN_ID.get(), out);
-        assertEquals(1, RunReattachSupport.replayPendingRun(reattached, RunRegistryHolder.get()));
+        assertEquals(1, RunReattachSupport.replayPendingRun(reattached, RunRegistries.of(config)));
 
-        var buffer = RunRegistryHolder.get().lookupReplayable(RUN_ID.get()).orElseThrow().replayBuffer();
+        var buffer = RunRegistries.of(config).lookupReplayable(RUN_ID.get()).orElseThrow().replayBuffer();
         var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         // The buffer releases its subscribers before it hands them the terminal
         // frame (outside its lock), so wait for the frame itself too.

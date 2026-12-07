@@ -26,6 +26,7 @@ import org.atmosphere.ai.annotation.AiEndpoint;
 import org.atmosphere.ai.annotation.Prompt;
 import org.atmosphere.ai.resume.MessageFramingWriter;
 import org.atmosphere.ai.resume.RunReattachSupport;
+import org.atmosphere.ai.resume.RunRegistries;
 import org.atmosphere.ai.resume.RunRegistryHolder;
 import org.atmosphere.config.managed.AnnotatedLifecycle;
 import org.atmosphere.container.BlockingIOCometSupport;
@@ -121,7 +122,7 @@ class AiEndpointHandlerReattachCancelledRunTest {
         handler.onStateChange(new AtmosphereResourceEventImpl(original, false, false, true, null));
         assertTrue(runtime.cancelled.await(10, TimeUnit.SECONDS),
                 "the close cancels the in-flight model call at once");
-        var registry = RunRegistryHolder.get();
+        var registry = RunRegistries.of(config);
         var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (registry.lookup(RUN_ID.get()).isPresent() && System.nanoTime() < deadline) {
             Thread.sleep(20);

@@ -53,11 +53,37 @@ class RunRegistryDurableAutoConfigurationTest {
         RunRegistryHolder.reset();
     }
 
+    /**
+     * Two applications in one JVM each install their own journaled registry,
+     * and closing one leaves the other's in place. The registry used to be one
+     * per JVM: the second installer replaced the first's, and the first context
+     * to close reset it for every application still running, dropping its runs.
+     */
+    @Test
+    void eachApplicationHasItsOwnRegistryAndClosingOneKeepsTheOther() {
+        var durable = contextRunner.withPropertyValues(
+                "atmosphere.ai.resume.durable.enabled=true",
+                "atmosphere.ai.resume.journal=memory");
+        durable.run(first -> {
+            var firstRegistry = registryOf(first);
+            durable.run(second -> assertThat(registryOf(second))
+                    .as("the second application installs its own registry")
+                    .isNotSameAs(firstRegistry));
+            assertThat(registryOf(first))
+                    .as("closing the second application leaves the first's registry in place")
+                    .isSameAs(firstRegistry);
+            assertThat(firstRegistry.journal()).isInstanceOf(InMemoryRunJournal.class);
+            assertThat(RunRegistryHolder.get().journal())
+                    .as("no application installs into the process default")
+                    .isSameAs(RunJournal.NOOP);
+        });
+    }
+
     @Test
     void offByDefaultLeavesHolderWithNoopJournal() {
         contextRunner.run(context -> {
             assertThat(context).doesNotHaveBean(AtmosphereAiAutoConfiguration.RunRegistryInstaller.class);
-            assertThat(RunRegistryHolder.get().journal())
+            assertThat(registryOf(context).journal())
                     .as("no installer means the default in-memory (NOOP-journal) registry")
                     .isSameAs(RunJournal.NOOP);
         });
@@ -71,7 +97,7 @@ class RunRegistryDurableAutoConfigurationTest {
                         "atmosphere.ai.resume.journal=memory")
                 .run(context -> {
                     assertThat(context).hasSingleBean(AtmosphereAiAutoConfiguration.RunRegistryInstaller.class);
-                    var journal = RunRegistryHolder.get().journal();
+                    var journal = registryOf(context).journal();
                     assertThat(journal).isInstanceOf(InMemoryRunJournal.class);
                     assertThat(journal.durable())
                             .as("the in-memory opt-out must not advertise crash-durability")
@@ -86,7 +112,7 @@ class RunRegistryDurableAutoConfigurationTest {
                 .withBean(RunJournal.class, () -> durable)
                 .withPropertyValues("atmosphere.ai.resume.durable.enabled=true")
                 .run(context -> {
-                    var journal = RunRegistryHolder.get().journal();
+                    var journal = registryOf(context).journal();
                     assertThat(journal)
                             .as("a supplied durable journal bean is installed onto the live registry")
                             .isSameAs(durable);
@@ -125,5 +151,12 @@ class RunRegistryDurableAutoConfigurationTest {
         public boolean durable() {
             return true;
         }
+    }
+
+    /** The run registry of the application {@code context} serves. */
+    private static org.atmosphere.ai.resume.RunRegistry registryOf(
+            org.springframework.context.ApplicationContext context) {
+        return org.atmosphere.ai.resume.RunRegistries.of(
+                context.getBean(org.atmosphere.cpr.AtmosphereFramework.class).getAtmosphereConfig());
     }
 }

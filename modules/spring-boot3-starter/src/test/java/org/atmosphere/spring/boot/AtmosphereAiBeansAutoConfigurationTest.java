@@ -123,6 +123,39 @@ class AtmosphereAiBeansAutoConfigurationTest {
                 });
     }
 
+    /**
+     * Two applications in one JVM each install their own journaled run
+     * registry, and closing one leaves the other's in place: the registry used
+     * to be one per JVM, replaced by the second installer and reset for every
+     * application by the first context to close.
+     */
+    @Test
+    void eachApplicationHasItsOwnRunRegistryAndClosingOneKeepsTheOther() {
+        var durable = contextRunner.withPropertyValues(
+                "atmosphere.ai.resume.durable.enabled=true",
+                "atmosphere.ai.resume.journal=memory");
+        durable.run(first -> {
+            var firstRegistry = registryOf(first);
+            durable.run(second -> assertThat(registryOf(second))
+                    .as("the second application installs its own registry")
+                    .isNotSameAs(firstRegistry));
+            assertThat(registryOf(first))
+                    .as("closing the second application leaves the first's registry in place")
+                    .isSameAs(firstRegistry);
+            assertThat(firstRegistry.journal()).isInstanceOf(InMemoryRunJournal.class);
+            assertThat(org.atmosphere.ai.resume.RunRegistryHolder.installed())
+                    .as("no application installs into the process default")
+                    .isEmpty();
+        });
+    }
+
+    /** The run registry of the application {@code context} serves. */
+    private static org.atmosphere.ai.resume.RunRegistry registryOf(
+            org.springframework.context.ApplicationContext context) {
+        return org.atmosphere.ai.resume.RunRegistries.of(
+                context.getBean(org.atmosphere.cpr.AtmosphereFramework.class).getAtmosphereConfig());
+    }
+
     /** A distinct (non-NOOP) CostAccountant so the user-bean path is exercised. */
     private static CostAccountant userAccountant() {
         return (tenantId, usage, model) -> {

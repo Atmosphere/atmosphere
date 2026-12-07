@@ -8,7 +8,7 @@ import { URL } from 'node:url';
  * the replay buffer captured against that run id. Exercises the full
  * production pipeline:
  *
- *   RunRegistryHolder.register (producer)
+ *   RunRegistries.of(config).register (producer)
  *     → RunEventReplayBuffer.capture (buffer populated)
  *     → [client reconnects with X-Atmosphere-Run-Id]
  *     → AiEndpointHandler.onReady → reattachPendingRun
@@ -45,7 +45,7 @@ test.describe('Mid-stream reattach via X-Atmosphere-Run-Id', () => {
   test('synthetic run — reconnect replays captured events to new resource',
       async ({ request, baseURL }) => {
     // Step 1 — pre-register a run with known events via the harness REST
-    // surface. This lands entries in RunRegistryHolder.get() exactly as
+    // surface. This lands entries in the application's run registry exactly as
     // AiEndpointHandler.invokePrompt does for a real @Prompt turn; the
     // reconnect path consults the same registry.
     const runRes = await request.post('/harness/synthetic-run');

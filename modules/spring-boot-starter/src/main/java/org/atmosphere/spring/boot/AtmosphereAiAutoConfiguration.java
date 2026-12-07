@@ -1010,8 +1010,7 @@ public class AtmosphereAiAutoConfiguration {
      * Opt-in crash-durable run resume. Off by default — enable with
      * {@code atmosphere.ai.resume.durable.enabled=true}. Installs a
      * {@link org.atmosphere.ai.resume.RunJournal}-backed
-     * {@code RunRegistry} into the process-wide
-     * {@code RunRegistryHolder} so in-flight agent runs and their replay
+     * {@code RunRegistry} on the application ({@code RunRegistries}) so in-flight agent runs and their replay
      * buffers are persisted; on startup the registry rehydrates any runs the
      * journal still holds so a reconnecting client can replay what a run
      * produced before a crash or rolling redeploy.
@@ -1030,16 +1029,17 @@ public class AtmosphereAiAutoConfiguration {
     public RunRegistryInstaller atmosphereRunRegistryInstaller(
             AtmosphereProperties properties,
             org.springframework.beans.factory.ObjectProvider<org.atmosphere.ai.resume.RunJournal>
-                    journalProvider) {
-        return new RunRegistryInstaller(properties.getAi().getResume(), journalProvider);
+                    journalProvider,
+            AtmosphereFramework framework) {
+        return new RunRegistryInstaller(properties.getAi().getResume(), journalProvider, framework);
     }
 
     /**
      * Builds a {@link org.atmosphere.ai.resume.RunJournal}-backed
-     * {@code RunRegistry}, rehydrates persisted runs, and installs it into
-     * the process-wide {@code RunRegistryHolder} on startup; restores the
-     * default in-memory registry on shutdown so the holder does not carry
-     * stale state across hot-redeploy and test-context restarts. A journal this
+     * {@code RunRegistry}, rehydrates persisted runs, and installs it on the
+     * application ({@code RunRegistries}) on startup; removes it on shutdown, so
+     * another application's runs are never in it and a redeploy or test-context
+     * restart does not carry stale state. A journal this
      * installer created (the bundled SQLite/in-memory fallback) is closed on
      * shutdown; a user-supplied journal bean is left alone (Invariant #1).
      */
@@ -1053,12 +1053,18 @@ public class AtmosphereAiAutoConfiguration {
         // Non-null only when this installer created the journal — so destroy()
         // closes a journal we own but never a user-supplied bean (Invariant #1).
         private org.atmosphere.ai.resume.RunJournal ownedJournal;
+        // The application the registry is installed on, and the registry this
+        // installer put there: shutdown removes that one only.
+        private final AtmosphereFramework framework;
+        private org.atmosphere.ai.resume.RunRegistry installedRegistry;
 
         RunRegistryInstaller(AtmosphereProperties.ResumeProperties config,
                              org.springframework.beans.factory.ObjectProvider<
-                                     org.atmosphere.ai.resume.RunJournal> journalProvider) {
+                                     org.atmosphere.ai.resume.RunJournal> journalProvider,
+                             AtmosphereFramework framework) {
             this.config = config;
             this.journalProvider = journalProvider;
+            this.framework = framework;
         }
 
         @Override
@@ -1076,7 +1082,8 @@ public class AtmosphereAiAutoConfiguration {
                     org.atmosphere.ai.resume.RunRegistry.DEFAULT_TTL,
                     journal);
             var rehydrated = registry.rehydrate();
-            org.atmosphere.ai.resume.RunRegistryHolder.install(registry);
+            org.atmosphere.ai.resume.RunRegistries.install(framework.getAtmosphereConfig(), registry);
+            installedRegistry = registry;
             if (journal.durable()) {
                 logger.info("Crash-durable run resume enabled (journal={}, rehydrated={} run(s))",
                         journal.getClass().getSimpleName(), rehydrated);
@@ -1116,7 +1123,9 @@ public class AtmosphereAiAutoConfiguration {
 
         @Override
         public void destroy() {
-            org.atmosphere.ai.resume.RunRegistryHolder.reset();
+            if (installedRegistry != null) {
+                org.atmosphere.ai.resume.RunRegistries.uninstall(framework.getAtmosphereConfig(), installedRegistry);
+            }
             if (ownedJournal instanceof AutoCloseable closeable) {
                 try {
                     closeable.close();

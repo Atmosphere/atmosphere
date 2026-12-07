@@ -902,7 +902,7 @@ public class AtmosphereAiAutoConfiguration {
     /**
      * Opt-in crash-durable run resume. Off by default — enable with
      * {@code atmosphere.ai.resume.durable.enabled=true}. Installs a
-     * {@code RunJournal}-backed {@code RunRegistry} into the process-wide holder
+     * {@code RunJournal}-backed {@code RunRegistry} on the application
      * and rehydrates persisted runs on startup. The journal is resolved as: a
      * user-supplied {@code RunJournal} bean, else the bundled crash-durable
      * SQLite journal when the optional {@code atmosphere-checkpoint} module is
@@ -916,14 +916,15 @@ public class AtmosphereAiAutoConfiguration {
     public RunRegistryInstaller atmosphereRunRegistryInstaller(
             AtmosphereProperties properties,
             org.springframework.beans.factory.ObjectProvider<org.atmosphere.ai.resume.RunJournal>
-                    journalProvider) {
-        return new RunRegistryInstaller(properties.getAi().getResume(), journalProvider);
+                    journalProvider,
+            AtmosphereFramework framework) {
+        return new RunRegistryInstaller(properties.getAi().getResume(), journalProvider, framework);
     }
 
     /**
      * Builds a {@code RunJournal}-backed {@code RunRegistry}, rehydrates
-     * persisted runs, installs it into the process-wide holder on startup, and
-     * restores the default in-memory registry on shutdown. A journal this
+     * persisted runs, installs it on the application on startup, and removes
+     * it on shutdown. A journal this
      * installer created (the bundled SQLite/in-memory fallback) is closed on
      * shutdown; a user-supplied journal bean is left alone (Invariant #1).
      */
@@ -937,12 +938,18 @@ public class AtmosphereAiAutoConfiguration {
         // Non-null only when this installer created the journal — so destroy()
         // closes a journal we own but never a user-supplied bean (Invariant #1).
         private org.atmosphere.ai.resume.RunJournal ownedJournal;
+        // The application the registry is installed on, and the registry this
+        // installer put there: shutdown removes that one only.
+        private final AtmosphereFramework framework;
+        private org.atmosphere.ai.resume.RunRegistry installedRegistry;
 
         RunRegistryInstaller(AtmosphereProperties.ResumeProperties config,
                              org.springframework.beans.factory.ObjectProvider<
-                                     org.atmosphere.ai.resume.RunJournal> journalProvider) {
+                                     org.atmosphere.ai.resume.RunJournal> journalProvider,
+                             AtmosphereFramework framework) {
             this.config = config;
             this.journalProvider = journalProvider;
+            this.framework = framework;
         }
 
         @Override
@@ -960,7 +967,8 @@ public class AtmosphereAiAutoConfiguration {
                     org.atmosphere.ai.resume.RunRegistry.DEFAULT_TTL,
                     journal);
             var rehydrated = registry.rehydrate();
-            org.atmosphere.ai.resume.RunRegistryHolder.install(registry);
+            org.atmosphere.ai.resume.RunRegistries.install(framework.getAtmosphereConfig(), registry);
+            installedRegistry = registry;
             if (journal.durable()) {
                 logger.info("Crash-durable run resume enabled (journal={}, rehydrated={} run(s))",
                         journal.getClass().getSimpleName(), rehydrated);
@@ -1000,7 +1008,9 @@ public class AtmosphereAiAutoConfiguration {
 
         @Override
         public void destroy() {
-            org.atmosphere.ai.resume.RunRegistryHolder.reset();
+            if (installedRegistry != null) {
+                org.atmosphere.ai.resume.RunRegistries.uninstall(framework.getAtmosphereConfig(), installedRegistry);
+            }
             if (ownedJournal instanceof AutoCloseable closeable) {
                 try {
                     closeable.close();

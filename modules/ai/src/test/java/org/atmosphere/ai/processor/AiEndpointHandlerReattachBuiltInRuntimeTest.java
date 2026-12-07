@@ -26,6 +26,7 @@ import org.atmosphere.ai.llm.OpenAiCompatibleClient;
 import org.atmosphere.ai.resume.MessageFramingWriter;
 import org.atmosphere.ai.resume.RunDisconnectGrace;
 import org.atmosphere.ai.resume.RunReattachSupport;
+import org.atmosphere.ai.resume.RunRegistries;
 import org.atmosphere.ai.resume.RunRegistryHolder;
 import org.atmosphere.config.managed.AnnotatedLifecycle;
 import org.atmosphere.container.BlockingIOCometSupport;
@@ -161,11 +162,11 @@ class AiEndpointHandlerReattachBuiltInRuntimeTest {
         assertTrue(RunDisconnectGrace.isDetached(RUN_ID.get()), "a lost connection detaches the run for the grace");
 
         var out = new StringWriter();
-        RunReattachSupport.replayPendingRun(reattachingResource(RUN_ID.get(), out), RunRegistryHolder.get());
+        RunReattachSupport.replayPendingRun(reattachingResource(RUN_ID.get(), out), RunRegistries.of(config));
         releaseRest.countDown();
         awaitRunEnd();
 
-        var events = RunRegistryHolder.get().lookupReplayable(RUN_ID.get()).orElseThrow()
+        var events = RunRegistries.of(config).lookupReplayable(RUN_ID.get()).orElseThrow()
                 .replayBuffer().snapshot().stream()
                 .map(event -> "complete".equals(event.type()) ? "complete" : event.payload()).toList();
         assertEquals(List.of("partial ", "rest-1 ", "rest-2 ", "rest-3", "complete"), events,
@@ -186,11 +187,11 @@ class AiEndpointHandlerReattachBuiltInRuntimeTest {
         handler.onStateChange(new AtmosphereResourceEventImpl(original, true, false));
         assertTrue(RunDisconnectGrace.isDetached(RUN_ID.get()));
         awaitRunEnd();
-        assertTrue(RunRegistryHolder.get().lookup(RUN_ID.get()).isEmpty(),
+        assertTrue(RunRegistries.of(config).lookup(RUN_ID.get()).isEmpty(),
                 "the cancel at the grace's expiry ends the run");
 
         var out = new StringWriter();
-        RunReattachSupport.replayPendingRun(reattachingResource(RUN_ID.get(), out), RunRegistryHolder.get());
+        RunReattachSupport.replayPendingRun(reattachingResource(RUN_ID.get(), out), RunRegistries.of(config));
         var frames = out.toString().strip().split("\n");
         assertEquals(2, frames.length, "the streamed token, then one terminal frame: " + out);
         assertTrue(frames[1].contains("\"type\":\"cancelled\"") && frames[1].contains("\"data\":\"disconnect\""),
@@ -216,17 +217,17 @@ class AiEndpointHandlerReattachBuiltInRuntimeTest {
         assertTrue(firstTokenSent.await(10, TimeUnit.SECONDS), "the model call must be in flight");
         var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (System.nanoTime() < deadline && (RUN_ID.get() == null
-                || RunRegistryHolder.get().lookup(RUN_ID.get())
+                || RunRegistries.of(config).lookup(RUN_ID.get())
                         .map(run -> run.replayBuffer().snapshot().isEmpty()).orElse(true))) {
             Thread.sleep(5);
         }
-        assertEquals(1, RunRegistryHolder.get().lookup(RUN_ID.get()).orElseThrow().replayBuffer().snapshot().size(),
+        assertEquals(1, RunRegistries.of(config).lookup(RUN_ID.get()).orElseThrow().replayBuffer().snapshot().size(),
                 "the first token reached the run before the reload");
         return original;
     }
 
-    private static void awaitRunEnd() throws InterruptedException {
-        var registry = RunRegistryHolder.get();
+    private void awaitRunEnd() throws InterruptedException {
+        var registry = RunRegistries.of(config);
         var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (registry.lookup(RUN_ID.get()).isPresent() && System.nanoTime() < deadline) {
             Thread.sleep(20);

@@ -527,7 +527,8 @@ public class ReloadBeforeFirstFrameTest {
         DetachTestEndpoint.RELEASE = new CountDownLatch(1);
         DetachToolAgent.LOOKUPS.clear();
         var runId = java.util.UUID.randomUUID().toString();
-        var registry = org.atmosphere.ai.resume.RunRegistryHolder.get();
+        // The runs are in the registry of the application the server runs.
+        var registry = org.atmosphere.ai.resume.RunRegistries.of(server.getFramework().getAtmosphereConfig());
 
         var page = connect("/atmosphere/agent/" + DetachHandoffAgent.NAME, "0", null);
         page.socket.sendText(envelope(runId, "use the tool"), true).join();

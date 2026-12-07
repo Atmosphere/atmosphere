@@ -712,10 +712,13 @@ public final class LongPollingReplies {
         return dropped;
     }
 
-    /** The client of {@code trackingId} is gone for good: every run forgets its replay position. */
+    /**
+     * The client of {@code trackingId} is gone for good: every run forgets its
+     * replay position, in whichever application's registry it is.
+     */
     static void forgetRunPositions(String trackingId) {
         try {
-            org.atmosphere.ai.resume.RunRegistryHolder.get().forgetConsumer(trackingId);
+            org.atmosphere.ai.resume.RunRegistries.forEachLive(registry -> registry.forgetConsumer(trackingId));
         } catch (RuntimeException e) {
             logger.debug("Unable to forget the run replay positions of {}", trackingId, e);
         }

@@ -62,8 +62,8 @@ cancelled rather than inferring it from what one client received.
 
 ### `SyntheticRunController` — deterministic REST surface
 
-`POST /harness/synthetic-run` pre-registers a run in
-`RunRegistryHolder.get()` with three known buffered events and returns
+`POST /harness/synthetic-run` pre-registers a run in the application's
+run registry (`RunRegistries.of(config)`) with three known buffered events and returns
 the run id. The Playwright spec uses this path for deterministic CI
 coverage: the reattach contract is about the header-to-replay wire,
 not wall-clock timing. Removing the scheduling variable removes flake

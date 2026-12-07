@@ -29,6 +29,7 @@ import org.atmosphere.ai.resume.MessageFramingWriter;
 import org.atmosphere.ai.resume.RunDisconnectGrace;
 import org.atmosphere.ai.resume.RunReattachSupport;
 import org.atmosphere.ai.resume.RunRegistry;
+import org.atmosphere.ai.resume.RunRegistries;
 import org.atmosphere.ai.resume.RunRegistryHolder;
 import org.atmosphere.config.managed.AnnotatedLifecycle;
 import org.atmosphere.container.BlockingIOCometSupport;
@@ -145,7 +146,7 @@ class AiEndpointHandlerReattachGraceTest {
                 "a lost connection must not cancel the model call before the grace expires");
 
         var out = new StringWriter();
-        RunReattachSupport.replayPendingRun(reattachingResource(RUN_ID.get(), out), RunRegistryHolder.get());
+        RunReattachSupport.replayPendingRun(reattachingResource(RUN_ID.get(), out), RunRegistries.of(config));
         runtime.finish();
         awaitRunEnd();
         // Past the grace: a rescinded cancel must not fire late.
@@ -173,11 +174,11 @@ class AiEndpointHandlerReattachGraceTest {
         assertTrue(runtime.cancelled.await(10, TimeUnit.SECONDS),
                 "the model call is cancelled when the grace expires");
         awaitRunEnd();
-        assertTrue(RunRegistryHolder.get().lookup(RUN_ID.get()).isEmpty(),
+        assertTrue(RunRegistries.of(config).lookup(RUN_ID.get()).isEmpty(),
                 "the run is released from the live registry once its cancel ended it");
 
         var out = new StringWriter();
-        RunReattachSupport.replayPendingRun(reattachingResource(RUN_ID.get(), out), RunRegistryHolder.get());
+        RunReattachSupport.replayPendingRun(reattachingResource(RUN_ID.get(), out), RunRegistries.of(config));
         var frames = out.toString().strip().split("\n");
         assertEquals(2, frames.length, "the streamed token, then one terminal frame: " + out);
         assertTrue(frames[1].contains("\"type\":\"cancelled\"") && frames[1].contains("\"data\":\"disconnect\""),
@@ -199,7 +200,7 @@ class AiEndpointHandlerReattachGraceTest {
         assertTrue(runtime.cancelled.await(10, TimeUnit.SECONDS),
                 "a grace that expired before the handle was published cancels the call once it is");
         awaitRunEnd();
-        var events = RunRegistryHolder.get().lookupReplayable(RUN_ID.get()).orElseThrow().replayableEvents();
+        var events = RunRegistries.of(config).lookupReplayable(RUN_ID.get()).orElseThrow().replayableEvents();
         assertEquals("cancelled", events.get(events.size() - 1).type(), events.toString());
     }
 
@@ -215,7 +216,7 @@ class AiEndpointHandlerReattachGraceTest {
         System.setProperty(GRACE_PROPERTY, "30s");
         var runtime = new HeldRuntime();
         var original = startRun(runtime, "long-polling");
-        var other = RunRegistryHolder.get().register("agent", "anonymous", "someone",
+        var other = RunRegistries.of(config).register("agent", "anonymous", "someone",
                 new ExecutionHandle.Settable(() -> { }));
         other.replayBuffer().capture("streaming-text", "a");
         assertEquals(1, other.replayBuffer().claimNew(original.uuid()).size());
@@ -355,9 +356,9 @@ class AiEndpointHandlerReattachGraceTest {
         var first = new AtomicReference<AtmosphereResourceEventListener>();
         var second = new AtomicReference<AtmosphereResourceEventListener>();
         RunReattachSupport.replayPendingRun(
-                reattachingResource(RUN_ID.get(), new StringWriter(), first), RunRegistryHolder.get());
+                reattachingResource(RUN_ID.get(), new StringWriter(), first), RunRegistries.of(config));
         RunReattachSupport.replayPendingRun(
-                reattachingResource(RUN_ID.get(), new StringWriter(), second), RunRegistryHolder.get());
+                reattachingResource(RUN_ID.get(), new StringWriter(), second), RunRegistries.of(config));
         assertFalse(RunDisconnectGrace.isDetached(RUN_ID.get()), "the reattach rescinds the pending cancel");
 
         // One of two reattached clients leaves: the other still listens.
@@ -379,7 +380,7 @@ class AiEndpointHandlerReattachGraceTest {
 
         var listener = new AtomicReference<AtmosphereResourceEventListener>();
         RunReattachSupport.replayPendingRun(
-                reattachingResource(RUN_ID.get(), new StringWriter(), listener), RunRegistryHolder.get());
+                reattachingResource(RUN_ID.get(), new StringWriter(), listener), RunRegistries.of(config));
         assertFalse(RunDisconnectGrace.isDetached(RUN_ID.get()));
 
         listener.get().onDisconnect(closeEvent(true, -1));
@@ -401,7 +402,7 @@ class AiEndpointHandlerReattachGraceTest {
         var original = startRun(runtime);
 
         var out = new StringWriter();
-        RunReattachSupport.replayPendingRun(reattachingResource(RUN_ID.get(), out), RunRegistryHolder.get());
+        RunReattachSupport.replayPendingRun(reattachingResource(RUN_ID.get(), out), RunRegistries.of(config));
         handler.onStateChange(new AtmosphereResourceEventImpl(original, true, false));
         assertFalse(RunDisconnectGrace.isDetached(RUN_ID.get()),
                 "a run a reattached client listens to is not waiting for anyone to come back");
@@ -424,7 +425,7 @@ class AiEndpointHandlerReattachGraceTest {
 
         var listener = new AtomicReference<AtmosphereResourceEventListener>();
         RunReattachSupport.replayPendingRun(
-                reattachingResource(RUN_ID.get(), new StringWriter(), listener), RunRegistryHolder.get());
+                reattachingResource(RUN_ID.get(), new StringWriter(), listener), RunRegistries.of(config));
         handler.onStateChange(new AtmosphereResourceEventImpl(original, true, false));
         assertEquals(1, runtime.cancelled.getCount());
 
@@ -442,7 +443,7 @@ class AiEndpointHandlerReattachGraceTest {
 
         var listener = new AtomicReference<AtmosphereResourceEventListener>();
         RunReattachSupport.replayPendingRun(
-                reattachingResource(RUN_ID.get(), new StringWriter(), listener), RunRegistryHolder.get());
+                reattachingResource(RUN_ID.get(), new StringWriter(), listener), RunRegistries.of(config));
         handler.onStateChange(new AtmosphereResourceEventImpl(original, true, false));
 
         listener.get().onDisconnect(closeEvent(true, -1));
@@ -497,7 +498,7 @@ class AiEndpointHandlerReattachGraceTest {
         var runId = RUN_ID.get();
 
         handler.onStateChange(new AtmosphereResourceEventImpl(original, true, false));
-        RunReattachSupport.replayPendingRun(reattachingResource(runId, new StringWriter()), RunRegistryHolder.get());
+        RunReattachSupport.replayPendingRun(reattachingResource(runId, new StringWriter()), RunRegistries.of(config));
         runtime.finish();
         awaitRunEndCallbacks();
         assertEquals(List.of(), memory.getHistory(uuid),
@@ -761,7 +762,7 @@ class AiEndpointHandlerReattachGraceTest {
         Thread.sleep(400);
         var out = new StringWriter();
         var reattachedAt = System.nanoTime();
-        RunReattachSupport.replayPendingRun(longPollingReattach(RUN_ID.get(), out), RunRegistryHolder.get());
+        RunReattachSupport.replayPendingRun(longPollingReattach(RUN_ID.get(), out), RunRegistries.of(config));
         assertTrue(out.toString().contains("\"data\":\"partial \""), "the poll gets the backlog: " + out);
         assertTrue(RunDisconnectGrace.isDetached(RUN_ID.get()),
                 "a long-polling reattach leaves nothing to detach the run again, so it stays detached");
@@ -787,12 +788,12 @@ class AiEndpointHandlerReattachGraceTest {
         handler.onStateChange(new AtmosphereResourceEventImpl(original, true, false));
 
         RunReattachSupport.replayPendingRun(longPollingReattach(RUN_ID.get(), new StringWriter()),
-                RunRegistryHolder.get());
+                RunRegistries.of(config));
         var listener = new AtomicReference<AtmosphereResourceEventListener>();
         var waiting = reattachingResource(RUN_ID.get(), new StringWriter(), listener);
         when(waiting.transport()).thenReturn(AtmosphereResource.TRANSPORT.LONG_POLLING);
         when(waiting.isSuspended()).thenReturn(true);
-        assertEquals(0, RunReattachSupport.replayPendingRun(waiting, RunRegistryHolder.get()),
+        assertEquals(0, RunReattachSupport.replayPendingRun(waiting, RunRegistries.of(config)),
                 "nothing new: the poll waits");
         assertFalse(runtime.cancelled.await(900, TimeUnit.MILLISECONDS),
                 "a poll waiting for the run's next event listens to it: its grace stands down");
@@ -947,8 +948,8 @@ class AiEndpointHandlerReattachGraceTest {
         return original;
     }
 
-    private static void awaitRunEnd() throws InterruptedException {
-        var registry = RunRegistryHolder.get();
+    private void awaitRunEnd() throws InterruptedException {
+        var registry = RunRegistries.of(config);
         var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (registry.lookup(RUN_ID.get()).isPresent() && System.nanoTime() < deadline) {
             Thread.sleep(20);
@@ -1009,7 +1010,7 @@ class AiEndpointHandlerReattachGraceTest {
     }
 
     /** Wait for the run's end to reach every callback registered on it. */
-    private static void awaitRunEndCallbacks() throws Exception {
+    private void awaitRunEndCallbacks() throws Exception {
         awaitRunEnd();
         Thread.sleep(300);
     }

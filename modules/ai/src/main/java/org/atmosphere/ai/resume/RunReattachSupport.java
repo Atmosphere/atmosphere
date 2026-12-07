@@ -1380,7 +1380,8 @@ public final class RunReattachSupport {
                 cancel();
             }
             try {
-                followHandoff(resource, RunRegistryHolder.get(), run);
+                // The handed-off run is in the registry of the resource's application.
+                followHandoff(resource, RunRegistries.of(resource.getAtmosphereConfig()), run);
             } catch (RuntimeException e) {
                 logger.warn("Following run {} on to run {} for resource {} failed: {}",
                         runId, next, resource.uuid(), e.getMessage(), e);

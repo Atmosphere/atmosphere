@@ -414,6 +414,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             "org.atmosphere.ai.ExecutionHandle$Settable",
             "org.atmosphere.ai.resume.AgentResumeHandle",
             "org.atmosphere.ai.resume.RunRegistry",
+            "org.atmosphere.ai.resume.RunRegistries",
             "org.atmosphere.ai.resume.RunReattachSupport",
             "org.atmosphere.ai.resume.ClientRunIds",
             "org.atmosphere.ai.tape.TapeSupport",
@@ -446,7 +447,6 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 logger.debug("Not initializing {} ahead of the first prompt: {}", name, e.toString());
             }
         }
-        org.atmosphere.ai.resume.RunRegistryHolder.get();
         // The run-id frame is the first frame a prompt's dispatch serializes:
         // the serializer classes it needs load here, not on that dispatch.
         try {
@@ -708,7 +708,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                     // the connection joins, merged with the catch-up of a
                     // reconnect that says what its client last received.
                     org.atmosphere.ai.resume.RoomCatchUp.prepare(resource,
-                            org.atmosphere.ai.resume.RunRegistryHolder.get(), resource.getBroadcaster().getID());
+                            runRegistry(resource), resource.getBroadcaster().getID());
                 }
             }
             // Before the suspend, not once the connection is set up: suspending
@@ -737,7 +737,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 // the room, so its replay below writes those before this mark only.
                 // After the claim above, so a run ending meanwhile leaves its state.
                 org.atmosphere.ai.resume.RunReattachSupport.markRoomJoin(resource,
-                        org.atmosphere.ai.resume.RunRegistryHolder.get());
+                        runRegistry(resource));
             }
             if (!systemPrompt.isEmpty()) {
                 resource.getRequest().setAttribute(SYSTEM_PROMPT_ATTRIBUTE, systemPrompt);
@@ -865,13 +865,13 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * Consumer path for the {@code X-Atmosphere-Run-Id} header. Closes the
      * P1 gap where the producer (run registration in {@code invokePrompt})
      * was wired but nothing read the id back on reconnection — so reattach
-     * was half-shipped. Looks the run up in {@link RunRegistryHolder} and,
+     * was half-shipped. Looks the run up in its application's {@code RunRegistry} and,
      * when it is still live, drains its replay buffer onto this resource
      * only (not the broadcaster — the other subscribers already saw the
      * events live).
      */
     private void reattachPendingRun(AtmosphereResource resource) {
-        var registry = org.atmosphere.ai.resume.RunRegistryHolder.get();
+        var registry = runRegistry(resource);
         // A long-polling poll is told neither that the server has a run nor that
         // it has none (either would end the poll): it reattaches as before, and
         // its client sends a pending prompt again after a bounded wait.
@@ -911,7 +911,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     private boolean promptOfKnownRun(AtmosphereResource resource, org.atmosphere.ai.resume.AgentResumeHandle run) {
         var connection = org.atmosphere.ai.RunScopedResource.connection(resource);
         if (!org.atmosphere.ai.resume.RunReattachSupport.reattachPrompt(
-                connection, org.atmosphere.ai.resume.RunRegistryHolder.get(), run)) {
+                connection, runRegistry(resource), run)) {
             logger.warn("Prompt from {} named run {}, which it does not own; it runs under a new id",
                     resource.uuid(), run.runId());
             return false;
@@ -1011,8 +1011,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     @Override
     public void init(AtmosphereConfig config) throws jakarta.servlet.ServletException {
         super.init(config);
+        durableConfig = config;
         if (config != null && pathTemplate != null && runtime != null) {
-            durableConfig = config;
             org.atmosphere.ai.resume.DurableRuns.of(config).registerEndpoint(pathTemplate, runtime,
                     () -> toolRegistry != null
                             ? java.util.List.copyOf(toolRegistry.allTools())
@@ -1030,6 +1030,17 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 ? resource.getAtmosphereConfig() : durableConfig;
         return config != null ? org.atmosphere.ai.resume.DurableRuns.of(config).spine()
                 : org.atmosphere.ai.resume.DurableRunSpineHolder.get();
+    }
+
+    /**
+     * The run registry of the application {@code resource} belongs to, else of
+     * the application this endpoint was deployed in; the process default for an
+     * endpoint used with no application.
+     */
+    private org.atmosphere.ai.resume.RunRegistry runRegistry(AtmosphereResource resource) {
+        var config = resource != null && resource.getAtmosphereConfig() != null
+                ? resource.getAtmosphereConfig() : durableConfig;
+        return org.atmosphere.ai.resume.RunRegistries.of(config);
     }
 
     /** The resumer of the application {@code resource} belongs to (see {@link #durableSpine}). */
@@ -1304,7 +1315,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         }
 
         if (clientRunId != null) {
-            var known = org.atmosphere.ai.resume.RunRegistryHolder.get().lookupReplayable(clientRunId);
+            var known = runRegistry(resource).lookupReplayable(clientRunId);
             if (known.isPresent()) {
                 if (promptOfKnownRun(resource, known.get())) {
                     return true;
@@ -1407,7 +1418,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             }
         });
         recordConnectionOwner(run);
-        var registry = org.atmosphere.ai.resume.RunRegistryHolder.get();
+        var registry = runRegistry(resource);
         final org.atmosphere.ai.resume.AgentResumeHandle handle;
         if (clientRunId != null) {
             handle = registry.registerIfAbsent(
@@ -1477,7 +1488,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             throw e;
         }
 
-        session.setRunId(handle.runId());
+        // The session's sweep and detach look the run up where it was registered.
+        session.setRunId(handle.runId(), registry);
         // The endpoint's destroy reaches the run while it goes on.
         startedRuns.put(handle.runId(), session);
         runExecutionHandle.whenDone().whenComplete((ignored, failure) ->
@@ -2174,9 +2186,14 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         // not complete.
         var grace = transportLoss ? environment().resolveReattachGrace() : Duration.ZERO;
         var detached = AiStreamingSession.removeAllForResource(uuid, grace);
-        var registry = org.atmosphere.ai.resume.RunRegistryHolder.get();
+        // Each run is looked up where it was registered: this endpoint's session
+        // of the run knows its registry; a connection has no resource left here.
+        var fallback = runRegistry(null);
         var ends = detached.stream()
-                .map(registry::lookup)
+                .map(runId -> {
+                    var started = startedRuns.get(runId);
+                    return (started != null ? started.runRegistry() : fallback).lookup(runId);
+                })
                 .flatMap(java.util.Optional::stream)
                 .map(run -> run.executionHandle().whenDone())
                 .toList();

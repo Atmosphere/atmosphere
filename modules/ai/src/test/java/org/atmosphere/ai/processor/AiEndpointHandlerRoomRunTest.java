@@ -29,6 +29,7 @@ import org.atmosphere.ai.filter.AiStreamMessage;
 import org.atmosphere.ai.resume.MessageFramingWriter;
 import org.atmosphere.ai.resume.RunDisconnectGrace;
 import org.atmosphere.ai.resume.RunReattachSupport;
+import org.atmosphere.ai.resume.RunRegistries;
 import org.atmosphere.ai.resume.RunRegistryHolder;
 import org.atmosphere.config.managed.AnnotatedLifecycle;
 import org.atmosphere.container.BlockingIOCometSupport;
@@ -294,7 +295,7 @@ class AiEndpointHandlerRoomRunTest {
         awaitText(member, 1);
 
         assertEquals(List.of("streaming-text:only"), text(member), "no end is sent while the prompter is connected");
-        assertTrue(RunRegistryHolder.get().lookup(RUN_ID.get()).isPresent(),
+        assertTrue(RunRegistries.of(config).lookup(RUN_ID.get()).isPresent(),
                 "the run goes on while its prompter is connected");
         assertTrue(DefaultStreamingSession.deliveryForSession(sessionIdOf(member)).isPresent(),
                 "the session that broadcasts the run to the room stays open");
@@ -323,7 +324,7 @@ class AiEndpointHandlerRoomRunTest {
         handler.dispatchPrompt(prompter, "explain");
         awaitRunId();
         awaitPromptReturned();
-        assertTrue(RunRegistryHolder.get().lookup(RUN_ID.get()).isPresent(),
+        assertTrue(RunRegistries.of(config).lookup(RUN_ID.get()).isPresent(),
                 "the run goes on while its client is connected");
 
         leave(prompter);
@@ -506,7 +507,7 @@ class AiEndpointHandlerRoomRunTest {
         awaitRunId();
         awaitPromptReturned();
         var firstRun = RUN_ID.get();
-        assertTrue(RunRegistryHolder.get().lookup(firstRun).isPresent(), "the first run is left open");
+        assertTrue(RunRegistries.of(config).lookup(firstRun).isPresent(), "the first run is left open");
 
         RUN_ID.set(null);
         handler.dispatchPrompt(subscriber(null), "explain");
@@ -515,7 +516,7 @@ class AiEndpointHandlerRoomRunTest {
         awaitRunEnd();
         assertEquals(List.of("streaming-text:only", "complete"), replayed(),
                 "past the cap the run ends at its return, as complete");
-        assertTrue(RunRegistryHolder.get().lookup(firstRun).isPresent(), "the run left open first goes on");
+        assertTrue(RunRegistries.of(config).lookup(firstRun).isPresent(), "the run left open first goes on");
 
         var secondRun = RUN_ID.get();
         RUN_ID.set(firstRun);
@@ -525,7 +526,7 @@ class AiEndpointHandlerRoomRunTest {
         handler.dispatchPrompt(subscriber(null), "explain");
         awaitRunId();
         awaitPromptReturned();
-        assertTrue(RunRegistryHolder.get().lookup(RUN_ID.get()).isPresent(),
+        assertTrue(RunRegistries.of(config).lookup(RUN_ID.get()).isPresent(),
                 "the left-open run that ended freed its place");
         assertFalse(RUN_ID.get().equals(secondRun));
     }
@@ -629,7 +630,7 @@ class AiEndpointHandlerRoomRunTest {
         awaitRunEnd();
         assertEquals(List.of("streaming-text:only", "cancelled:operator"), replayed(),
                 "the destroyed endpoint's left-open run is ended");
-        assertTrue(RunRegistryHolder.get().lookup(othersRun).isPresent(), "another endpoint's run goes on");
+        assertTrue(RunRegistries.of(config).lookup(othersRun).isPresent(), "another endpoint's run goes on");
         assertTrue(sweeperRunning(), "the sweeper keeps running for the endpoint still live");
         RUN_ID.set(othersRun);
         sweep(1L);
@@ -661,7 +662,7 @@ class AiEndpointHandlerRoomRunTest {
         awaitRunId();
         awaitPromptReturned();
 
-        assertTrue(RunRegistryHolder.get().lookup(RUN_ID.get()).isPresent(),
+        assertTrue(RunRegistries.of(config).lookup(RUN_ID.get()).isPresent(),
                 "the destroyed endpoint's run freed its place: this run is left open");
     }
 
@@ -698,7 +699,7 @@ class AiEndpointHandlerRoomRunTest {
         assertEquals("cancelled:operator", last(replayed()), "cancelled by the endpoint's teardown");
         assertTrue(RunDisconnectGrace.isDetached(othersRun), "another endpoint's run keeps its grace");
         assertEquals(1, othersRuntime.cancelled.getCount(), "another endpoint's run is not cancelled");
-        assertTrue(RunRegistryHolder.get().lookup(othersRun).isPresent(), "another endpoint's run goes on");
+        assertTrue(RunRegistries.of(config).lookup(othersRun).isPresent(), "another endpoint's run goes on");
     }
 
     /**
@@ -770,7 +771,7 @@ class AiEndpointHandlerRoomRunTest {
         var uuid = sameId ? prompter.uuid() : "reloaded-" + UUID.randomUUID();
         reconnect(uuid, "alice", new StringWriter());
         assertFalse(RunDisconnectGrace.isDetached(RUN_ID.get()), "the reattach rescinds the grace");
-        assertTrue(RunRegistryHolder.get().lookup(RUN_ID.get()).isPresent(), "the reattached run goes on");
+        assertTrue(RunRegistries.of(config).lookup(RUN_ID.get()).isPresent(), "the reattached run goes on");
         return uuid;
     }
 
@@ -905,7 +906,7 @@ class AiEndpointHandlerRoomRunTest {
         assertFalse(runtime.cancelled.await(1_500, TimeUnit.MILLISECONDS),
                 "the run its prompter is still connected for is not cancelled");
         assertFalse(RunDisconnectGrace.isDetached(RUN_ID.get()), "no grace runs for it");
-        assertTrue(RunRegistryHolder.get().lookup(RUN_ID.get()).isPresent(), "the run goes on");
+        assertTrue(RunRegistries.of(config).lookup(RUN_ID.get()).isPresent(), "the run goes on");
         runtime.finish();
         awaitTerminal(member);
         assertEquals(List.of("streaming-text:partial ", "streaming-text:rest", "complete"), text(member),
@@ -1161,17 +1162,17 @@ class AiEndpointHandlerRoomRunTest {
     }
 
     /** Waits for the run to leave the live registry: its execution ended. */
-    private static void awaitRunEnd() throws InterruptedException {
+    private void awaitRunEnd() throws InterruptedException {
         var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (RunRegistryHolder.get().lookup(RUN_ID.get()).isPresent() && System.nanoTime() < deadline) {
+        while (RunRegistries.of(config).lookup(RUN_ID.get()).isPresent() && System.nanoTime() < deadline) {
             Thread.sleep(5);
         }
-        assertTrue(RunRegistryHolder.get().lookup(RUN_ID.get()).isEmpty(), "the run must have ended");
+        assertTrue(RunRegistries.of(config).lookup(RUN_ID.get()).isEmpty(), "the run must have ended");
     }
 
     /** What the run's replay buffer holds, as {@code type:data}. */
-    private static List<String> replayed() {
-        var run = RunRegistryHolder.get().lookupReplayable(RUN_ID.get()).orElseThrow();
+    private List<String> replayed() {
+        var run = RunRegistries.of(config).lookupReplayable(RUN_ID.get()).orElseThrow();
         return run.replayBuffer().snapshot().stream()
                 .map(e -> e.payload() == null || e.payload().isEmpty() ? e.type() : e.type() + ":" + e.payload())
                 .toList();
