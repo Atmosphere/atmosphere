@@ -24,11 +24,20 @@ import jakarta.websocket.SendResult;
 import jakarta.websocket.Session;
 import jakarta.websocket.server.HandshakeRequest;
 import jakarta.websocket.server.ServerEndpointConfig;
+import org.atmosphere.cache.BroadcastMessage;
 import org.atmosphere.container.JSR356Endpoint;
+import org.atmosphere.cpr.AsyncIOInterceptorAdapter;
 import org.atmosphere.cpr.AtmosphereConfig;
 import org.atmosphere.cpr.AtmosphereFramework;
 import org.atmosphere.cpr.AtmosphereRequest;
+import org.atmosphere.cpr.AtmosphereResource;
+import org.atmosphere.cpr.AtmosphereResponse;
+import org.atmosphere.cpr.AtmosphereResponseImpl;
+import org.atmosphere.cpr.Broadcaster;
+import org.atmosphere.cpr.BroadcasterCache;
+import org.atmosphere.cpr.BroadcasterConfig;
 import org.atmosphere.websocket.WebSocketProcessor;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
@@ -36,9 +45,13 @@ import org.mockito.stubbing.Answer;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Vector;
 
@@ -49,6 +62,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -57,6 +71,8 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.*;
 
 public class JSR356WebSocketTest {
@@ -64,6 +80,7 @@ public class JSR356WebSocketTest {
     private JSR356WebSocket webSocket;
     private Session session;
     private RemoteEndpoint.Async asyncRemoteEndpoint;
+    private BroadcasterCache broadcasterCache;
 
     @BeforeEach
     public void setUp() throws Exception {
@@ -137,8 +154,96 @@ public class JSR356WebSocketTest {
         });
     }
 
+    @Timeout(value = 1000, unit = TimeUnit.MILLISECONDS)
+    @Test
+    public void failedTextWriteCachesMessageBeforeInterceptors() throws Exception {
+        AtmosphereResponse response = prepareLengthPrefixingWebSocket();
+        mockWriteResult(new SendResult(session, new RuntimeException("Fails")));
+
+        webSocket.write(response, "Hello");
+        webSocket.write(response, "xHelloy".getBytes(StandardCharsets.UTF_8), 1, 5);
+
+        verify(asyncRemoteEndpoint, times(2)).sendText(eq("5|Hello"), any(SendHandler.class));
+        List<Object> cached = cachedMessages(2);
+        assertEquals("Hello", cached.get(0));
+        assertArrayEquals("Hello".getBytes(StandardCharsets.UTF_8), (byte[]) cached.get(1));
+    }
+
+    @Timeout(value = 1000, unit = TimeUnit.MILLISECONDS)
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void failedBinaryWriteCachesMessageBeforeInterceptors(boolean writeString) throws Exception {
+        AtmosphereResponse response = prepareLengthPrefixingWebSocket();
+        webSocket.binaryWrite(true);
+        mockWriteResult(new SendResult(session, new RuntimeException("Fails")));
+
+        if (writeString) {
+            webSocket.write(response, "Hello");
+        } else {
+            webSocket.write(response, "xHelloy".getBytes(StandardCharsets.UTF_8), 1, 5);
+        }
+
+        byte[] framed = "5|Hello".getBytes(StandardCharsets.UTF_8);
+        verify(asyncRemoteEndpoint).sendBinary(eq(ByteBuffer.wrap(framed)), any(SendHandler.class));
+        Object cached = cachedMessages(1).get(0);
+        if (writeString) {
+            assertEquals("Hello", cached);
+        } else {
+            assertArrayEquals("Hello".getBytes(StandardCharsets.UTF_8), (byte[]) cached);
+        }
+    }
+
+    @Timeout(value = 1000, unit = TimeUnit.MILLISECONDS)
+    @Test
+    public void failedDirectWriteAfterInterceptorWriteCachesItsOwnMessage() throws Exception {
+        AtmosphereResponse response = prepareLengthPrefixingWebSocket();
+        mockWriteResult(new SendResult(session, new RuntimeException("Fails")));
+
+        webSocket.write(response, "Hello");
+        webSocket.write("Other");
+
+        assertEquals(List.of("Hello", "Other"), cachedMessages(2));
+    }
+
+    private AtmosphereResponse prepareLengthPrefixingWebSocket() {
+        AtmosphereResponse response = AtmosphereResponseImpl.newInstance();
+        response.setCharacterEncoding("UTF-8");
+
+        broadcasterCache = mock(BroadcasterCache.class);
+        BroadcasterConfig broadcasterConfig = mock(BroadcasterConfig.class);
+        when(broadcasterConfig.getBroadcasterCache()).thenReturn(broadcasterCache);
+        Broadcaster broadcaster = mock(Broadcaster.class);
+        when(broadcaster.getID()).thenReturn("broadcaster");
+        when(broadcaster.getBroadcasterConfig()).thenReturn(broadcasterConfig);
+        AtmosphereResource resource = mock(AtmosphereResource.class);
+        when(resource.uuid()).thenReturn("uuid");
+        when(resource.getBroadcaster()).thenReturn(broadcaster);
+        when(resource.getResponse()).thenReturn(response);
+        webSocket.resource(resource);
+
+        // Frames messages the way TrackMessageSizeInterceptor does
+        webSocket.interceptor(new AsyncIOInterceptorAdapter() {
+            @Override
+            public byte[] transformPayload(AtmosphereResponse response, byte[] responseDraft, byte[] data) {
+                String text = new String(responseDraft, StandardCharsets.UTF_8);
+                return (text.length() + "|" + text).getBytes(StandardCharsets.UTF_8);
+            }
+        });
+        return response;
+    }
+
+    private List<Object> cachedMessages(int count) {
+        ArgumentCaptor<BroadcastMessage> message = ArgumentCaptor.forClass(BroadcastMessage.class);
+        verify(broadcasterCache, timeout(500).times(count)).addToCache(eq("broadcaster"), eq("uuid"), message.capture());
+        List<Object> messages = new ArrayList<>();
+        for (BroadcastMessage m : message.getAllValues()) {
+            messages.add(m.message());
+        }
+        return messages;
+    }
+
     private void mockWriteResult(final SendResult sendResult) {
-        doAnswer(new Answer<Void>() {
+        Answer<Void> answer = new Answer<Void>() {
             @Override
             public Void answer(final InvocationOnMock invocationOnMock) throws Throwable {
                 new Thread() {
@@ -149,7 +254,9 @@ public class JSR356WebSocketTest {
                 }.start();
                 return null;
             }
-        }).when(asyncRemoteEndpoint).sendText(anyString(), any(SendHandler.class));
+        };
+        doAnswer(answer).when(asyncRemoteEndpoint).sendText(anyString(), any(SendHandler.class));
+        doAnswer(answer).when(asyncRemoteEndpoint).sendBinary(any(ByteBuffer.class), any(SendHandler.class));
     }
     
     @Test
