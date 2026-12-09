@@ -64,6 +64,7 @@
         <module>interactions-postgres</module>
         <module>channels</module>
         <module>sandbox</module>
+        <module>sandbox-floo</module>
         <module>quarkus-extension</module>
         <module>quarkus-admin-extension</module>
         <module>quarkus-grpc</module>
