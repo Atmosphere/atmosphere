@@ -185,7 +185,14 @@ class GatherTest {
         assertTrue(gathered.satisfied());
         assertEquals(List.of("expert"),
                 gathered.accepted().stream().map(AgentResult::agentName).toList());
-        assertEquals(Set.of("slow"), gathered.superseded());
+        assertTrue(gathered.superseded().contains("slow"), "the branch still running is cut short");
+        assertFalse(gathered.superseded().contains("expert"), "the accepted result is never superseded");
+        // "draft" returns at once, but whether the fleet recorded its result
+        // before "expert" decided the rule is a race: it is either settled or
+        // superseded, never both and never neither.
+        assertTrue(gathered.settled().containsKey("draft") != gathered.superseded().contains("draft"),
+                () -> "draft is settled or superseded: settled=" + gathered.settled().keySet()
+                        + " superseded=" + gathered.superseded());
         transport.awaitInterrupts(1);
     }
 
