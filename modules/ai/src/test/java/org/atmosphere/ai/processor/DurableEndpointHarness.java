@@ -1,0 +1,313 @@
+/*
+ * Copyright 2008-2026 Async-IO.org
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not
+ * use this file except in compliance with the License. You may obtain a copy of
+ * the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ * WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ * License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package org.atmosphere.ai.processor;
+
+import org.atmosphere.ai.AgentExecutionContext;
+import org.atmosphere.ai.AgentRuntime;
+import org.atmosphere.ai.AiCapability;
+import org.atmosphere.ai.AiConfig;
+import org.atmosphere.ai.AiConversationMemory;
+import org.atmosphere.ai.AiInterceptor;
+import org.atmosphere.ai.ExecutionHandle;
+import org.atmosphere.ai.StreamingSession;
+import org.atmosphere.ai.filter.AiStreamMessage;
+import org.atmosphere.ai.resume.DurableRunConfig;
+import org.atmosphere.ai.resume.DurableRunSpine;
+import org.atmosphere.ai.resume.DurableRuns;
+import org.atmosphere.ai.resume.EffectJournal;
+import org.atmosphere.ai.resume.RunRegistries;
+import org.atmosphere.ai.resume.RunRegistryHolder;
+import org.atmosphere.config.managed.AnnotatedLifecycle;
+import org.atmosphere.container.BlockingIOCometSupport;
+import org.atmosphere.cpr.AtmosphereConfig;
+import org.atmosphere.cpr.AtmosphereFramework;
+import org.atmosphere.cpr.AtmosphereHandler;
+import org.atmosphere.cpr.AtmosphereRequestImpl;
+import org.atmosphere.cpr.AtmosphereResource;
+import org.atmosphere.cpr.AtmosphereResourceEvent;
+import org.atmosphere.cpr.AtmosphereResourceImpl;
+import org.atmosphere.cpr.AtmosphereResponseImpl;
+import org.atmosphere.cpr.Broadcaster;
+import org.atmosphere.cpr.DefaultBroadcaster;
+import org.atmosphere.cpr.DefaultBroadcasterFactory;
+import org.atmosphere.cpr.RawMessage;
+import org.atmosphere.util.ExecutorsFactory;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+
+/**
+ * One application serving a durable {@code @AiEndpoint} in a test: its
+ * configuration with a spine installed over a given journal, its handlers, and
+ * real connections whose frames are recorded. The handler's own prompt path
+ * runs, the way a deployed endpoint runs it.
+ */
+// Real AtmosphereResourceImpl connections through the deprecated 6-arg constructor,
+// as AiEndpointHandlerRoomRunTest does: no non-deprecated public constructor builds
+// a standalone resource for a unit test.
+@SuppressWarnings("deprecation")
+final class DurableEndpointHarness implements AutoCloseable {
+
+    static final String PATH = "/ai/durable-prompt";
+
+    private final AtmosphereConfig config;
+    private final DefaultBroadcasterFactory factory;
+    private final Broadcaster room;
+    private final List<AiEndpointHandler> handlers = new CopyOnWriteArrayList<>();
+    private final Map<String, List<String>> written = new ConcurrentHashMap<>();
+
+    /**
+     * An application whose durable runs are journaled in {@code journal}, the
+     * lease held under {@code owner} for {@code leaseTtl}; a successful run's
+     * history is kept, so a test can read it afterwards.
+     */
+    DurableEndpointHarness(EffectJournal journal, String owner, Duration leaseTtl) {
+        RunRegistryHolder.reset();
+        config = new AtmosphereFramework().getAtmosphereConfig();
+        factory = new DefaultBroadcasterFactory();
+        factory.configure(DefaultBroadcaster.class, "NEVER", config);
+        config.framework().setBroadcasterFactory(factory);
+        room = factory.get(DefaultBroadcaster.class, PATH + "/" + UUID.randomUUID());
+        DurableRuns.of(config).install(new DurableRunSpine(journal,
+                new DurableRunConfig(true, leaseTtl, true), owner));
+    }
+
+    AtmosphereConfig config() {
+        return config;
+    }
+
+    /** The application's spine. */
+    DurableRunSpine spine() {
+        return DurableRuns.of(config).spine();
+    }
+
+    /**
+     * A handler deployed in this application at {@link #PATH} for
+     * {@code endpoint}, whose {@code @Prompt} method is
+     * {@code onPrompt(String, StreamingSession)}, driving {@code runtime}.
+     */
+    AiEndpointHandler deploy(Class<?> endpoint, AgentRuntime runtime, AiConversationMemory memory) throws Exception {
+        var handler = new AiEndpointHandler(endpoint.getDeclaredConstructor().newInstance(),
+                endpoint.getDeclaredMethod("onPrompt", String.class, StreamingSession.class),
+                30_000L, "", PATH, runtime, List.<AiInterceptor>of(), memory,
+                AnnotatedLifecycle.scan(endpoint));
+        handler.init(config);
+        handlers.add(handler);
+        return handler;
+    }
+
+    /** A connection authenticated as {@code user}; what it is written is recorded. */
+    AtmosphereResourceImpl connection(String user) {
+        var request = AtmosphereRequestImpl.newInstance();
+        if (user != null) {
+            request.setAttribute("ai.userId", user);
+        }
+        var r = new AtmosphereResourceImpl(config, room, request, AtmosphereResponseImpl.newInstance(),
+                mock(BlockingIOCometSupport.class), new Recorder());
+        r.transport(AtmosphereResource.TRANSPORT.WEBSOCKET);
+        room.addAtmosphereResource(r);
+        return r;
+    }
+
+    /** The text and terminal frames {@code r} was written, as {@code type:data}, in order. */
+    List<String> frames(AtmosphereResource r) {
+        var out = new ArrayList<String>();
+        for (var frame : written.getOrDefault(r.uuid(), List.of())) {
+            AiStreamMessage msg;
+            try {
+                msg = AiStreamMessage.parse(frame);
+            } catch (RuntimeException notJson) {
+                continue;
+            }
+            if (msg == null) {
+                continue;
+            }
+            var type = msg.type();
+            if ("streaming-text".equals(type) || "complete".equals(type)
+                    || "cancelled".equals(type) || "error".equals(type)) {
+                out.add(msg.data() == null || msg.data().isEmpty() ? type : type + ":" + msg.data());
+            }
+        }
+        return out;
+    }
+
+    /** Waits for {@code r} to have been written a terminal frame. */
+    void awaitTerminal(AtmosphereResource r) throws InterruptedException {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            var frames = frames(r);
+            if (!frames.isEmpty()) {
+                var last = frames.get(frames.size() - 1);
+                if (last.startsWith("complete") || last.startsWith("cancelled") || last.startsWith("error")) {
+                    return;
+                }
+            }
+            Thread.sleep(10);
+        }
+        throw new AssertionError("no terminal frame for " + r.uuid() + ": " + written.get(r.uuid()));
+    }
+
+    /** Waits for the run {@code runId} to have left this application's live registry. */
+    void awaitRunEnd(String runId) throws InterruptedException {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (RunRegistries.of(config).lookup(runId).isPresent() && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        assertTrue(RunRegistries.of(config).lookup(runId).isEmpty(), "the run must have ended");
+    }
+
+    /** Waits for {@code thread} (a {@code @Prompt} thread) to have ended, its durable drive with it. */
+    static void awaitEnd(Thread thread) throws InterruptedException {
+        assertTrue(thread != null, "the @Prompt method must have run");
+        assertTrue(thread.join(Duration.ofSeconds(10)), "the @Prompt thread must have ended");
+    }
+
+    @Override
+    public void close() {
+        handlers.forEach(AiEndpointHandler::destroy);
+        RunRegistryHolder.reset();
+        room.destroy();
+        factory.destroy();
+        ExecutorsFactory.reset(config);
+    }
+
+    private final class Recorder implements AtmosphereHandler {
+        @Override
+        public void onRequest(AtmosphereResource r) {
+        }
+
+        @Override
+        public void onStateChange(AtmosphereResourceEvent e) {
+            var msg = e.getMessage();
+            var text = msg instanceof RawMessage raw ? String.valueOf(raw.message()) : String.valueOf(msg);
+            written.computeIfAbsent(e.getResource().uuid(), k -> new CopyOnWriteArrayList<>()).add(text);
+        }
+
+        @Override
+        public void destroy() {
+        }
+    }
+
+    /**
+     * A runtime other than BuiltIn: it answers {@code "answer to <message>"}
+     * and completes, records no request in the journal, and counts its calls.
+     */
+    static final class StubRuntime implements AgentRuntime {
+        final AtomicInteger calls = new AtomicInteger();
+
+        @Override
+        public String name() {
+            return "stub";
+        }
+
+        @Override
+        public boolean isAvailable() {
+            return true;
+        }
+
+        @Override
+        public int priority() {
+            return 0;
+        }
+
+        @Override
+        public void configure(AiConfig.LlmSettings settings) {
+        }
+
+        @Override
+        public Set<AiCapability> capabilities() {
+            return Set.of(AiCapability.TEXT_STREAMING);
+        }
+
+        @Override
+        public void execute(AgentExecutionContext context, StreamingSession session) {
+            calls.incrementAndGet();
+            session.send("answer to " + context.message());
+            session.complete();
+        }
+
+        @Override
+        public ExecutionHandle executeWithHandle(AgentExecutionContext context, StreamingSession session) {
+            execute(context, session);
+            return ExecutionHandle.completed();
+        }
+    }
+
+    /** An output sink for a resume that names its run and records what it is sent. */
+    static final class SinkSession implements StreamingSession {
+        private final String runId;
+        final StringBuilder text = new StringBuilder();
+        volatile boolean closed;
+
+        SinkSession(String runId) {
+            this.runId = runId;
+        }
+
+        @Override
+        public java.util.Optional<String> runId() {
+            return java.util.Optional.of(runId);
+        }
+
+        @Override
+        public String sessionId() {
+            return "sink-" + runId;
+        }
+
+        @Override
+        public void send(String chunk) {
+            text.append(chunk);
+        }
+
+        @Override
+        public void sendMetadata(String key, Object value) {
+        }
+
+        @Override
+        public void progress(String message) {
+        }
+
+        @Override
+        public void complete() {
+            closed = true;
+        }
+
+        @Override
+        public void complete(String summary) {
+            closed = true;
+        }
+
+        @Override
+        public void error(Throwable t) {
+            closed = true;
+        }
+
+        @Override
+        public boolean isClosed() {
+            return closed;
+        }
+    }
+}

@@ -57,6 +57,11 @@ public final class EffectKeys {
         return sha256Hex(runId, "input");
     }
 
+    /** Key for the once-per-run {@code @Prompt} input effect ({@link EffectKind#PROMPT_INPUT}). */
+    public static String promptInput(String runId) {
+        return sha256Hex(runId, "prompt");
+    }
+
     /**
      * Key for an LLM round, derived positionally from the tool-loop round index.
      * Stable under full replay because replay re-walks rounds {@code 0, 1, 2, …}

@@ -1547,6 +1547,11 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                     // of whichever runtime drives it resolve it (DurableRunContext.of).
                     durableScope.get().ifPresent(c -> session.putInjectable(
                             org.atmosphere.ai.resume.DurableRunContext.class, c));
+                    // The @Prompt input, recorded before the body runs, so a crash
+                    // anywhere in it (even before its first model call) leaves a
+                    // run whose body a resume can invoke again, on every runtime.
+                    durableScope.get().ifPresent(c -> recordPromptInput(durableSpine, c,
+                            promptText, multiModal, run, runUserId, model));
                     // Scope confines what the user asked: admit the inbound message
                     // before the @Prompt method runs, so an off-scope prompt never
                     // drives its work (a coordinator's fleet dispatch, tool calls).
@@ -1844,6 +1849,31 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             logger.warn("Could not end the left-open run of session {} on destroy: {}",
                     session.sessionId(), e.toString(), e);
         }
+    }
+
+    /**
+     * Record the {@code @Prompt} input of a durable run before its body
+     * dispatches ({@link org.atmosphere.ai.resume.EffectKind#PROMPT_INPUT}).
+     * A multi-modal prompt is not recorded: its parts are not journaled, and a
+     * body invoked again with its text alone would not be the same turn.
+     */
+    private void recordPromptInput(org.atmosphere.ai.resume.DurableRunSpine spine,
+                                   org.atmosphere.ai.resume.DurableRunContext context,
+                                   String promptText, org.atmosphere.ai.MultiModalInput.Decoded multiModal,
+                                   AtmosphereResource run, String runUserId, String model) {
+        if (!multiModal.parts().isEmpty()) {
+            logger.debug("Durable run {}: multi-modal prompt, no prompt seed recorded", context.runId());
+            return;
+        }
+        var toolNames = toolRegistry != null
+                ? toolRegistry.allTools().stream()
+                        .map(org.atmosphere.ai.tool.ToolDefinition::name)
+                        .sorted()
+                        .toArray(String[]::new)
+                : new String[0];
+        spine.recordPromptInput(context, new org.atmosphere.ai.resume.EffectRecord.PromptSeed(
+                promptText, run.uuid(), conversationId(run), runUserId, pathTemplate, model,
+                org.atmosphere.ai.resume.EffectKeys.sha256Hex(toolNames)));
     }
 
     /**

@@ -55,7 +55,10 @@ public final class DurableRunResumer {
         RESUMED,
         /** The requester is not the run's principal — refused (Inv #6). */
         REFUSED,
-        /** No resumable run for that id (disabled, no seed, or still leased). */
+        /**
+         * No resumable run for that id (disabled, no seed, or still leased), or
+         * nothing here can drive it: such a run is left resumable.
+         */
         NOT_FOUND
     }
 
@@ -113,7 +116,7 @@ public final class DurableRunResumer {
      * Admin re-drive: take over the run regardless of its owner (the caller is
      * authorized by an admin role at the endpoint's authz gate, not run
      * ownership). The endpoint's live runtime and tool set are resolved from the
-     * recorded {@link EffectRecord.RunSeed#endpointPath() endpointPath} through
+     * run's recorded endpoint path through
      * this resumer's endpoints; a run whose endpoint is no longer
      * registered cannot be re-driven and is finalized as failed.
      *
@@ -124,11 +127,16 @@ public final class DurableRunResumer {
         Objects.requireNonNull(freshSession, "freshSession");
         var outcome = spine.beginResumeAsAdmin(runId);
         if (outcome instanceof DurableRunSpine.ResumeOutcome.Resume resume) {
-            var endpoint = endpoints.apply(resume.seed().endpointPath());
+            var endpoint = endpoints.apply(resume.context().endpointPath());
             if (endpoint.isEmpty()) {
                 logger.warn("Admin resume of run {}: endpoint '{}' is not registered; cannot re-drive",
-                        resume.context().runId(), resume.seed().endpointPath());
-                spine.completeDrive(resume.context(), false);
+                        resume.context().runId(), resume.context().endpointPath());
+                if (resume.seed() == null) {
+                    // Only the @Prompt input was recorded: the run stays resumable by its owner.
+                    spine.releaseDrive(resume.context());
+                } else {
+                    spine.completeDrive(resume.context(), false);
+                }
                 return Status.NOT_FOUND;
             }
             return drive(outcome, endpoint.get().tools().get(), null,
@@ -149,6 +157,17 @@ public final class DurableRunResumer {
         }
         var resume = (DurableRunSpine.ResumeOutcome.Resume) outcome;
         var context = resume.context();
+        if (resume.seed() == null) {
+            // Only the @Prompt input was recorded (a runtime other than BuiltIn
+            // records no request): rebuilding the runtime request from the
+            // message alone would drop the system prompt and the history, so it
+            // is not passed off as a resume (Invariant #5). Nothing ran: the
+            // lease is given back and the run is left resumable.
+            logger.info("Resume of run {}: no runtime request recorded and no @Prompt body to invoke here; "
+                    + "the run stays resumable", context.runId());
+            spine.releaseDrive(context);
+            return Status.NOT_FOUND;
+        }
         // The re-drive's session carries the run's scope, so its journaled
         // seams replay against it whichever runtime drives it.
         var scoped = new ScopedRunSession(freshSession, context);

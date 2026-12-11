@@ -33,6 +33,7 @@ import java.util.Objects;
  *
  * <p>All payloads are {@link String}s the journal (de)serializes against
  * <em>known</em> record types — {@link RunSeed} for {@link EffectKind#RUN_INPUT},
+ * {@link PromptSeed} for {@link EffectKind#PROMPT_INPUT},
  * {@link RecordedRound} for {@link EffectKind#LLM_ROUND}, and a plain result
  * string for {@link EffectKind#TOOL_CALL}/{@link EffectKind#APPROVAL} — so the
  * generic-{@code Object} deserialization caveat of the checkpoint store never
@@ -95,6 +96,35 @@ public record EffectRecord(
         public RunSeed {
             messages = messages != null ? List.copyOf(messages) : List.of();
         }
+    }
+
+    /**
+     * The recorded {@code @Prompt} input of a run ({@link EffectKind#PROMPT_INPUT}
+     * payload), captured by the endpoint before its body dispatches, whichever
+     * runtime then drives the run. A crash-resume invokes the {@code @Prompt}
+     * body again from it, so the system prompt, conversation memory, tools and
+     * decorators are assembled as on the first drive, rather than rebuilding
+     * the runtime request from the message alone.
+     *
+     * @param message        the decoded text of the prompt
+     * @param memoryKey      the key the run's conversation memory is read and
+     *                       written under (the prompting connection's id), so a
+     *                       resume over another connection keeps the same history
+     * @param conversationId the conversation the run belongs to, or {@code null}
+     * @param userId         the run's principal; a resume request from a different
+     *                       principal is refused before anything runs (Inv #6)
+     * @param endpointPath   the {@code @AiEndpoint} path the run was driven against
+     * @param model          the model the endpoint resolved, or {@code null}
+     * @param toolsDigest    a stable digest of the endpoint's tool set at dispatch
+     */
+    public record PromptSeed(
+            String message,
+            String memoryKey,
+            String conversationId,
+            String userId,
+            String endpointPath,
+            String model,
+            String toolsDigest) {
     }
 
     /**

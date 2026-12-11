@@ -32,6 +32,14 @@ public enum EffectKind {
     RUN_INPUT,
 
     /**
+     * The {@code @Prompt} input of a run, recorded once by the endpoint before
+     * its body dispatches, whichever runtime drives it, so a crash-resume can
+     * invoke the body again with the same message and conversation memory.
+     * Payload is a {@link EffectRecord.PromptSeed}.
+     */
+    PROMPT_INPUT,
+
+    /**
      * One LLM round in the BuiltIn tool loop — the assistant text, the tool
      * calls it emitted, and the token usage. Payload is a
      * {@link EffectRecord.RecordedRound}. Lets BuiltIn replay a completed round

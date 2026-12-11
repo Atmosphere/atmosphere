@@ -18,8 +18,10 @@ package org.atmosphere.ai.resume;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * The entry point that turns the durable-execution machinery from dormant code
@@ -57,6 +59,14 @@ import java.util.Optional;
 public final class DurableRunSpine {
 
     private static final Logger logger = LoggerFactory.getLogger(DurableRunSpine.class);
+
+    /**
+     * The largest {@code @Prompt} message, in UTF-8 bytes, recorded as a
+     * {@link EffectKind#PROMPT_INPUT} seed: a larger one is not recorded, so
+     * the journal holds no unbounded user input (Correctness Invariant #3) and
+     * a later resume of that run reports nothing to resume.
+     */
+    public static final int MAX_PROMPT_INPUT_BYTES = 1024 * 1024;
 
     private final EffectJournal journal;
     private final DurableRunConfig config;
@@ -167,8 +177,67 @@ public final class DurableRunSpine {
     }
 
     /**
+     * Give the lease of a run taken over by {@link #beginResume} back without
+     * finishing the run: nothing was re-driven (no consumer could invoke its
+     * {@code @Prompt} body here), so the run is not marked terminal and keeps
+     * its history, and its owner can resume it later.
+     *
+     * @param context the scope returned by {@link #beginResume}
+     */
+    public void releaseDrive(DurableRunContext context) {
+        Objects.requireNonNull(context, "context");
+        journal.releaseLease(context.runId(), context.owner());
+        logger.debug("Durable run {}: lease released, run left resumable", context.runId());
+    }
+
+    /**
+     * Record the {@code @Prompt} input of a run being driven for the first time
+     * ({@link EffectKind#PROMPT_INPUT}), before its body dispatches, so a
+     * crash-resume can invoke the body again whichever runtime drives it.
+     * Nothing is recorded on a re-drive (a replay-mode scope), when the seed is
+     * already committed, or when the message is larger than
+     * {@link #MAX_PROMPT_INPUT_BYTES}. A journal at its per-run cap rejects the
+     * seed: the run goes on without one, logged at WARN.
+     *
+     * @param context the run's scope, from {@link #beginDrive}
+     * @param seed    the prompt input
+     * @return whether the seed was recorded
+     */
+    public boolean recordPromptInput(DurableRunContext context, EffectRecord.PromptSeed seed) {
+        Objects.requireNonNull(context, "context");
+        Objects.requireNonNull(seed, "seed");
+        if (context.replayMode() || context.journal() == EffectJournal.NOOP) {
+            return false;
+        }
+        var runId = context.runId();
+        var message = seed.message() != null ? seed.message() : "";
+        if (message.length() > MAX_PROMPT_INPUT_BYTES
+                || message.getBytes(StandardCharsets.UTF_8).length > MAX_PROMPT_INPUT_BYTES) {
+            logger.debug("Durable run {}: prompt larger than {} bytes, no prompt seed recorded",
+                    runId, MAX_PROMPT_INPUT_BYTES);
+            return false;
+        }
+        var key = EffectKeys.promptInput(runId);
+        var runJournal = context.journal();
+        try {
+            if (runJournal.lookupCommitted(runId, key).isPresent()) {
+                return false;
+            }
+            runJournal.appendPending(runId, EffectKind.PROMPT_INPUT, key,
+                    EffectKeys.sha256Hex(seed.endpointPath(), seed.model(), seed.toolsDigest(), seed.userId()));
+            runJournal.commit(runId, key, PromptSeeds.serialize(seed));
+            return true;
+        } catch (RejectedExecutionException e) {
+            logger.warn("Durable run {}: journal rejected the prompt seed; the run goes on without one: {}",
+                    runId, e.getMessage());
+            return false;
+        }
+    }
+
+    /**
      * Take over a crashed run for a re-drive. Claims the (now free or expired)
-     * lease, reads the recorded {@link EffectRecord.RunSeed}, and — fail-closed —
+     * lease, reads the recorded {@link EffectRecord.PromptSeed} and
+     * {@link EffectRecord.RunSeed}, and — fail-closed —
      * refuses if the requester is not the run's principal (Inv #6). On success it
      * opens a <em>replay-mode</em> scope, which the caller attaches to the
      * re-drive's session, so the re-drive replays every
@@ -185,7 +254,7 @@ public final class DurableRunSpine {
      */
     public ResumeOutcome beginResume(String runId, String requesterPrincipal) {
         Objects.requireNonNull(requesterPrincipal, "requesterPrincipal");
-        return beginResume(runId, seed -> requesterPrincipal.equals(seed.userId()), true);
+        return beginResume(runId, requesterPrincipal::equals, true);
     }
 
     /**
@@ -198,11 +267,11 @@ public final class DurableRunSpine {
      * @param runId the run to resume
      */
     public ResumeOutcome beginResumeAsAdmin(String runId) {
-        return beginResume(runId, seed -> true, false);
+        return beginResume(runId, userId -> true, false);
     }
 
     private ResumeOutcome beginResume(String runId,
-                                      java.util.function.Predicate<EffectRecord.RunSeed> principalOk,
+                                      java.util.function.Predicate<String> principalOk,
                                       boolean ownerChecked) {
         Objects.requireNonNull(runId, "runId");
         if (!enabled()) {
@@ -212,32 +281,41 @@ public final class DurableRunSpine {
             logger.info("Durable run {}: still leased by a live driver; not resuming", runId);
             return new ResumeOutcome.None("run still leased");
         }
+        var promptRecord = journal.lookupCommitted(runId, EffectKeys.promptInput(runId));
         var seedRecord = journal.lookupCommitted(runId, EffectKeys.runInput(runId));
-        if (seedRecord.isEmpty()) {
+        if (promptRecord.isEmpty() && seedRecord.isEmpty()) {
             // No input seed → nothing to re-drive (a completed+pruned run, or one
-            // that crashed before its first round committed a seed). Give the
+            // that crashed before it recorded a seed). Give the
             // lease back so we never strand it (Inv #1/#2).
             journal.releaseLease(runId, owner);
             return new ResumeOutcome.None("no run seed");
         }
-        EffectRecord.RunSeed seed;
+        EffectRecord.PromptSeed prompt = null;
+        EffectRecord.RunSeed seed = null;
         try {
-            seed = RunSeeds.deserialize(seedRecord.get().resultPayload());
+            if (promptRecord.isPresent()) {
+                prompt = PromptSeeds.deserialize(promptRecord.get().resultPayload());
+            }
+            if (seedRecord.isPresent()) {
+                seed = RunSeeds.deserialize(seedRecord.get().resultPayload());
+            }
         } catch (RuntimeException e) {
             journal.releaseLease(runId, owner);
             logger.warn("Durable run {}: unreadable seed; not resuming", runId, e);
             return new ResumeOutcome.None("unreadable seed");
         }
-        if (!principalOk.test(seed)) {
+        // Both seeds carry the run's principal; whichever was found is checked.
+        var userId = prompt != null ? prompt.userId() : seed.userId();
+        var endpointPath = prompt != null ? prompt.endpointPath() : seed.endpointPath();
+        if (!principalOk.test(userId)) {
             journal.releaseLease(runId, owner);
             logger.warn("Durable run {}: resume refused — requester is not the run principal", runId);
             return new ResumeOutcome.Refused(runId);
         }
-        var ctx = new DurableRunContext(runId, journal, true, owner, seed.userId(), seed.endpointPath(),
-                approvalExpiry);
+        var ctx = new DurableRunContext(runId, journal, true, owner, userId, endpointPath, approvalExpiry);
         logger.info("Durable run {}: resuming in replay mode ({})", runId,
                 ownerChecked ? "owner" : "admin");
-        return new ResumeOutcome.Resume(ctx, seed);
+        return new ResumeOutcome.Resume(ctx, seed, prompt);
     }
 
     /**
@@ -246,8 +324,26 @@ public final class DurableRunSpine {
      */
     public sealed interface ResumeOutcome {
 
-        /** The run is resumable: drive it from {@code seed}, then {@code completeDrive(context, …)}. */
-        record Resume(DurableRunContext context, EffectRecord.RunSeed seed) implements ResumeOutcome {
+        /**
+         * The run is resumable: drive it from {@code prompt} (its {@code @Prompt}
+         * body invoked again) or {@code seed} (its runtime re-driven), then
+         * {@code completeDrive(context, …)}; or, when nothing could drive it,
+         * {@code releaseDrive(context)}. At least one seed is present.
+         *
+         * @param context the replay-mode scope, holding the lease
+         * @param seed    the runtime's recorded request ({@link EffectKind#RUN_INPUT}),
+         *                or {@code null} when the runtime recorded none (only
+         *                BuiltIn does)
+         * @param prompt  the recorded {@code @Prompt} input
+         *                ({@link EffectKind#PROMPT_INPUT}), or {@code null}
+         */
+        record Resume(DurableRunContext context, EffectRecord.RunSeed seed, EffectRecord.PromptSeed prompt)
+                implements ResumeOutcome {
+
+            /** A run resumable from its runtime's recorded request only. */
+            public Resume(DurableRunContext context, EffectRecord.RunSeed seed) {
+                this(context, seed, null);
+            }
         }
 
         /** Nothing to resume (disabled, no seed, lease still live, or unreadable seed). */
