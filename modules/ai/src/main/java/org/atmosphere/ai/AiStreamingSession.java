@@ -157,6 +157,11 @@ public class AiStreamingSession implements StreamingSession {
      * resource's id ({@link #setMemoryKey}).
      */
     private volatile String memoryKey;
+    /**
+     * The conversation the turn's request names, when not the one the
+     * resource's request carries ({@link #setConversationId}).
+     */
+    private volatile String conversationId;
     private final ToolRegistry toolRegistry;
     private final List<AiGuardrail> guardrails;
     /**
@@ -1226,6 +1231,18 @@ public class AiStreamingSession implements StreamingSession {
         this.memoryKey = key == null || key.isBlank() ? null : key;
     }
 
+    /**
+     * Name {@code id} as the conversation of the turn's request
+     * ({@code AiRequest.conversationId()}) rather than the one the resource's
+     * request carries: a crashed durable run resumed over another connection
+     * stays in the conversation of the connection that started it.
+     *
+     * @param id the conversation id; {@code null} or blank restores the resource's
+     */
+    public void setConversationId(String id) {
+        this.conversationId = id == null || id.isBlank() ? null : id;
+    }
+
     /** The key the conversation memory is read and written under. */
     private String memoryKey() {
         var key = memoryKey;
@@ -1465,7 +1482,10 @@ public class AiStreamingSession implements StreamingSession {
         var userId = extractAttribute(runResource, "ai.userId");
         var sessionId = resource.uuid();
         var agentId = extractAttribute(runResource, "ai.agentId");
-        var conversationId = extractAttribute(runResource, "ai.conversationId");
+        var conversationId = this.conversationId;
+        if (conversationId == null) {
+            conversationId = extractAttribute(runResource, "ai.conversationId");
+        }
         if (conversationId == null) {
             conversationId = sessionId;
         }

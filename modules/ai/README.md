@@ -591,8 +591,10 @@ What a resume runs depends on what was recorded and how it was reached:
 - **Reconnect, run with a recorded `@Prompt` input** (any runtime): the `@Prompt`
   body is invoked again (`PromptRedriver`) under the run's id, registered again
   in the run registry, through the same sessions, interceptors, guardrails and
-  dispatch decorators as a first drive, with the conversation memory read and
-  written under the first drive's key. This covers a run that crashed before its
+  dispatch decorators as a first drive, in the first drive's conversation (the
+  request's `conversationId`, and the agent filesystem and plans its tools keep)
+  with the conversation memory read and written under the first drive's key.
+  This covers a run that crashed before its
   first model call. On runtimes other than BuiltIn the model calls run again live
   (only BuiltIn records its LLM rounds), so the model may ask for other tools than
   the first drive did: a tool call with the same tool and arguments as a

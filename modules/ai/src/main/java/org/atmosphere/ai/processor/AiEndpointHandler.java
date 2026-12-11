@@ -1386,7 +1386,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         }
 
         return startRun(new TurnStart(resource, run, connection, promptText, multiModal, roomBroadcast,
-                runUserId, businessMdc, clientRunId, firstDrive(resource, runUserId), null, null, null));
+                runUserId, businessMdc, clientRunId, firstDrive(resource, runUserId), null, null, null, null));
     }
 
     /** This endpoint's {@link org.atmosphere.ai.resume.PromptRedriver}: {@link #redrive}. */
@@ -1409,9 +1409,10 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * id, so a client that reloads meanwhile reattaches to it, with the same
      * sessions, memory, guardrails, interceptors and decorators, the endpoint's
      * timeout and the application's AI environment — over {@code session},
-     * which carries the run's replay-mode scope, and with its conversation
-     * memory keyed as the first drive's was. The drive is the resumer's: this
-     * neither begins nor completes it, and reports how the run ended.
+     * which carries the run's replay-mode scope, in the first drive's
+     * conversation, its memory keyed as the first drive's was. The drive is the
+     * resumer's: this neither begins nor completes it, and reports how the run
+     * ended.
      *
      * <p>Declines, starting nothing, without a connection (an admin re-drive:
      * the body reads the connection's request, and approvals and memory route
@@ -1474,7 +1475,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         if (!startRun(new TurnStart(resource, org.atmosphere.ai.RunScopedResource.of(resource),
                 org.atmosphere.ai.RunScopedResource.connection(resource), message,
                 new org.atmosphere.ai.MultiModalInput.Decoded(message, List.of()), false, context.userId(),
-                businessMdc, null, durability, context.runId(), session, seed.memoryKey()))) {
+                businessMdc, null, durability, context.runId(), session, seed.memoryKey(),
+                seed.conversationId()))) {
             // Only a run by that id registered here already stops a resumed run starting.
             var already = registered.get();
             return already != null ? already : org.atmosphere.ai.resume.PromptRedriver.Outcome.RUNNING;
@@ -1535,15 +1537,16 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * read of its request, the prompt, the client's run id if it minted one,
      * and how its durable drive begins and ends. A crashed run whose body is
      * invoked again also has its own id ({@code resumedRunId}), the session its
-     * resume writes to ({@code leaf}, already taped by the resume) and the key
-     * of the conversation memory its first drive used ({@code memoryKey});
-     * {@code null} for a prompt dispatched now.
+     * resume writes to ({@code leaf}, already taped by the resume), the key
+     * of the conversation memory its first drive used ({@code memoryKey}) and
+     * the conversation it ran in ({@code conversationId}); {@code null} for a
+     * prompt dispatched now.
      */
     private record TurnStart(AtmosphereResource resource, AtmosphereResource run, AtmosphereResource connection,
                              String promptText, org.atmosphere.ai.MultiModalInput.Decoded multiModal,
                              boolean roomBroadcast, String runUserId, java.util.Map<String, String> businessMdc,
                              String clientRunId, TurnDurability durability, String resumedRunId,
-                             StreamingSession leaf, String memoryKey) {
+                             StreamingSession leaf, String memoryKey, String conversationId) {
     }
 
     /**
@@ -1685,6 +1688,9 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             if (turn.memoryKey() != null) {
                 session.setMemoryKey(turn.memoryKey());
             }
+            if (turn.conversationId() != null) {
+                session.setConversationId(turn.conversationId());
+            }
             AiStreamingSession.registerActive(session);
         } catch (RuntimeException | Error e) {
             runExecutionHandle.completeExceptionally(e);
@@ -1738,7 +1744,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                     // is given back once the run is announced, so the run-id
                     // frame leaves while this runs. A failure here ends the run
                     // like a failure of the @Prompt method.
-                    prepareTurn(session, multiModal, run, resource);
+                    prepareTurn(session, multiModal, run, resource, turn.conversationId());
                     // Durable-execution spine: when an operator has opted in (a journal is
                     // resolved), install the per-run scope — the single-writer lease plus
                     // the journal binding — BEFORE the @Prompt body dispatches, so the
@@ -1885,9 +1891,11 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * the request's facts appended to the system prompt, the endpoint's
      * policies, the tools' scope (the run's view of the connection, the
      * code-exec sandbox, the agent filesystem) and the pre-stream hook.
+     * {@code conversationId} names the conversation of a resumed run, its
+     * first drive's; {@code null} takes the connection's.
      */
     private void prepareTurn(AiStreamingSession session, org.atmosphere.ai.MultiModalInput.Decoded multiModal,
-                             AtmosphereResource run, AtmosphereResource resource) {
+                             AtmosphereResource run, AtmosphereResource resource, String conversationId) {
         // Append grounded facts to the END of the system prompt via
         // FactResolver. Appending (not prepending) keeps the stable
         // persona/skills text a byte-identical prefix across turns so
@@ -1946,6 +1954,12 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             if (resource != null) {
                 toolScope.putIfAbsent(AtmosphereResource.class, run);
             }
+            // A resumed run's tools keep the conversation of its first drive:
+            // the plans and files they persisted before the crash.
+            if (conversationId != null && !conversationId.isBlank()) {
+                toolScope.put(org.atmosphere.ai.tool.ToolScopes.ConversationScope.class,
+                        new org.atmosphere.ai.tool.ToolScopes.ConversationScope(conversationId));
+            }
             // Provision a lazy, session-scoped sandbox for the code_exec tool and
             // bind its teardown to this session's terminal path (Invariants #1/#2).
             // No container is started unless the model actually calls code_exec.
@@ -1960,14 +1974,16 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             // scope it here so built-in file tools and user @AiTool methods
             // declaring AgentFileSystem both receive the store rooted at
             // files/{conversationId}/ — the same conversation identity the
-            // memory path uses (ai.conversationId attribute, else the
-            // resource uuid). Non-fatal on failure: the tools then report
+            // turn's request names (a resumed run's first drive's, else the
+            // ai.conversationId attribute, else the resource uuid). Non-fatal
+            // on failure: the tools then report
             // "no agent filesystem is bound" instead of breaking dispatch.
             if (injectables.get(org.atmosphere.ai.fs.AgentFileSystemProvider.class)
                     instanceof org.atmosphere.ai.fs.AgentFileSystemProvider fsProvider) {
                 try {
                     toolScope.putIfAbsent(org.atmosphere.ai.fs.AgentFileSystem.class,
-                            fsProvider.forConversation(conversationId(run)));
+                            fsProvider.forConversation(conversationId != null && !conversationId.isBlank()
+                                    ? conversationId : conversationId(run)));
                 } catch (RuntimeException e) {
                     logger.warn("Agent filesystem not scoped for resource {}: {}",
                             resource.uuid(), e.getMessage());
