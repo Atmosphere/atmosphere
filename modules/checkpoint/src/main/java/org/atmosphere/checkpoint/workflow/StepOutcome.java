@@ -31,7 +31,8 @@ public sealed interface StepOutcome<S> {
 
     /**
      * Hibernate: persist the state and stop. The workflow can be resumed
-     * later (same JVM or a fresh one) and will re-execute this step. This
+     * later (same JVM or a fresh one) and continues at the step after this
+     * one, with the saved state as its input; this step does not run again. This
      * is the durable-pause primitive — it does not park a thread; it
      * returns control to the caller.
      */
