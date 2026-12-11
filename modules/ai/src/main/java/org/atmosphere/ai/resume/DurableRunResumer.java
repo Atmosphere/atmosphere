@@ -145,7 +145,8 @@ public final class DurableRunResumer {
      * registered cannot be re-driven and is finalized as failed. An admin
      * re-drive has no connection, so a {@code @Prompt} body is not invoked
      * again: a run with no recorded runtime request is left resumable by its
-     * owner.
+     * owner, and a run registered on this node is left to the drive that holds
+     * it.
      *
      * @param runId        the run to resume
      * @param freshSession the output sink, carrying {@code runId}

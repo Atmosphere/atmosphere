@@ -1419,8 +1419,9 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * by it), without the run's scope on {@code session}, or when the
      * connection's request can no longer be read. When a run by that id is
      * registered here already (another resume of it, or its first drive, got
-     * there first), nothing is started either: {@code resource} is reattached
-     * to that run, and the outcome says whether it is still running
+     * there first), with or without a connection, nothing is started either:
+     * {@code resource}, if any, is reattached to that run, and the outcome
+     * says whether it is still running
      * ({@link org.atmosphere.ai.resume.PromptRedriver.Outcome#RUNNING}, its own
      * drive holds the lease) or has ended
      * ({@link org.atmosphere.ai.resume.PromptRedriver.Outcome#ENDED}).</p>
@@ -1430,7 +1431,29 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                                                             AtmosphereResource resource) {
         var declined = org.atmosphere.ai.resume.PromptRedriver.Outcome.DECLINED;
         var context = org.atmosphere.ai.resume.DurableRunContext.of(session);
-        if (resource == null || context == null || !context.replayMode()) {
+        if (context == null || !context.replayMode()) {
+            return declined;
+        }
+        // A run by that id registered here (another resume of it, or its first
+        // drive) is that drive's, whoever asks: an admin re-drive, or a
+        // connection that cannot run the body, must not take it for a decline
+        // and run the runtime beside it or give its lease back.
+        var known = runRegistry(resource).lookupReplayable(context.runId());
+        if (known.isPresent()) {
+            logger.info("Run {} is registered here; its @Prompt body is not invoked again", context.runId());
+            if (resource != null) {
+                try {
+                    promptOfKnownRun(resource, known.get());
+                } catch (IllegalStateException e) {
+                    logger.debug("Connection {} could not be reattached to run {}",
+                            resource.uuid(), context.runId(), e);
+                }
+            }
+            return known.get().isDone()
+                    ? org.atmosphere.ai.resume.PromptRedriver.Outcome.ENDED
+                    : org.atmosphere.ai.resume.PromptRedriver.Outcome.RUNNING;
+        }
+        if (resource == null) {
             return declined;
         }
         final java.util.Map<String, String> businessMdc;

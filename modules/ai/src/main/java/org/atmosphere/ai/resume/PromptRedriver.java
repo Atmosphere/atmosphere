@@ -33,7 +33,11 @@ public interface PromptRedriver {
 
     /** How a re-drive of a {@code @Prompt} body ended. */
     enum Outcome {
-        /** Nothing was started: no connection to run it for. The run is untouched. */
+        /**
+         * Nothing was started: no connection to run it for, or none whose
+         * request can still be read, and no run by that id registered here.
+         * The run is untouched.
+         */
         DECLINED,
         /** The body ran again and the run completed normally. */
         COMPLETED,
@@ -61,7 +65,8 @@ public interface PromptRedriver {
      * @param session  the output sink, carrying the run's id and replay-mode
      *                 scope ({@link DurableRunContext#of})
      * @param resource the connection the run is resumed for, or {@code null}
-     *                 when none (an admin re-drive), which declines
+     *                 when none (an admin re-drive), which declines unless a
+     *                 run by that id is registered here
      * @return how the re-drive ended; {@link Outcome#DECLINED},
      *         {@link Outcome#RUNNING} or {@link Outcome#ENDED} when nothing
      *         was started

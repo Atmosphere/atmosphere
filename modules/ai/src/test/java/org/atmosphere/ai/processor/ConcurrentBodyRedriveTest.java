@@ -78,12 +78,23 @@ class ConcurrentBodyRedriveTest {
 
     @Test
     void aSecondResumeWhileTheBodyRunsAgainNeitherRunsNorReleasesIt() throws Exception {
-        secondResumeWhileTheBodyRuns(false);
+        secondResumeWhileTheBodyRuns(false, false);
     }
 
     @Test
     void aSecondResumeOfARunWithARuntimeRequestDoesNotReDriveTheRuntimeAlongsideTheBody() throws Exception {
-        secondResumeWhileTheBodyRuns(true);
+        secondResumeWhileTheBodyRuns(true, false);
+    }
+
+    /** An admin re-drive has no connection: it must not take the live run for a decline either. */
+    @Test
+    void anAdminResumeWhileTheBodyRunsAgainNeitherRunsNorReleasesIt() throws Exception {
+        secondResumeWhileTheBodyRuns(false, true);
+    }
+
+    @Test
+    void anAdminResumeOfARunWithARuntimeRequestDoesNotReDriveTheRuntimeAlongsideTheBody() throws Exception {
+        secondResumeWhileTheBodyRuns(true, true);
     }
 
     @Test
@@ -109,7 +120,7 @@ class ConcurrentBodyRedriveTest {
                 "the lease the second resume took was given back");
     }
 
-    private void secondResumeWhileTheBodyRuns(boolean withRuntimeRequest) throws Exception {
+    private void secondResumeWhileTheBodyRuns(boolean withRuntimeRequest, boolean admin) throws Exception {
         var runId = PromptBodyRedriveTest.crashRun(crashedNode, journal);
         if (withRuntimeRequest) {
             var key = EffectKeys.runInput(runId);
@@ -133,8 +144,10 @@ class ConcurrentBodyRedriveTest {
         var replay = RunRegistries.of(takingOver.config()).lookupReplayable(runId).orElseThrow().replayBuffer();
         var followers = replay.subscriberCount();
         var second = takingOver.connection("alice");
-        var status = resumer.resume(runId, "alice", List.of(), null, runtime,
-                new DurableEndpointHarness.SinkSession(runId), redriver, second);
+        var status = admin
+                ? resumer.resumeAsAdmin(runId, new DurableEndpointHarness.SinkSession(runId))
+                : resumer.resume(runId, "alice", List.of(), null, runtime,
+                        new DurableEndpointHarness.SinkSession(runId), redriver, second);
 
         assertEquals(DurableRunResumer.Status.NOT_FOUND, status, "the run is being driven here already");
         assertEquals(2, CrashOnceEndpoint.INVOCATIONS.size(), "the body is not invoked a second time");
@@ -143,7 +156,9 @@ class ConcurrentBodyRedriveTest {
         assertFalse(journal.claimLease(runId, "probe", Duration.ofMinutes(1)),
                 "the live drive still holds the lease");
         assertTrue(resuming.isAlive(), "the first resume still waits for its run");
-        assertTrue(replay.subscriberCount() > followers, "the second connection follows the live run");
+        if (!admin) {
+            assertTrue(replay.subscriberCount() > followers, "the second connection follows the live run");
+        }
 
         hold.countDown();
         assertTrue(resuming.join(Duration.ofSeconds(10)), "the first resume returns once its run ended");

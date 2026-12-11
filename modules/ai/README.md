@@ -604,8 +604,9 @@ What a resume runs depends on what was recorded and how it was reached:
 - **Reconnect or admin, BuiltIn `RUN_INPUT` seed only** (or a body re-drive that
   declined): the runtime is re-driven from the recorded request, as before.
 - **A run by that id is registered on this node already** (two reconnects of one
-  run racing, or the first drive still registered): nothing runs a second time,
-  neither the body nor the runtime. The client is reattached to that run, whose
+  run racing, an admin re-drive of a run still live here, or the first drive
+  still registered): nothing runs a second time, neither the body nor the
+  runtime. A reconnecting client is reattached to that run, whose
   own drive keeps the lease and completes the run; when that run has already
   ended, the resume gives back only the lease it took. The resume answers
   `NOT_FOUND`.
