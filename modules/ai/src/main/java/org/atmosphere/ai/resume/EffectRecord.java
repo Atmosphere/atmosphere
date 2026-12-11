@@ -69,10 +69,11 @@ public record EffectRecord(
 
     /**
      * The recorded input seed for a run ({@link EffectKind#RUN_INPUT} payload),
-     * captured at the runtime dispatch boundary. A crash-resume re-drives the
-     * runtime directly from this seed — it never re-invokes the {@code @Prompt}
-     * method body — so deterministic replay holds for everything routed through
-     * the journaled seams.
+     * captured at the runtime dispatch boundary by the BuiltIn runtime. A
+     * crash-resume that cannot invoke the {@code @Prompt} body again (no
+     * {@link PromptSeed}, or no connection to run it for) re-drives the runtime
+     * directly from this seed, so deterministic replay holds for everything
+     * routed through the journaled seams.
      *
      * @param model        the model the run dispatched against
      * @param messages     the full chat history at dispatch (system + user + prior)

@@ -28,6 +28,7 @@ import org.atmosphere.ai.resume.DurableRunConfig;
 import org.atmosphere.ai.resume.DurableRunSpine;
 import org.atmosphere.ai.resume.DurableRuns;
 import org.atmosphere.ai.resume.EffectJournal;
+import org.atmosphere.ai.resume.RunReattachSupport;
 import org.atmosphere.ai.resume.RunRegistries;
 import org.atmosphere.ai.resume.RunRegistryHolder;
 import org.atmosphere.config.managed.AnnotatedLifecycle;
@@ -35,10 +36,12 @@ import org.atmosphere.container.BlockingIOCometSupport;
 import org.atmosphere.cpr.AtmosphereConfig;
 import org.atmosphere.cpr.AtmosphereFramework;
 import org.atmosphere.cpr.AtmosphereHandler;
+import org.atmosphere.cpr.AtmosphereRequest;
 import org.atmosphere.cpr.AtmosphereRequestImpl;
 import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.AtmosphereResourceEvent;
 import org.atmosphere.cpr.AtmosphereResourceImpl;
+import org.atmosphere.cpr.AtmosphereResponse;
 import org.atmosphere.cpr.AtmosphereResponseImpl;
 import org.atmosphere.cpr.Broadcaster;
 import org.atmosphere.cpr.DefaultBroadcaster;
@@ -46,6 +49,8 @@ import org.atmosphere.cpr.DefaultBroadcasterFactory;
 import org.atmosphere.cpr.RawMessage;
 import org.atmosphere.util.ExecutorsFactory;
 
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -58,7 +63,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * One application serving a durable {@code @AiEndpoint} in a test: its
@@ -133,6 +142,39 @@ final class DurableEndpointHarness implements AutoCloseable {
         return r;
     }
 
+    /**
+     * A client of this application reconnecting over WebSocket under the new
+     * tracking id {@code uuid}, authenticated as {@code user}, with the id of
+     * {@code runId}: driven through {@code handler}'s connect path, which
+     * resumes a run it does not have from the journal.
+     */
+    AtmosphereResource reconnect(AiEndpointHandler handler, String uuid, String user, String runId)
+            throws Exception {
+        var resource = mock(AtmosphereResource.class);
+        var request = mock(AtmosphereRequest.class);
+        var response = mock(AtmosphereResponse.class);
+        when(resource.uuid()).thenReturn(uuid);
+        when(resource.getRequest()).thenReturn(request);
+        when(resource.getResponse()).thenReturn(response);
+        when(response.getWriter()).thenReturn(new PrintWriter(new StringWriter()));
+        when(resource.getAtmosphereConfig()).thenReturn(config);
+        when(resource.getBroadcaster()).thenReturn(room);
+        when(resource.transport()).thenReturn(AtmosphereResource.TRANSPORT.WEBSOCKET);
+        when(resource.isSuspended()).thenReturn(true);
+        doAnswer(invocation -> resource).when(resource).addEventListener(any());
+        doAnswer(invocation -> resource).when(resource).removeEventListener(any());
+        when(request.getMethod()).thenReturn("GET");
+        when(request.getAttribute("ai.userId")).thenReturn(user);
+        when(request.getAttribute(RunReattachSupport.RUN_ID_ATTRIBUTE)).thenReturn(runId);
+        var attributes = new ConcurrentHashMap<String, Object>();
+        doAnswer(invocation -> attributes.put(invocation.getArgument(0), invocation.getArgument(1)))
+                .when(request).setAttribute(anyString(), any());
+        when(request.getAttribute(RunReattachSupport.ROOM_JOIN_MARK_ATTRIBUTE))
+                .thenAnswer(invocation -> attributes.get(RunReattachSupport.ROOM_JOIN_MARK_ATTRIBUTE));
+        handler.onRequest(resource);
+        return resource;
+    }
+
     /** The text and terminal frames {@code r} was written, as {@code type:data}, in order. */
     List<String> frames(AtmosphereResource r) {
         var out = new ArrayList<String>();
@@ -186,6 +228,15 @@ final class DurableEndpointHarness implements AutoCloseable {
         assertTrue(thread.join(Duration.ofSeconds(10)), "the @Prompt thread must have ended");
     }
 
+    /** Waits up to ten seconds for {@code condition}. */
+    static void awaitThat(java.util.function.BooleanSupplier condition, String what) throws InterruptedException {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertTrue(condition.getAsBoolean(), what);
+    }
+
     @Override
     public void close() {
         handlers.forEach(AiEndpointHandler::destroy);
@@ -218,6 +269,8 @@ final class DurableEndpointHarness implements AutoCloseable {
      */
     static final class StubRuntime implements AgentRuntime {
         final AtomicInteger calls = new AtomicInteger();
+        /** The conversation history each call was given. */
+        final List<List<org.atmosphere.ai.llm.ChatMessage>> histories = new CopyOnWriteArrayList<>();
 
         @Override
         public String name() {
@@ -246,6 +299,7 @@ final class DurableEndpointHarness implements AutoCloseable {
         @Override
         public void execute(AgentExecutionContext context, StreamingSession session) {
             calls.incrementAndGet();
+            histories.add(context.history() != null ? List.copyOf(context.history()) : List.of());
             session.send("answer to " + context.message());
             session.complete();
         }

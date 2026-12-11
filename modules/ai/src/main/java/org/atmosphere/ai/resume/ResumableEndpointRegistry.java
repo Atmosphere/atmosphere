@@ -34,8 +34,21 @@ import java.util.function.Supplier;
  */
 public final class ResumableEndpointRegistry {
 
-    /** The live re-drive context for one endpoint path. */
-    public record EndpointContext(AgentRuntime runtime, Supplier<List<ToolDefinition>> tools) {
+    /**
+     * The live re-drive context for one endpoint path.
+     *
+     * @param runtime  the runtime a recorded runtime request is re-driven through
+     * @param tools    the endpoint's live tool set
+     * @param redriver what invokes the endpoint's {@code @Prompt} body again, or
+     *                 {@code null} when it has none
+     */
+    public record EndpointContext(AgentRuntime runtime, Supplier<List<ToolDefinition>> tools,
+                                  PromptRedriver redriver) {
+
+        /** An endpoint whose runs are re-driven through their runtime only. */
+        public EndpointContext(AgentRuntime runtime, Supplier<List<ToolDefinition>> tools) {
+            this(runtime, tools, null);
+        }
     }
 
     private static final ConcurrentHashMap<String, EndpointContext> ENDPOINTS = new ConcurrentHashMap<>();

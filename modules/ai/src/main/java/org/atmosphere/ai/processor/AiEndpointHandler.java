@@ -965,7 +965,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         var resumer = durableResumer(resource);
         Thread.startVirtualThread(() -> {
             try {
-                var status = resumer.resume(runId, principal, tools, null, runtime, session);
+                var status = resumer.resume(runId, principal, tools, null, runtime, session,
+                        bodyRedriver, resource);
                 logger.info("Durable resume of run {} for resource {}: {}",
                         runId, resource.uuid(), status);
             } catch (RuntimeException e) {
@@ -1016,7 +1017,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             org.atmosphere.ai.resume.DurableRuns.of(config).registerEndpoint(pathTemplate, runtime,
                     () -> toolRegistry != null
                             ? java.util.List.copyOf(toolRegistry.allTools())
-                            : java.util.List.of());
+                            : java.util.List.of(),
+                    bodyRedriver);
         }
     }
 
@@ -1384,7 +1386,85 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         }
 
         return startRun(new TurnStart(resource, run, connection, promptText, multiModal, roomBroadcast,
-                runUserId, businessMdc, clientRunId, firstDrive(resource, runUserId)));
+                runUserId, businessMdc, clientRunId, firstDrive(resource, runUserId), null, null, null));
+    }
+
+    /** This endpoint's {@link org.atmosphere.ai.resume.PromptRedriver}: {@link #redrive}. */
+    private final org.atmosphere.ai.resume.PromptRedriver bodyRedriver = new BodyRedriver();
+
+    /** Invokes this endpoint's {@code @Prompt} body again for a resumed durable run ({@link #redrive}). */
+    private final class BodyRedriver implements org.atmosphere.ai.resume.PromptRedriver {
+        @Override
+        public Outcome redrive(org.atmosphere.ai.resume.EffectRecord.PromptSeed seed, StreamingSession session,
+                               AtmosphereResource resource) {
+            return AiEndpointHandler.this.redrive(seed, session, resource);
+        }
+    }
+
+    /**
+     * Invoke the {@code @Prompt} body of a crashed durable run again, for the
+     * connection {@code resource} that reconnected with its run id: the
+     * {@link org.atmosphere.ai.resume.PromptRedriver} this endpoint registers.
+     * The run is started as a prompt dispatched now is — registered under its
+     * id, so a client that reloads meanwhile reattaches to it, with the same
+     * sessions, memory, guardrails, interceptors and decorators, the endpoint's
+     * timeout and the application's AI environment — over {@code session},
+     * which carries the run's replay-mode scope, and with its conversation
+     * memory keyed as the first drive's was. The drive is the resumer's: this
+     * neither begins nor completes it, and reports how the run ended.
+     *
+     * <p>Declines, starting nothing, without a connection (an admin re-drive:
+     * the body reads the connection's request, and approvals and memory route
+     * by it), without the run's scope on {@code session}, when the connection's
+     * request can no longer be read, or when a run by that id is registered.</p>
+     */
+    org.atmosphere.ai.resume.PromptRedriver.Outcome redrive(org.atmosphere.ai.resume.EffectRecord.PromptSeed seed,
+                                                            StreamingSession session,
+                                                            AtmosphereResource resource) {
+        var declined = org.atmosphere.ai.resume.PromptRedriver.Outcome.DECLINED;
+        var context = org.atmosphere.ai.resume.DurableRunContext.of(session);
+        if (resource == null || context == null || !context.replayMode()) {
+            return declined;
+        }
+        final java.util.Map<String, String> businessMdc;
+        try {
+            businessMdc = snapshotBusinessMdc(resource);
+            if (resource.getRequest() != null) {
+                resource.getRequest().setAttribute(StreamingSessions.ROOM_BROADCAST_ATTRIBUTE, false);
+            }
+        } catch (IllegalStateException e) {
+            logger.debug("Request of connection {} is no longer usable; run {} not re-driven for it",
+                    resource.uuid(), context.runId(), e);
+            return declined;
+        }
+        var runEnd = new java.util.concurrent.CompletableFuture<Boolean>();
+        var durability = new TurnDurability() {
+            @Override
+            public java.util.Optional<org.atmosphere.ai.resume.DurableRunContext> begin(String runId) {
+                return java.util.Optional.of(context);
+            }
+
+            @Override
+            public void end(org.atmosphere.ai.resume.DurableRunContext ended, boolean success) {
+                runEnd.complete(success);
+            }
+
+            @Override
+            public void notBegun() {
+                runEnd.complete(false);
+            }
+        };
+        var message = seed.message() != null ? seed.message() : "";
+        logger.info("Run {}: invoking its @Prompt body again for {}", context.runId(), resource.uuid());
+        if (!startRun(new TurnStart(resource, org.atmosphere.ai.RunScopedResource.of(resource),
+                org.atmosphere.ai.RunScopedResource.connection(resource), message,
+                new org.atmosphere.ai.MultiModalInput.Decoded(message, List.of()), false, context.userId(),
+                businessMdc, null, durability, context.runId(), session, seed.memoryKey()))) {
+            return declined;
+        }
+        return runEnd.join()
+                ? org.atmosphere.ai.resume.PromptRedriver.Outcome.COMPLETED
+                : org.atmosphere.ai.resume.PromptRedriver.Outcome.FAILED;
     }
 
     /**
@@ -1420,17 +1500,26 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
 
         /** End the drive begun by {@link #begin}, {@code success} when the run completed normally. */
         void end(org.atmosphere.ai.resume.DurableRunContext context, boolean success);
+
+        /** The run ended before its drive began: it failed setting its turn up. */
+        default void notBegun() {
+        }
     }
 
     /**
      * What a run is started from: the connection that prompted it and what was
      * read of its request, the prompt, the client's run id if it minted one,
-     * and how its durable drive begins and ends.
+     * and how its durable drive begins and ends. A crashed run whose body is
+     * invoked again also has its own id ({@code resumedRunId}), the session its
+     * resume writes to ({@code leaf}, already taped by the resume) and the key
+     * of the conversation memory its first drive used ({@code memoryKey});
+     * {@code null} for a prompt dispatched now.
      */
     private record TurnStart(AtmosphereResource resource, AtmosphereResource run, AtmosphereResource connection,
                              String promptText, org.atmosphere.ai.MultiModalInput.Decoded multiModal,
                              boolean roomBroadcast, String runUserId, java.util.Map<String, String> businessMdc,
-                             String clientRunId, TurnDurability durability) {
+                             String clientRunId, TurnDurability durability, String resumedRunId,
+                             StreamingSession leaf, String memoryKey) {
     }
 
     /**
@@ -1440,7 +1529,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      *
      * @return {@code false} when the prompt was not started: a run by the
      * client's id was registered meanwhile, which {@code resource} is
-     * reattached to when it owns it
+     * reattached to when it owns it, or, for a resumed run, a run by its id is
+     * registered already
      */
     private boolean startRun(TurnStart turn) {
         final var resource = turn.resource();
@@ -1460,7 +1550,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         // buffer holds what the client received. Registered with the run below.
         // See RunEventCapturingSession javadoc. Named at creation, so its warnings
         // name the run; its long-polling bounds are the application's.
-        var runId = clientRunId != null ? clientRunId : java.util.UUID.randomUUID().toString();
+        var runId = turn.resumedRunId() != null ? turn.resumedRunId()
+                : clientRunId != null ? clientRunId : java.util.UUID.randomUUID().toString();
         // A room's run id reaches every member with the reply: the buffer knows
         // its room, so only the prompter's own reattach holds its grace off.
         var replayBuffer = roomBroadcast
@@ -1490,7 +1581,14 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         recordConnectionOwner(run);
         var registry = runRegistry(resource);
         final org.atmosphere.ai.resume.AgentResumeHandle handle;
-        if (clientRunId != null) {
+        if (turn.resumedRunId() != null) {
+            handle = registry.registerIfAbsent(
+                    pathTemplate, runUserId, resource.uuid(), runExecutionHandle, replayBuffer, runId);
+            if (handle == null) {
+                logger.info("Run {} is registered meanwhile; its @Prompt body is not invoked again", runId);
+                return false;
+            }
+        } else if (clientRunId != null) {
             handle = registry.registerIfAbsent(
                     pathTemplate, runUserId, resource.uuid(), runExecutionHandle, replayBuffer, runId);
             if (handle == null) {
@@ -1518,7 +1616,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         final AiStreamingSession session;
         try {
             capturing = new org.atmosphere.ai.resume.RunEventCapturingSession(
-                    roomBroadcast
+                    turn.leaf() != null ? turn.leaf()
+                            : roomBroadcast
                             ? StreamingSessions.startRoomBroadcast(connection)
                             : StreamingSessions.start(connection),
                     replayBuffer);
@@ -1541,7 +1640,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             // events, @Prompt-body sends, handler error/timeout routing). Run
             // identity is late-bound — bindRun fires right after setRunId below.
             // Zero-cost no-op when nothing is installed.
-            if (org.atmosphere.ai.tape.TapeSupport.installed()) {
+            if (turn.leaf() == null && org.atmosphere.ai.tape.TapeSupport.installed()) {
                 traced = org.atmosphere.ai.tape.TapeSupport.wrap(traced,
                         org.atmosphere.ai.tape.TapeRunInfo.endpoint(conversationId(run),
                                 resource.uuid(), pathTemplate, model,
@@ -1552,6 +1651,9 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             session = new AiStreamingSession(traced, runtime,
                     systemPrompt, model, interceptors, run, memory,
                     toolRegistry, guardrails, contextProviders, metrics, responseType);
+            if (turn.memoryKey() != null) {
+                session.setMemoryKey(turn.memoryKey());
+            }
             AiStreamingSession.registerActive(session);
         } catch (RuntimeException | Error e) {
             runExecutionHandle.completeExceptionally(e);
@@ -1673,7 +1775,9 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                         throw err;
                     }
                 } finally {
-                    if (leftOpen[0]) {
+                    if (durableScope.get().isEmpty()) {
+                        turn.durability().notBegun();
+                    } else if (leftOpen[0]) {
                         durableScope.get().ifPresent(c -> replayBuffer.whenTerminated().whenComplete((end, failure) ->
                                 completeDurableDrive(turn.durability(), session, c,
                                         end != null && "complete".equals(end.type()))));

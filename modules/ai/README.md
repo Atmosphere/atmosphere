@@ -558,6 +558,11 @@ same-process idempotency only.
 single-writer lease + the journal binding) on the live endpoint run path *before*
 the `@Prompt` body dispatches. From there:
 
+- the endpoint records the run's `@Prompt` input (`PROMPT_INPUT`: the decoded
+  text, the principal, the endpoint path and the key its conversation memory is
+  kept under) before the body runs, on every runtime. A multi-modal prompt, or
+  one over 1 MiB of UTF-8, is not recorded, nor is a prompt the journal rejects
+  at its per-run cap (logged at WARN); such a run has no prompt to resume from;
 - the cross-runtime tool memo in `ToolExecutionHelper.executeWithApproval` records
   every tool call (so **all** runtimes get crash-safe, replayed tool execution);
 - the BuiltIn `OpenAiCompatibleClient` records each LLM round (deep round replay
@@ -580,6 +585,36 @@ to the reconnected client (`DurableSessionInterceptor` reads the parameter; the
 handler resumes from the journal). Independently, the admin `atmosphere_resume_run`
 tool (authorizer-gated, default deny) re-drives a named run, resolving the run's
 endpoint from its recorded seed.
+
+What a resume runs depends on what was recorded and how it was reached:
+
+- **Reconnect, run with a recorded `@Prompt` input** (any runtime): the `@Prompt`
+  body is invoked again (`PromptRedriver`) under the run's id, registered again
+  in the run registry, through the same sessions, interceptors, guardrails and
+  dispatch decorators as a first drive, with the conversation memory read and
+  written under the first drive's key. This covers a run that crashed before its
+  first model call. On runtimes other than BuiltIn the model calls run again live
+  (only BuiltIn records its LLM rounds), so the model may ask for other tools than
+  the first drive did: a tool call with the same tool and arguments as a
+  committed one replays its recorded result, any other runs. When both seeds
+  exist the body is preferred to the BuiltIn request seed. The re-driven reply
+  goes to the reconnecting client only, also on a `broadcastReply` endpoint.
+- **Reconnect or admin, BuiltIn `RUN_INPUT` seed only** (or a body re-drive that
+  declined): the runtime is re-driven from the recorded request, as before.
+- **Admin re-drive of a run with only a `@Prompt` input:** an admin re-drive has
+  no connection to run the body for, so it answers `NOT_FOUND`, gives the lease
+  back and leaves the run unfinished, still resumable by its owner's reconnect.
+
+When the body or the runtime is re-driven, the resumer completes the run's drive
+exactly once, also when the body returns with its session still open (at that
+session's end) or the re-driver fails.
+
+The journal does not tell a run that crashed from one that ended and kept its
+history (a failed run, or any run with `retain-on-success=true`): once the run
+registry has forgotten such a run (after its TTL, or a restart), a reconnect
+carrying its id resumes it, and its body runs again and writes its turn to
+memory again. A run whose first attempt ended in an error already wrote its user
+turn to memory, so a resume of it writes that turn a second time.
 
 **A run id the client mints.** A page reloaded before the server's `X-Atmosphere-Run-Id`
 frame reached it — or before the server even received the prompt — has no id to

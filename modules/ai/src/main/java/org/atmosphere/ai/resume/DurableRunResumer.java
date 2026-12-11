@@ -30,7 +30,9 @@ import java.util.Objects;
 
 /**
  * The production consumer that turns {@link DurableRunSpine#beginResume} into a
- * real re-drive: it reconstructs an {@link AgentExecutionContext} from the
+ * real re-drive. A run whose {@code @Prompt} input was recorded is resumed by
+ * invoking the body again through the endpoint's {@link PromptRedriver}, on
+ * every runtime. Otherwise it reconstructs an {@link AgentExecutionContext} from the
  * recorded run seed plus the endpoint's <em>live</em> tool set and dispatches it
  * through the same {@link AgentRuntime} a fresh run uses, with a replay-mode
  * scope installed. Committed rounds and tool calls replay from the journal (zero
@@ -41,7 +43,9 @@ import java.util.Objects;
  * <p>Both the reconnect-triggered path (a client returning with an
  * {@code X-Atmosphere-Run-Id} for a run no longer live) and the admin re-drive
  * endpoint call this one orchestrator, so a crashed run resumes identically
- * however it is triggered (Correctness Invariant #7, Mode Parity).</p>
+ * however it is triggered (Correctness Invariant #7, Mode Parity), but for the
+ * {@code @Prompt} body: an admin re-drive has no connection to run it for, so
+ * it re-drives only a recorded runtime request.</p>
  *
  * @since 4.0
  */
@@ -107,9 +111,27 @@ public final class DurableRunResumer {
     public Status resume(String runId, String requesterPrincipal,
                          List<ToolDefinition> liveTools, ApprovalStrategy approvalStrategy,
                          AgentRuntime runtime, StreamingSession freshSession) {
+        return resume(runId, requesterPrincipal, liveTools, approvalStrategy, runtime, freshSession, null, null);
+    }
+
+    /**
+     * {@link #resume(String, String, List, ApprovalStrategy, AgentRuntime, StreamingSession)}
+     * for an endpoint whose {@code @Prompt} body {@code redriver} invokes again:
+     * a run with a recorded prompt input is resumed through its body, on every
+     * runtime, which is preferred to re-driving the runtime from its recorded
+     * request; the runtime is re-driven when the redriver declines.
+     *
+     * @param redriver the endpoint's body re-driver, or {@code null}
+     * @param resource the connection the run is resumed for, handed to
+     *                 {@code redriver}; may be {@code null}
+     */
+    public Status resume(String runId, String requesterPrincipal,
+                         List<ToolDefinition> liveTools, ApprovalStrategy approvalStrategy,
+                         AgentRuntime runtime, StreamingSession freshSession,
+                         PromptRedriver redriver, org.atmosphere.cpr.AtmosphereResource resource) {
         Objects.requireNonNull(freshSession, "freshSession");
         return drive(spine.beginResume(runId, requesterPrincipal),
-                liveTools, approvalStrategy, runtime, freshSession);
+                liveTools, approvalStrategy, runtime, freshSession, redriver, resource);
     }
 
     /**
@@ -118,7 +140,10 @@ public final class DurableRunResumer {
      * ownership). The endpoint's live runtime and tool set are resolved from the
      * run's recorded endpoint path through
      * this resumer's endpoints; a run whose endpoint is no longer
-     * registered cannot be re-driven and is finalized as failed.
+     * registered cannot be re-driven and is finalized as failed. An admin
+     * re-drive has no connection, so a {@code @Prompt} body is not invoked
+     * again: a run with no recorded runtime request is left resumable by its
+     * owner.
      *
      * @param runId        the run to resume
      * @param freshSession the output sink, carrying {@code runId}
@@ -140,14 +165,15 @@ public final class DurableRunResumer {
                 return Status.NOT_FOUND;
             }
             return drive(outcome, endpoint.get().tools().get(), null,
-                    endpoint.get().runtime(), freshSession);
+                    endpoint.get().runtime(), freshSession, endpoint.get().redriver(), null);
         }
-        return drive(outcome, List.of(), null, null, freshSession);
+        return drive(outcome, List.of(), null, null, freshSession, null, null);
     }
 
     private Status drive(DurableRunSpine.ResumeOutcome outcome, List<ToolDefinition> liveTools,
                          ApprovalStrategy approvalStrategy, AgentRuntime runtime,
-                         StreamingSession freshSession) {
+                         StreamingSession freshSession, PromptRedriver redriver,
+                         org.atmosphere.cpr.AtmosphereResource resource) {
         if (outcome instanceof DurableRunSpine.ResumeOutcome.None none) {
             logger.debug("Resume not possible: {}", none.reason());
             return Status.NOT_FOUND;
@@ -157,6 +183,10 @@ public final class DurableRunResumer {
         }
         var resume = (DurableRunSpine.ResumeOutcome.Resume) outcome;
         var context = resume.context();
+        if (resume.prompt() != null && redriver != null
+                && redriveBody(resume, redriver, freshSession, resource)) {
+            return Status.RESUMED;
+        }
         if (resume.seed() == null) {
             // Only the @Prompt input was recorded (a runtime other than BuiltIn
             // records no request): rebuilding the runtime request from the
@@ -188,6 +218,48 @@ public final class DurableRunResumer {
             spine.completeDrive(context, ok);
         }
         return Status.RESUMED;
+    }
+
+    /**
+     * Invoke the run's {@code @Prompt} body again through {@code redriver}. The
+     * drive is completed here exactly once on every path the body took —
+     * completed, failed, cancelled, timed out, left open until its session
+     * ended, or a redriver that threw — and not at all when the redriver
+     * declined, which leaves the lease held for the caller's fallback.
+     *
+     * @return {@code false} when the redriver declined
+     */
+    private boolean redriveBody(DurableRunSpine.ResumeOutcome.Resume resume, PromptRedriver redriver,
+                                StreamingSession freshSession, org.atmosphere.cpr.AtmosphereResource resource) {
+        var context = resume.context();
+        var scoped = new ScopedRunSession(freshSession, context);
+        // What a redriver that throws ends the run with.
+        var outcome = PromptRedriver.Outcome.FAILED;
+        try {
+            outcome = redriver.redrive(resume.prompt(), scoped, resource);
+            if (outcome == null) {
+                outcome = PromptRedriver.Outcome.FAILED;
+            }
+        } catch (Exception e) {
+            logger.warn("Resume of run {} failed invoking its @Prompt body again", context.runId(), e);
+            try {
+                if (!scoped.isClosed()) {
+                    scoped.error(e);
+                }
+            } catch (RuntimeException writeFailure) {
+                logger.debug("Could not send the failure of run {}", context.runId(), writeFailure);
+            }
+        } finally {
+            if (outcome != PromptRedriver.Outcome.DECLINED) {
+                scoped.end();
+                spine.completeDrive(context, outcome == PromptRedriver.Outcome.COMPLETED);
+            }
+        }
+        if (outcome == PromptRedriver.Outcome.DECLINED) {
+            logger.debug("Resume of run {}: the @Prompt body re-driver declined", context.runId());
+            return false;
+        }
+        return true;
     }
 
     /**

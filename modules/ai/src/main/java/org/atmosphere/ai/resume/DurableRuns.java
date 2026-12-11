@@ -109,8 +109,19 @@ public final class DurableRuns {
      */
     public void registerEndpoint(String endpointPath, AgentRuntime runtime,
                                  Supplier<List<ToolDefinition>> tools) {
+        registerEndpoint(endpointPath, runtime, tools, null);
+    }
+
+    /**
+     * {@link #registerEndpoint(String, AgentRuntime, Supplier)} for an endpoint
+     * whose {@code @Prompt} body {@code redriver} invokes again on a resume.
+     *
+     * @param redriver the endpoint's body re-driver, or {@code null}
+     */
+    public void registerEndpoint(String endpointPath, AgentRuntime runtime,
+                                 Supplier<List<ToolDefinition>> tools, PromptRedriver redriver) {
         if (endpointPath != null && runtime != null && tools != null) {
-            endpoints.put(endpointPath, new ResumableEndpointRegistry.EndpointContext(runtime, tools));
+            endpoints.put(endpointPath, new ResumableEndpointRegistry.EndpointContext(runtime, tools, redriver));
         }
     }
 

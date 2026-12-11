@@ -152,6 +152,11 @@ public class AiStreamingSession implements StreamingSession {
      */
     private final AtmosphereResource runResource;
     private final AiConversationMemory memory;
+    /**
+     * The key the conversation memory is read and written under, when not the
+     * resource's id ({@link #setMemoryKey}).
+     */
+    private volatile String memoryKey;
     private final ToolRegistry toolRegistry;
     private final List<AiGuardrail> guardrails;
     /**
@@ -1210,6 +1215,24 @@ public class AiStreamingSession implements StreamingSession {
     }
 
     /**
+     * Read and write the conversation memory under {@code key} rather than the
+     * resource's id: a crashed durable run resumed over another connection
+     * keeps the history of the connection that started it. Approvals, the
+     * active-session registry and the request's identity stay the resource's.
+     *
+     * @param key the memory key; {@code null} or blank restores the resource's id
+     */
+    public void setMemoryKey(String key) {
+        this.memoryKey = key == null || key.isBlank() ? null : key;
+    }
+
+    /** The key the conversation memory is read and written under. */
+    private String memoryKey() {
+        var key = memoryKey;
+        return key != null ? key : resource.uuid();
+    }
+
+    /**
      * Install the endpoint-scoped {@link org.atmosphere.ai.intent.IntentRouting}:
      * every admitted turn is routed to a deterministic handler, the LLM, or the
      * human route before dispatch — the same step {@link AiPipeline} runs. An
@@ -1435,7 +1458,7 @@ public class AiStreamingSession implements StreamingSession {
     private AiRequest turnRequest(String message) {
         // Load conversation history if memory is enabled
         var history = memory != null
-                ? memory.getHistory(resource.uuid())
+                ? memory.getHistory(memoryKey())
                 : List.<org.atmosphere.ai.llm.ChatMessage>of();
 
         // Populate identity fields from the AtmosphereResource
@@ -1808,7 +1831,7 @@ public class AiStreamingSession implements StreamingSession {
             // A routing with its own decision model never reads the
             // application's, so it opens no environment for the framework.
             var outcome = IntentDispatch.route(new IntentDispatch.Step(routing,
-                    request.message(), message, request, this, memory, resource.uuid(),
+                    request.message(), message, request, this, memory, memoryKey(),
                     approvalRegistry, cancelPending::get, turnDeadline,
                     routing.decisionModel() != null ? null : environment()));
             if (outcome == IntentDispatch.Outcome.HANDLED) {
@@ -1891,7 +1914,7 @@ public class AiStreamingSession implements StreamingSession {
         // the pipeline path — before the composer existed, @AiEndpoint could
         // not enforce a budget at all.
         var composed = DispatchDecorators.compose(this, new DispatchDecorators.Spec(
-                memory, resource.uuid(), message,
+                memory, memoryKey(), message,
                 userId, agentId != null ? agentId : lineageAgentId, conversationId,
                 metrics, model, runtime != null ? runtime.name() : "unknown",
                 request.model() != null ? request.model() : model,
@@ -2222,7 +2245,7 @@ public class AiStreamingSession implements StreamingSession {
         if (memory != null) {
             var fromId = resource.uuid();
             var toId = agentName + ":" + fromId;
-            memory.copyTo(fromId, toId);
+            memory.copyTo(memoryKey(), toId);
         }
 
         // Dispatch to the target agent via its handler. We look up the
