@@ -290,18 +290,28 @@ public final class DurableRunSpine {
             journal.releaseLease(runId, owner);
             return new ResumeOutcome.None("no run seed");
         }
+        // Each seed is read on its own: one that cannot be read (a corrupt row,
+        // a shape this version does not know) leaves the run resumable from
+        // the other.
         EffectRecord.PromptSeed prompt = null;
         EffectRecord.RunSeed seed = null;
-        try {
-            if (promptRecord.isPresent()) {
+        if (promptRecord.isPresent()) {
+            try {
                 prompt = PromptSeeds.deserialize(promptRecord.get().resultPayload());
+            } catch (RuntimeException e) {
+                logger.warn("Durable run {}: unreadable @Prompt input seed", runId, e);
             }
-            if (seedRecord.isPresent()) {
+        }
+        if (seedRecord.isPresent()) {
+            try {
                 seed = RunSeeds.deserialize(seedRecord.get().resultPayload());
+            } catch (RuntimeException e) {
+                logger.warn("Durable run {}: unreadable runtime request seed", runId, e);
             }
-        } catch (RuntimeException e) {
+        }
+        if (prompt == null && seed == null) {
             journal.releaseLease(runId, owner);
-            logger.warn("Durable run {}: unreadable seed; not resuming", runId, e);
+            logger.warn("Durable run {}: no readable seed; not resuming", runId);
             return new ResumeOutcome.None("unreadable seed");
         }
         // Both seeds carry the run's principal; whichever was found is checked.
