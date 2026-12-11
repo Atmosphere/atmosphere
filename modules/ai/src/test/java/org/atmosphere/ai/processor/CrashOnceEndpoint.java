@@ -19,6 +19,7 @@ import org.atmosphere.ai.StreamingSession;
 import org.atmosphere.ai.annotation.AiEndpoint;
 import org.atmosphere.ai.annotation.Prompt;
 import org.atmosphere.ai.resume.DurableRunContext;
+import org.atmosphere.ai.tool.ToolScopes;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -35,8 +36,12 @@ import java.util.concurrent.TimeUnit;
 @AiEndpoint(path = DurableEndpointHarness.PATH)
 final class CrashOnceEndpoint {
 
-    /** One invocation of the body: its run, its scope, and the message it got. */
-    record Invocation(String runId, DurableRunContext scope, String message) {
+    /**
+     * One invocation of the body: its run, its scope, the message it got, the
+     * conversation its tools are scoped to and the agent filesystem they got.
+     */
+    record Invocation(String runId, DurableRunContext scope, String message, String toolConversation,
+                      Object fileSystem) {
     }
 
     static final List<Invocation> INVOCATIONS = new CopyOnWriteArrayList<>();
@@ -44,12 +49,18 @@ final class CrashOnceEndpoint {
     private static volatile CountDownLatch released = new CountDownLatch(1);
     /** Whether the body, invoked again, fails instead of streaming. */
     static volatile boolean failAgain;
+    /** When set, the body invoked again waits for it before it streams. */
+    static volatile CountDownLatch holdAgain;
 
     /** Forget earlier invocations and hold the next first one. */
     static void reset() {
         released.countDown();
         INVOCATIONS.clear();
         failAgain = false;
+        if (holdAgain != null) {
+            holdAgain.countDown();
+        }
+        holdAgain = null;
         crashed = new CountDownLatch(1);
         released = new CountDownLatch(1);
     }
@@ -65,11 +76,17 @@ final class CrashOnceEndpoint {
     /** Lets the blocked first invocation return: test teardown. */
     static void release() {
         released.countDown();
+        var hold = holdAgain;
+        if (hold != null) {
+            hold.countDown();
+        }
     }
 
     @Prompt
     public void onPrompt(String message, StreamingSession session) throws InterruptedException {
-        INVOCATIONS.add(new Invocation(session.runId().orElseThrow(), DurableRunContext.of(session), message));
+        INVOCATIONS.add(new Invocation(session.runId().orElseThrow(), DurableRunContext.of(session), message,
+                ToolScopes.conversationId(session.injectables()),
+                session.injectables().get(org.atmosphere.ai.fs.AgentFileSystem.class)));
         if (INVOCATIONS.size() == 1) {
             crashed.countDown();
             released.await(30, TimeUnit.SECONDS);
@@ -77,6 +94,10 @@ final class CrashOnceEndpoint {
         }
         if (failAgain) {
             throw new IllegalStateException("the body failed again");
+        }
+        var hold = holdAgain;
+        if (hold != null) {
+            hold.await(30, TimeUnit.SECONDS);
         }
         session.stream(message);
     }

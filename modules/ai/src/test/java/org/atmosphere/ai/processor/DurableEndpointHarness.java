@@ -120,10 +120,17 @@ final class DurableEndpointHarness implements AutoCloseable {
      * {@code onPrompt(String, StreamingSession)}, driving {@code runtime}.
      */
     AiEndpointHandler deploy(Class<?> endpoint, AgentRuntime runtime, AiConversationMemory memory) throws Exception {
+        return deploy(endpoint, runtime, memory, Map.of());
+    }
+
+    /** {@link #deploy(Class, AgentRuntime, AiConversationMemory)} with {@code injectables} for its turns. */
+    AiEndpointHandler deploy(Class<?> endpoint, AgentRuntime runtime, AiConversationMemory memory,
+                             Map<Class<?>, Object> injectables) throws Exception {
         var handler = new AiEndpointHandler(endpoint.getDeclaredConstructor().newInstance(),
                 endpoint.getDeclaredMethod("onPrompt", String.class, StreamingSession.class),
                 30_000L, "", PATH, runtime, List.<AiInterceptor>of(), memory,
-                AnnotatedLifecycle.scan(endpoint));
+                AnnotatedLifecycle.scan(endpoint), new org.atmosphere.ai.tool.DefaultToolRegistry(),
+                List.of(), List.of(), org.atmosphere.ai.AiMetrics.NOOP, List.of(), null, injectables);
         handler.init(config);
         handlers.add(handler);
         return handler;
@@ -271,6 +278,8 @@ final class DurableEndpointHarness implements AutoCloseable {
         final AtomicInteger calls = new AtomicInteger();
         /** The conversation history each call was given. */
         final List<List<org.atmosphere.ai.llm.ChatMessage>> histories = new CopyOnWriteArrayList<>();
+        /** The conversation each call named. */
+        final List<String> conversationIds = new CopyOnWriteArrayList<>();
 
         @Override
         public String name() {
@@ -300,6 +309,7 @@ final class DurableEndpointHarness implements AutoCloseable {
         public void execute(AgentExecutionContext context, StreamingSession session) {
             calls.incrementAndGet();
             histories.add(context.history() != null ? List.copyOf(context.history()) : List.of());
+            conversationIds.add(String.valueOf(context.conversationId()));
             session.send("answer to " + context.message());
             session.complete();
         }

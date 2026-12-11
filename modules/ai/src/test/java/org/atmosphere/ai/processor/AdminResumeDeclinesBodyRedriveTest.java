@@ -18,6 +18,7 @@ package org.atmosphere.ai.processor;
 import org.atmosphere.ai.resume.DurableRunResumer;
 import org.atmosphere.ai.resume.DurableRuns;
 import org.atmosphere.ai.resume.EffectJournal;
+import org.atmosphere.ai.resume.EffectKeys;
 import org.atmosphere.ai.resume.EffectStatus;
 import org.atmosphere.ai.resume.InMemoryEffectJournal;
 import org.junit.jupiter.api.AfterEach;
@@ -85,5 +86,25 @@ class AdminResumeDeclinesBodyRedriveTest {
                 "the owner's reconnect still resumes the run");
         verify(journal, timeout(10_000)).markTerminal(runId, EffectStatus.COMMITTED);
         assertEquals(1, runtime.calls.get());
+    }
+
+    /**
+     * The run's endpoint is not deployed on the node the admin re-drive runs
+     * on: a run with only a prompt seed is left resumable all the same, not
+     * finished as failed.
+     */
+    @Test
+    void anAdminResumeOnANodeWithoutTheEndpointLeavesAPromptSeedOnlyRunResumable() throws Exception {
+        var runId = PromptBodyRedriveTest.crashRun(crashedNode, journal);
+        var sink = new DurableEndpointHarness.SinkSession(runId);
+
+        var status = DurableRuns.of(takingOver.config()).resumer().resumeAsAdmin(runId, sink);
+
+        assertEquals(DurableRunResumer.Status.NOT_FOUND, status, "the endpoint is not registered here");
+        assertEquals(1, CrashOnceEndpoint.INVOCATIONS.size(), "the body did not run");
+        verify(journal, never()).markTerminal(eq(runId), any());
+        assertTrue(journal.lookupCommitted(runId, EffectKeys.promptInput(runId)).isPresent(),
+                "the run keeps its prompt seed");
+        assertTrue(journal.claimLease(runId, "probe", Duration.ofMinutes(1)), "the lease was given back");
     }
 }

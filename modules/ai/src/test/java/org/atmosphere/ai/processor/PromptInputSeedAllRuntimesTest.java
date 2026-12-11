@@ -113,23 +113,29 @@ class PromptInputSeedAllRuntimesTest {
                 "the principal the prompt seed records is checked (Inv #6)");
     }
 
+    /**
+     * A run that crashed with only its prompt recorded — its drive begun, the
+     * seed committed, never marked terminal, its node's lease gone — resumed
+     * with no body to invoke: the runtime is not re-driven from the message
+     * alone, and the run is left resumable.
+     */
     @Test
-    void aRunWithOnlyAPromptSeedAndNoBodyToInvokeIsLeftResumable() throws Exception {
+    void aCrashedRunWithOnlyAPromptSeedAndNoBodyToInvokeIsLeftResumable() {
+        var runId = "run-crashed";
+        var crashed = app.spine().beginDrive(runId, "alice", DurableEndpointHarness.PATH).orElseThrow();
+        assertTrue(app.spine().recordPromptInput(crashed, seed("hello", "alice")));
+        // The node died mid-run: its lease is gone with it, nothing marked the run terminal.
+        journal.releaseLease(runId, "node-a");
         var runtime = new DurableEndpointHarness.StubRuntime();
-        var handler = app.deploy(StreamingEndpoint.class, runtime, null);
-        var prompter = app.connection("alice");
-        handler.dispatchPrompt(prompter, "hello");
-        app.awaitTerminal(prompter);
-        DurableEndpointHarness.awaitEnd(PROMPT_THREAD.get());
-        var runId = RUN_ID.get();
-        var callsBefore = runtime.calls.get();
 
         var status = new DurableRunResumer(app.spine())
                 .resume(runId, "alice", List.of(), null, runtime, new DurableEndpointHarness.SinkSession(runId));
 
         assertEquals(DurableRunResumer.Status.NOT_FOUND, status,
                 "the runtime request is not rebuilt from the message alone");
-        assertEquals(callsBefore, runtime.calls.get(), "the runtime is not re-driven");
+        assertEquals(0, runtime.calls.get(), "the runtime is not re-driven");
+        assertTrue(journal.lookupCommitted(runId, EffectKeys.promptInput(runId)).isPresent(),
+                "the run keeps its prompt seed");
         assertInstanceOf(DurableRunSpine.ResumeOutcome.Resume.class, app.spine().beginResume(runId, "alice"),
                 "the lease was given back and the run is still resumable");
     }

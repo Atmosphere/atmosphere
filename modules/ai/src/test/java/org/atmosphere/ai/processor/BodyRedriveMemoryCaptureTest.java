@@ -16,6 +16,8 @@
 package org.atmosphere.ai.processor;
 
 import org.atmosphere.ai.InMemoryConversationMemory;
+import org.atmosphere.ai.fs.AgentFileSystem;
+import org.atmosphere.ai.fs.AgentFileSystemProvider;
 import org.atmosphere.ai.llm.ChatMessage;
 import org.atmosphere.ai.resume.EffectJournal;
 import org.atmosphere.ai.resume.EffectKeys;
@@ -25,12 +27,17 @@ import org.atmosphere.ai.resume.PromptSeeds;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.AdditionalAnswers;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
@@ -93,5 +100,43 @@ class BodyRedriveMemoryCaptureTest {
                 "the resumed turn is written to memory once, under the first drive's key");
         assertTrue(memory.getHistory("reconnected-2").isEmpty(),
                 "nothing is written under the reconnected connection's id");
+    }
+
+    /**
+     * The resumed body runs in the first drive's conversation: the request the
+     * model gets names it, and the tools are scoped to it, the agent filesystem
+     * the first drive's tools wrote to included. The conversation was taken
+     * from the reconnected connection, so the tail's tools wrote to a new
+     * workspace and the model saw a new conversation.
+     */
+    @Test
+    void theResumedTurnRunsInTheFirstDrivesConversation(@TempDir Path agentRoot) throws Exception {
+        var files = new AgentFileSystemProvider(agentRoot, AgentFileSystem.Limits.defaults());
+        Map<Class<?>, Object> injectables = Map.of(AgentFileSystemProvider.class, files);
+        var firstNode = crashedNode.deploy(CrashOnceEndpoint.class, new DurableEndpointHarness.StubRuntime(),
+                null, injectables);
+        var prompter = crashedNode.connection("alice");
+        firstNode.dispatchPrompt(prompter, "what time is it?");
+        var runId = CrashOnceEndpoint.awaitCrash();
+        var seed = PromptSeeds.deserialize(
+                journal.lookupCommitted(runId, EffectKeys.promptInput(runId)).orElseThrow().resultPayload());
+        assertEquals(prompter.uuid(), seed.conversationId());
+        Thread.sleep(20);
+
+        var runtime = new DurableEndpointHarness.StubRuntime();
+        var handler = takingOver.deploy(CrashOnceEndpoint.class, runtime, null, injectables);
+        takingOver.reconnect(handler, "reconnected-5", "alice", runId);
+        verify(journal, timeout(10_000)).markTerminal(runId, EffectStatus.COMMITTED);
+
+        var first = CrashOnceEndpoint.INVOCATIONS.get(0);
+        var again = CrashOnceEndpoint.INVOCATIONS.get(1);
+        assertEquals(List.of(seed.conversationId()), runtime.conversationIds,
+                "the model's request names the first drive's conversation");
+        assertEquals(seed.conversationId(), again.toolConversation(),
+                "the tools are scoped to the first drive's conversation");
+        assertNotNull(first.fileSystem());
+        assertSame(first.fileSystem(), again.fileSystem(),
+                "the tools get the agent filesystem the first drive's tools wrote to");
+        assertSame(files.forConversation(seed.conversationId()), again.fileSystem());
     }
 }
