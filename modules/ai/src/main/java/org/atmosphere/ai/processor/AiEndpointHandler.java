@@ -1383,6 +1383,76 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                     resource.uuid(), multiModal.parts().size(), promptText);
         }
 
+        return startRun(new TurnStart(resource, run, connection, promptText, multiModal, roomBroadcast,
+                runUserId, businessMdc, clientRunId, firstDrive(resource, runUserId)));
+    }
+
+    /**
+     * The durable drive of a prompt dispatched now: begun on the spine of the
+     * application {@code resource} belongs to, under {@code runUserId}, and
+     * completed on it.
+     */
+    private TurnDurability firstDrive(AtmosphereResource resource, String runUserId) {
+        var spine = durableSpine(resource);
+        return new TurnDurability() {
+            @Override
+            public java.util.Optional<org.atmosphere.ai.resume.DurableRunContext> begin(String runId) {
+                return spine.beginDrive(runId, runUserId, pathTemplate);
+            }
+
+            @Override
+            public void end(org.atmosphere.ai.resume.DurableRunContext context, boolean success) {
+                spine.completeDrive(context, success);
+            }
+        };
+    }
+
+    /**
+     * How a run's durable drive begins and ends. The run's thread begins it
+     * before the {@code @Prompt} body dispatches and ends it once, at the run's
+     * end: when the body returned, or, for a run the body left open, when its
+     * session ends.
+     */
+    private interface TurnDurability {
+
+        /** Begin the drive of {@code runId}: its scope, or none when the run is not driven durably. */
+        java.util.Optional<org.atmosphere.ai.resume.DurableRunContext> begin(String runId);
+
+        /** End the drive begun by {@link #begin}, {@code success} when the run completed normally. */
+        void end(org.atmosphere.ai.resume.DurableRunContext context, boolean success);
+    }
+
+    /**
+     * What a run is started from: the connection that prompted it and what was
+     * read of its request, the prompt, the client's run id if it minted one,
+     * and how its durable drive begins and ends.
+     */
+    private record TurnStart(AtmosphereResource resource, AtmosphereResource run, AtmosphereResource connection,
+                             String promptText, org.atmosphere.ai.MultiModalInput.Decoded multiModal,
+                             boolean roomBroadcast, String runUserId, java.util.Map<String, String> businessMdc,
+                             String clientRunId, TurnDurability durability) {
+    }
+
+    /**
+     * Start the run of a prompt: register it, build its sessions and dispatch
+     * the {@code @Prompt} method on a virtual thread of its own, watched by the
+     * endpoint's timeout.
+     *
+     * @return {@code false} when the prompt was not started: a run by the
+     * client's id was registered meanwhile, which {@code resource} is
+     * reattached to when it owns it
+     */
+    private boolean startRun(TurnStart turn) {
+        final var resource = turn.resource();
+        final var run = turn.run();
+        final var connection = turn.connection();
+        final var promptText = turn.promptText();
+        final var multiModal = turn.multiModal();
+        final var roomBroadcast = turn.roomBroadcast();
+        final var runUserId = turn.runUserId();
+        final var businessMdc = turn.businessMdc();
+        final var clientRunId = turn.clientRunId();
+
         // Producer side of the reattach wire: capture the run's text and
         // terminal frame directly above the connection's leaf session, where
         // every outbound frame passes — what the @Prompt method sends and what
@@ -1542,7 +1612,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                     // journaled tool-memo and LLM-round seams record (or, on a re-drive,
                     // replay) against it. Disabled by default: beginDrive returns empty and
                     // the seams take their byte-identical non-durable path.
-                    durableScope.set(durableSpine.beginDrive(handle.runId(), runUserId, pathTemplate));
+                    durableScope.set(turn.durability().begin(handle.runId()));
                     // The run's session carries its scope, so the journaled seams
                     // of whichever runtime drives it resolve it (DurableRunContext.of).
                     durableScope.get().ifPresent(c -> session.putInjectable(
@@ -1605,13 +1675,13 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 } finally {
                     if (leftOpen[0]) {
                         durableScope.get().ifPresent(c -> replayBuffer.whenTerminated().whenComplete((end, failure) ->
-                                completeDurableDrive(durableSpine, session, c,
+                                completeDurableDrive(turn.durability(), session, c,
                                         end != null && "complete".equals(end.type()))));
                     } else {
                         durableScope.get().ifPresent(c -> {
                             // The run is over: a stream that outlives it journals nothing more.
                             session.removeInjectable(org.atmosphere.ai.resume.DurableRunContext.class);
-                            durableSpine.completeDrive(c, durableSuccess[0]);
+                            turn.durability().end(c, durableSuccess[0]);
                         });
                     }
                     businessMdc.keySet().forEach(org.slf4j.MDC::remove);
@@ -1880,14 +1950,14 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * Complete the durable drive of a run left open at its real end. Runs on
      * the thread that ended the run: a failure is logged, not thrown into it.
      */
-    private static void completeDurableDrive(org.atmosphere.ai.resume.DurableRunSpine spine,
+    private static void completeDurableDrive(TurnDurability durability,
                                              AiStreamingSession session,
                                              org.atmosphere.ai.resume.DurableRunContext context,
                                              boolean success) {
         try {
             // The run is over: nothing after its end journals into it.
             session.removeInjectable(org.atmosphere.ai.resume.DurableRunContext.class);
-            spine.completeDrive(context, success);
+            durability.end(context, success);
         } catch (RuntimeException e) {
             logger.warn("Could not complete the durable drive of run {}: {}", context.runId(), e.toString(), e);
         }
