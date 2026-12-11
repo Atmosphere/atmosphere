@@ -33,12 +33,24 @@ public interface PromptRedriver {
 
     /** How a re-drive of a {@code @Prompt} body ended. */
     enum Outcome {
-        /** Nothing was started (no connection to run it for, or a live run by that id): the run is untouched. */
+        /** Nothing was started: no connection to run it for. The run is untouched. */
         DECLINED,
         /** The body ran again and the run completed normally. */
         COMPLETED,
         /** The body ran again and the run ended in error, was cancelled or timed out. */
-        FAILED
+        FAILED,
+        /**
+         * Nothing was started: a run by that id is registered here and still
+         * running (another resume of it got there first). Its own drive holds
+         * the lease and completes it; the connection follows that run.
+         */
+        RUNNING,
+        /**
+         * Nothing was started: a run by that id is registered here and has
+         * ended, its drive completed by whoever drove it; the connection is
+         * replayed its end.
+         */
+        ENDED
     }
 
     /**
@@ -50,7 +62,8 @@ public interface PromptRedriver {
      *                 scope ({@link DurableRunContext#of})
      * @param resource the connection the run is resumed for, or {@code null}
      *                 when none (an admin re-drive), which declines
-     * @return how the re-drive ended, {@link Outcome#DECLINED} when nothing
+     * @return how the re-drive ended; {@link Outcome#DECLINED},
+     *         {@link Outcome#RUNNING} or {@link Outcome#ENDED} when nothing
      *         was started
      * @throws Exception when the run could not be started; the resumer then
      *                   finishes the run as failed

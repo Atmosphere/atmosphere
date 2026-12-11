@@ -61,7 +61,9 @@ public final class DurableRunResumer {
         REFUSED,
         /**
          * No resumable run for that id (disabled, no seed, or still leased), or
-         * nothing here can drive it: such a run is left resumable.
+         * nothing here can drive it: such a run is left resumable. Also a run
+         * already driven here, by another resume or its first drive: that
+         * drive keeps it.
          */
         NOT_FOUND
     }
@@ -183,9 +185,28 @@ public final class DurableRunResumer {
         }
         var resume = (DurableRunSpine.ResumeOutcome.Resume) outcome;
         var context = resume.context();
-        if (resume.prompt() != null && redriver != null
-                && redriveBody(resume, redriver, freshSession, resource)) {
-            return Status.RESUMED;
+        if (resume.prompt() != null && redriver != null) {
+            switch (redriveBody(resume, redriver, freshSession, resource)) {
+                case COMPLETED, FAILED -> {
+                    return Status.RESUMED;
+                }
+                case RUNNING -> {
+                    // Another drive of the run is live here and holds the lease
+                    // (claimed re-entrantly by this node): neither the runtime
+                    // nor a release may touch it, that drive completes it.
+                    logger.info("Resume of run {}: it is being driven here already", context.runId());
+                    return Status.NOT_FOUND;
+                }
+                case ENDED -> {
+                    // The run ran here and its drive was completed: only the
+                    // lease this resume took is given back.
+                    logger.info("Resume of run {}: it already ran here and ended", context.runId());
+                    spine.releaseDrive(context);
+                    return Status.NOT_FOUND;
+                }
+                case DECLINED -> logger.debug("Resume of run {}: the @Prompt body re-driver declined",
+                        context.runId());
+            }
         }
         if (resume.seed() == null) {
             // Only the @Prompt input was recorded (a runtime other than BuiltIn
@@ -224,12 +245,13 @@ public final class DurableRunResumer {
      * Invoke the run's {@code @Prompt} body again through {@code redriver}. The
      * drive is completed here exactly once on every path the body took —
      * completed, failed, cancelled, timed out, left open until its session
-     * ended, or a redriver that threw — and not at all when the redriver
-     * declined, which leaves the lease held for the caller's fallback.
+     * ended, or a redriver that threw — and not at all when nothing was
+     * started (the redriver declined, or a run by that id is registered here):
+     * the caller decides what becomes of the lease.
      *
-     * @return {@code false} when the redriver declined
+     * @return how the re-drive ended
      */
-    private boolean redriveBody(DurableRunSpine.ResumeOutcome.Resume resume, PromptRedriver redriver,
+    private PromptRedriver.Outcome redriveBody(DurableRunSpine.ResumeOutcome.Resume resume, PromptRedriver redriver,
                                 StreamingSession freshSession, org.atmosphere.cpr.AtmosphereResource resource) {
         var context = resume.context();
         var scoped = new ScopedRunSession(freshSession, context);
@@ -250,16 +272,12 @@ public final class DurableRunResumer {
                 logger.debug("Could not send the failure of run {}", context.runId(), writeFailure);
             }
         } finally {
-            if (outcome != PromptRedriver.Outcome.DECLINED) {
+            if (outcome == PromptRedriver.Outcome.COMPLETED || outcome == PromptRedriver.Outcome.FAILED) {
                 scoped.end();
                 spine.completeDrive(context, outcome == PromptRedriver.Outcome.COMPLETED);
             }
         }
-        if (outcome == PromptRedriver.Outcome.DECLINED) {
-            logger.debug("Resume of run {}: the @Prompt body re-driver declined", context.runId());
-            return false;
-        }
-        return true;
+        return outcome;
     }
 
     /**

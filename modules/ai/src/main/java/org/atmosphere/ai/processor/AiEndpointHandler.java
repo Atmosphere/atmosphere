@@ -1415,8 +1415,14 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      *
      * <p>Declines, starting nothing, without a connection (an admin re-drive:
      * the body reads the connection's request, and approvals and memory route
-     * by it), without the run's scope on {@code session}, when the connection's
-     * request can no longer be read, or when a run by that id is registered.</p>
+     * by it), without the run's scope on {@code session}, or when the
+     * connection's request can no longer be read. When a run by that id is
+     * registered here already (another resume of it, or its first drive, got
+     * there first), nothing is started either: {@code resource} is reattached
+     * to that run, and the outcome says whether it is still running
+     * ({@link org.atmosphere.ai.resume.PromptRedriver.Outcome#RUNNING}, its own
+     * drive holds the lease) or has ended
+     * ({@link org.atmosphere.ai.resume.PromptRedriver.Outcome#ENDED}).</p>
      */
     org.atmosphere.ai.resume.PromptRedriver.Outcome redrive(org.atmosphere.ai.resume.EffectRecord.PromptSeed seed,
                                                             StreamingSession session,
@@ -1438,6 +1444,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             return declined;
         }
         var runEnd = new java.util.concurrent.CompletableFuture<Boolean>();
+        var registered = new java.util.concurrent.atomic.AtomicReference<
+                org.atmosphere.ai.resume.PromptRedriver.Outcome>();
         var durability = new TurnDurability() {
             @Override
             public java.util.Optional<org.atmosphere.ai.resume.DurableRunContext> begin(String runId) {
@@ -1453,6 +1461,13 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             public void notBegun() {
                 runEnd.complete(false);
             }
+
+            @Override
+            public void registeredAlready(boolean running) {
+                registered.set(running
+                        ? org.atmosphere.ai.resume.PromptRedriver.Outcome.RUNNING
+                        : org.atmosphere.ai.resume.PromptRedriver.Outcome.ENDED);
+            }
         };
         var message = seed.message() != null ? seed.message() : "";
         logger.info("Run {}: invoking its @Prompt body again for {}", context.runId(), resource.uuid());
@@ -1460,7 +1475,9 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 org.atmosphere.ai.RunScopedResource.connection(resource), message,
                 new org.atmosphere.ai.MultiModalInput.Decoded(message, List.of()), false, context.userId(),
                 businessMdc, null, durability, context.runId(), session, seed.memoryKey()))) {
-            return declined;
+            // Only a run by that id registered here already stops a resumed run starting.
+            var already = registered.get();
+            return already != null ? already : org.atmosphere.ai.resume.PromptRedriver.Outcome.RUNNING;
         }
         return runEnd.join()
                 ? org.atmosphere.ai.resume.PromptRedriver.Outcome.COMPLETED
@@ -1504,6 +1521,13 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         /** The run ended before its drive began: it failed setting its turn up. */
         default void notBegun() {
         }
+
+        /**
+         * A resumed run was not started: a run by its id is registered here
+         * already, {@code running} when it has not ended.
+         */
+        default void registeredAlready(boolean running) {
+        }
     }
 
     /**
@@ -1530,7 +1554,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * @return {@code false} when the prompt was not started: a run by the
      * client's id was registered meanwhile, which {@code resource} is
      * reattached to when it owns it, or, for a resumed run, a run by its id is
-     * registered already
+     * registered already, which {@code resource} is reattached to and the
+     * turn's durability told of
      */
     private boolean startRun(TurnStart turn) {
         final var resource = turn.resource();
@@ -1585,7 +1610,13 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             handle = registry.registerIfAbsent(
                     pathTemplate, runUserId, resource.uuid(), runExecutionHandle, replayBuffer, runId);
             if (handle == null) {
+                // Another resume of the run, or its first drive, holds it here:
+                // its body is not invoked a second time, and the drive it holds
+                // is its own. The client follows that run instead.
                 logger.info("Run {} is registered meanwhile; its @Prompt body is not invoked again", runId);
+                var known = registry.lookupReplayable(runId);
+                known.ifPresent(k -> promptOfKnownRun(resource, k));
+                turn.durability().registeredAlready(known.isPresent() && !known.get().isDone());
                 return false;
             }
         } else if (clientRunId != null) {
