@@ -85,6 +85,21 @@ $dir"
             dir=$(dirname "$dir")
         done
     done <<<"$files"
+    # A Quarkus extension's runtime module runs extension-descriptor, which
+    # resolves its deployment artifact's dependencies. On a fresh ~/.m2 (a
+    # cloud build) that artifact is only reachable from the reactor, so a
+    # changed runtime builds its deployment sibling with it.
+    local m
+    while IFS= read -r m; do
+        case "$m" in
+            modules/quarkus*/runtime)
+                if [ -f "${m%/runtime}/deployment/pom.xml" ]; then
+                    modules="$modules
+${m%/runtime}/deployment"
+                fi
+                ;;
+        esac
+    done <<<"$modules"
     echo "$modules" | sed '/^$/d' | sort -u | paste -sd, -
 }
 
