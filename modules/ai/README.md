@@ -598,9 +598,13 @@ that run, not to a step already committed.
   failed call is marked failed, and a branch cancelled or superseded before it
   ended (a gather's loser, even one whose runtime ignores the interrupt and
   finishes later) is never committed. All of them run again on resume.
-- A step recorded for another principal, or for different inputs at the same
-  ordinal (a nondeterministic body), runs live, logged at WARN, and its record is
-  left as it is; a commit never overwrites a committed step.
+- A step's key carries its agent, skill and canonical arguments, so a body whose
+  calls change between drives makes new steps, dispatched and recorded live. The
+  run's principal is part of each step's digest, a defense-in-depth guard: a
+  recorded step whose principal differs runs live, logged at WARN, and its record
+  is left as it is (a resume takes the principal from the run's seed, so no
+  resume builds such a scope). A drive commits a step only while it holds the
+  run's lease and the step is not committed already.
 - Each new step, and the end of each step, renews the run's lease
   (`DurableRunContext.renewLease`, which extends only a lease the drive still
   holds and never takes back a free one). A turn whose lease another node took,

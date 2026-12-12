@@ -446,6 +446,11 @@ class DurableTurnFleetTest {
         assertTrue(regathered.satisfied());
     }
 
+    /**
+     * A defensive branch: a resume takes the run's principal from its seed, so
+     * no production path builds a scope for another principal; the test builds
+     * one by hand.
+     */
     @Test
     void aDifferentPrincipalRunsTheCallLiveAndLeavesTheRecordAsItIs() {
         var turn = fleetOf(new Agents(), "a").forTurn(sessionOf(firstDrive("alice"), new ArrayList<>()));

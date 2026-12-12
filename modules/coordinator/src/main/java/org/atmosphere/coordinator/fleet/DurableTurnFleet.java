@@ -56,9 +56,10 @@ import java.util.function.Consumer;
  * <p>A step is keyed by the agent, the skill, the canonical arguments and the
  * occurrence of that call in the run, so identical calls get ordinals 0, 1, 2.
  * The ordinals of a fan-out's branches are taken on the calling thread, in call
- * order, before any branch is dispatched. The run's principal is part of the
- * step's digest: a recorded step whose digest differs runs live (the body did
- * not make the same call), logged at WARN, and its record is left as it is.</p>
+ * order, before any branch is dispatched. A body whose calls change between
+ * drives therefore makes new steps. The run's principal is part of the step's
+ * digest, a defense-in-depth guard: a recorded step whose principal differs
+ * runs live, logged at WARN, and its record is left as it is.</p>
  *
  * <p>Only a successful result is committed, once it is the result the caller
  * sees: a failed call is marked failed and a branch cancelled or superseded
@@ -443,10 +444,11 @@ final class DurableTurnFleet implements AgentFleet {
             var hit = journal.lookupCommitted(runId, key);
             if (hit.isPresent()) {
                 if (!digest.equals(hit.get().requestDigest())) {
-                    // The recorded step is not this call: never replay it, never overwrite it.
-                    logger.warn("Durable run {}: agent '{}' skill '{}' (occurrence {}) does not match "
-                            + "the step recorded under its key; nondeterministic body, the call runs live "
-                            + "and is not recorded", runId, agentName, skill, occurrence);
+                    // The key fixes agent, skill and arguments: only the principal can differ.
+                    // Never replay another principal's step, never overwrite it.
+                    logger.warn("Durable run {}: agent '{}' skill '{}' (occurrence {}) was recorded for "
+                            + "another principal; the call runs live and is not recorded",
+                            runId, agentName, skill, occurrence);
                     return Step.live(agentName, skill);
                 }
                 var replayed = decode(hit.get().resultPayload());
