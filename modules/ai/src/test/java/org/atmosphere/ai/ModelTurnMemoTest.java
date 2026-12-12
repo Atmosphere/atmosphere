@@ -742,7 +742,6 @@ class ModelTurnMemoTest {
         };
     }
 
-    /** A runtime other than BuiltIn running a script, counting its calls. */
     /** A journal whose memory-write records cannot be read, or are rejected, on demand. */
     static final class FaultyJournal implements EffectJournal {
         final AtomicBoolean rejectMemoryWrites = new AtomicBoolean();
@@ -826,6 +825,7 @@ class ModelTurnMemoTest {
         }
     }
 
+    /** A runtime other than BuiltIn running a script, counting its calls. */
     static class ScriptedRuntime implements AgentRuntime {
         final AtomicInteger calls = new AtomicInteger();
         final AtomicReference<AiStreamingSession> endpointSession = new AtomicReference<>();
