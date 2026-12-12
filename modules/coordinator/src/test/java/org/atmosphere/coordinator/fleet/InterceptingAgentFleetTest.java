@@ -236,6 +236,98 @@ class InterceptingAgentFleetTest {
         }
     }
 
+    /**
+     * A rewrite that sends a call of a repeated agent to another agent: the
+     * wrapped fleet keys its results over the rewritten calls, and each result
+     * comes back under the key of the call as given.
+     */
+    @Test
+    void parallelMapsTheResultOfACallRewrittenToAnotherAgentBackToItsOwnKey() {
+        var research = mock(AgentTransport.class);
+        when(research.isAvailable()).thenReturn(true);
+        when(research.send(any(), any(), any())).thenAnswer(invocation -> new AgentResult("research",
+                invocation.getArgument(1), "research " + invocation.getArgument(2), Map.of(),
+                Duration.ofMillis(1), true));
+        var writer = mock(AgentTransport.class);
+        when(writer.isAvailable()).thenReturn(true);
+        when(writer.send(any(), any(), any())).thenAnswer(invocation -> new AgentResult("writer",
+                invocation.getArgument(1), "writer " + invocation.getArgument(2), Map.of(),
+                Duration.ofMillis(1), true));
+        var proxies = new LinkedHashMap<String, AgentProxy>();
+        proxies.put("research", new DefaultAgentProxy("research", "1.0.0", 1, true, research));
+        proxies.put("writer", new DefaultAgentProxy("writer", "1.0.0", 1, true, writer));
+        var fleet = new DefaultAgentFleet(proxies)
+                .withInterceptor(call -> Integer.valueOf(2).equals(call.args().get("n"))
+                        ? FleetInterceptor.Decision.rewrite(new AgentCall("writer", "draft", call.args()))
+                        : FleetInterceptor.Decision.proceed());
+
+        var results = fleet.parallel(
+                new AgentCall("research", "search", Map.of("n", 1)),
+                new AgentCall("research", "search", Map.of("n", 2)),
+                new AgentCall("writer", "draft", Map.of("n", 3)));
+
+        assertEquals(List.of("research", "research#2", "writer"), List.copyOf(results.keySet()));
+        assertEquals("research {n=1}", results.get("research").text());
+        assertTrue(results.get("research#2").success(), results.get("research#2").text());
+        assertEquals("writer {n=2}", results.get("research#2").text(), "the rewritten call's result");
+        assertEquals("writer {n=3}", results.get("writer").text());
+        verify(research, times(1)).send(any(), any(), any());
+        verify(writer, times(2)).send(any(), any(), any());
+    }
+
+    /** A wrapped fleet that keys its results otherwise: a call it has no result for fails, it is not dropped. */
+    @Test
+    void parallelReportsACallTheWrappedFleetReturnedNoResultFor() {
+        var transport = mock(AgentTransport.class);
+        var base = buildFleet(transport);
+        var otherKeys = new AgentFleet() {
+            @Override
+            public AgentProxy agent(String name) {
+                return base.agent(name);
+            }
+
+            @Override
+            public List<AgentProxy> agents() {
+                return base.agents();
+            }
+
+            @Override
+            public List<AgentProxy> available() {
+                return base.available();
+            }
+
+            @Override
+            public AgentCall call(String agentName, String skill, Map<String, Object> args) {
+                return base.call(agentName, skill, args);
+            }
+
+            @Override
+            public Map<String, AgentResult> parallel(AgentCall... calls) {
+                var results = new LinkedHashMap<String, AgentResult>();
+                base.parallel(calls).forEach((key, result) -> results.put("result:" + key, result));
+                return results;
+            }
+
+            @Override
+            public AgentResult pipeline(AgentCall... calls) {
+                return base.pipeline(calls);
+            }
+
+            @Override
+            public AgentResult route(AgentResult input, java.util.function.Consumer<RoutingSpec> spec) {
+                return base.route(input, spec);
+            }
+        };
+        var fleet = new InterceptingAgentFleet(otherKeys, List.of(call -> FleetInterceptor.Decision.proceed()));
+
+        var results = fleet.parallel(new AgentCall("research", "web_search", Map.of()));
+
+        assertEquals(List.of("research"), List.copyOf(results.keySet()));
+        assertFalse(results.get("research").success());
+        assertTrue(results.get("research").text().contains("Wrapped fleet returned no result for 'research'"),
+                results.get("research").text());
+    }
+
     @Test
     void routeDispatchRunsTheInterceptorChain() {
         var transport = mock(AgentTransport.class);

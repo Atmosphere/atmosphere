@@ -119,7 +119,17 @@ class JournalingDeniedDispatchTest {
         }
     }
 
+    @Test
+    void routeOnTheDefaultCompositionIsGovernedAndJournaled() {
+        // journal(intercepting(base)), as CoordinatorProcessor composes it.
+        assertRouteGovernedAndJournaled(fleet, "policy blocked b");
+    }
+
     private void assertRouteGovernedAndJournaled(AgentFleet governed) {
+        assertRouteGovernedAndJournaled(governed, "route blocked");
+    }
+
+    private void assertRouteGovernedAndJournaled(AgentFleet governed, String reason) {
         var input = new AgentResult("triage", "classify", "weather", Map.of(),
                 Duration.ZERO, true);
 
@@ -128,7 +138,7 @@ class JournalingDeniedDispatchTest {
                 .when(r -> r.text().contains("weather"), new AgentCall("research", "b", Map.of())));
 
         assertFalse(routed.success(), "the routed dispatch must go through the interceptor");
-        assertTrue(routed.text().contains("route blocked"));
+        assertTrue(routed.text().contains(reason), routed.text());
         verify(transport, never()).send(any(), any(), any());
         var routes = journal.query(CoordinationQuery.all()).stream()
                 .filter(e -> e instanceof CoordinationEvent.RouteEvaluated)
