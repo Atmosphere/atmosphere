@@ -406,6 +406,47 @@ class DurableTurnFleetTest {
     }
 
     @Test
+    void aResumedGatherDecidedByItsReplayedBranchesDispatchesNoneOfTheOthers() throws Exception {
+        var first = new StubbornFleet(fleetOf(new Agents(), "fast", "slow"));
+        var turn = new DurableTurnFleet(first, firstDrive("alice"), null);
+        var gather = Thread.startVirtualThread(() -> turn.parallel(Gather.first(),
+                turn.call("fast", "s", Map.of()), turn.call("slow", "s", Map.of())));
+        awaitThat(() -> first.futures.size() == 2, "both branches dispatched");
+        first.futures.get("fast").complete(new AgentResult("fast", "s", "won", Map.of(), Duration.ZERO, true));
+        assertTrue(gather.join(Duration.ofSeconds(10)), "the first drive's gather returned");
+
+        var again = new StubbornFleet(fleetOf(new Agents(), "fast", "slow"));
+        var resumed = new DurableTurnFleet(again, resume("alice"), null);
+        var regathered = resumed.parallel(Gather.first(),
+                resumed.call("fast", "s", Map.of()), resumed.call("slow", "s", Map.of()));
+
+        assertTrue(again.futures.isEmpty(), "no branch reaches its agent again: " + again.futures.keySet());
+        assertTrue(regathered.satisfied());
+        assertEquals("won", regathered.accepted().get(0).text());
+        assertEquals(java.util.Set.of("slow"), regathered.superseded(), "the loser is superseded again");
+        assertFalse(regathered.settled().get("slow").success());
+        assertTrue(journal.lookupCommitted(RUN,
+                EffectKeys.step(RUN, EffectKind.AGENT_CALL, "slow\0s\0{}", 0)).isEmpty(), "and never committed");
+    }
+
+    @Test
+    void aResumedGatherItsReplayedBranchesDoNotSatisfyDispatchesTheOthers() {
+        var first = new Agents();
+        first.failing = "b";
+        var turn = fleetOf(first, "a", "b").forTurn(sessionOf(firstDrive("alice"), new ArrayList<>()));
+        assertFalse(turn.parallel(Gather.all(), turn.call("a", "s", Map.of()), turn.call("b", "s", Map.of()))
+                .satisfied());
+
+        var again = new Agents();
+        var resumed = fleetOf(again, "a", "b").forTurn(sessionOf(resume("alice"), new ArrayList<>()));
+        var regathered = resumed.parallel(Gather.all(),
+                resumed.call("a", "s", Map.of()), resumed.call("b", "s", Map.of()));
+
+        assertEquals(List.of("b"), again.calls, "a replays, the failed b runs again");
+        assertTrue(regathered.satisfied());
+    }
+
+    @Test
     void aDifferentPrincipalRunsTheCallLiveAndLeavesTheRecordAsItIs() {
         var turn = fleetOf(new Agents(), "a").forTurn(sessionOf(firstDrive("alice"), new ArrayList<>()));
         turn.agent("a").call("s", Map.of());

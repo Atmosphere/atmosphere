@@ -270,6 +270,21 @@ final class DurableTurnFleet implements AgentFleet {
      */
     @Override
     public Map<String, AgentExecution> parallelCancellable(AgentCall... calls) {
+        return dispatch(null, calls);
+    }
+
+    /**
+     * Gathers through {@link #parallelCancellable}, except that a resumed
+     * gather whose replayed branches satisfy {@code rule} on their own
+     * dispatches none of the others: they are superseded, as the first drive's
+     * losers were, without reaching their agents again.
+     */
+    @Override
+    public Gathered parallel(Gather rule, AgentCall... calls) {
+        return GatherRun.gather(this, rule, dispatched -> dispatch(rule, dispatched), calls);
+    }
+
+    private Map<String, AgentExecution> dispatch(Gather rule, AgentCall... calls) {
         var keys = new ArrayList<String>(calls.length);
         var nameCount = new HashMap<String, Integer>();
         for (var call : calls) {
@@ -278,11 +293,32 @@ final class DurableTurnFleet implements AgentFleet {
         }
         // Every ordinal is taken here, on the calling thread, in call order.
         var steps = new ArrayList<Step>(calls.length);
+        var replayed = new ArrayList<AgentResult>();
+        for (var call : calls) {
+            var step = lookup(call.agentName(), call.skill(), call.args());
+            steps.add(step);
+            if (step.replayed() != null) {
+                replayed.add(step.replayed());
+            }
+        }
+        if (rule != null && replayed.size() < calls.length
+                && GatherRun.satisfiedBy(rule, calls.length, replayed)) {
+            // The gather is decided by its replayed branches: the others are
+            // handed back unstarted, for the gather to supersede.
+            var result = new LinkedHashMap<String, AgentExecution>();
+            for (int i = 0; i < calls.length; i++) {
+                var step = steps.get(i);
+                result.put(keys.get(i), step.replayed() != null
+                        ? new AgentExecution.Done(calls[i].agentName(), step.replayed())
+                        : new AgentExecution.Running(calls[i].agentName(), calls[i].skill(), Instant.now(),
+                                new CompletableFuture<>()));
+            }
+            return result;
+        }
         var missed = new ArrayList<Integer>();
         for (int i = 0; i < calls.length; i++) {
-            var step = prepare(calls[i].agentName(), calls[i].skill(), calls[i].args());
-            steps.add(step);
-            if (step.replayed() == null) {
+            if (steps.get(i).replayed() == null) {
+                steps.set(i, record(steps.get(i)));
                 missed.add(i);
             }
         }
@@ -366,10 +402,10 @@ final class DurableTurnFleet implements AgentFleet {
      * {@code key == null} and {@code replayed == null} is a call that runs
      * live and is not recorded.
      */
-    record Step(String agentName, String skill, String key, AgentResult replayed) {
+    record Step(String agentName, String skill, String key, String digest, AgentResult replayed) {
 
         static Step live(String agentName, String skill) {
-            return new Step(agentName, skill, null, null);
+            return new Step(agentName, skill, null, null, null);
         }
     }
 
@@ -380,6 +416,15 @@ final class DurableTurnFleet implements AgentFleet {
      * call then runs live.
      */
     Step prepare(String agentName, String skill, Map<String, Object> args) {
+        return record(lookup(agentName, skill, args));
+    }
+
+    /**
+     * Takes the call's ordinal and finds its committed result: a replay hit,
+     * emitted as {@code replayed}, a step to {@link #record} before it is
+     * dispatched, or a live call when the journal cannot record it.
+     */
+    private Step lookup(String agentName, String skill, Map<String, Object> args) {
         String canonicalArgs;
         try {
             canonicalArgs = EffectKeys.canonicalJson(args);
@@ -412,15 +457,32 @@ final class DurableTurnFleet implements AgentFleet {
                     return Step.live(agentName, skill);
                 }
                 emitReplayed(replayed, occurrence);
-                return new Step(agentName, skill, key, replayed);
+                return new Step(agentName, skill, key, digest, replayed);
             }
+            return new Step(agentName, skill, key, digest, null);
+        } catch (RuntimeException e) {
+            logger.warn("Durable run {}: the step of agent '{}' skill '{}' could not be looked up ({}); "
+                    + "the call runs live", runId, agentName, skill, e.toString());
+            return Step.live(agentName, skill);
+        }
+    }
+
+    /** Records a looked-up step pending before it is dispatched; a live call when it cannot. */
+    private Step record(Step step) {
+        if (step.key() == null || step.replayed() != null) {
+            return step;
+        }
+        var runId = context.runId();
+        var agentName = step.agentName();
+        var skill = step.skill();
+        try {
             if (!context.renewLease(context.leaseTtl())) {
                 logger.warn("Durable run {}: its lease is held by another owner; agent '{}' skill '{}' "
                         + "runs live and is not recorded", runId, agentName, skill);
                 return Step.live(agentName, skill);
             }
-            journal.appendPending(runId, EffectKind.AGENT_CALL, key, digest);
-            return new Step(agentName, skill, key, null);
+            context.journal().appendPending(runId, EffectKind.AGENT_CALL, step.key(), step.digest());
+            return step;
         } catch (RejectedExecutionException e) {
             logger.warn("Durable run {}: the journal rejected the step of agent '{}' skill '{}' ({}); "
                     + "the call runs live and is not recorded", runId, agentName, skill, e.getMessage());

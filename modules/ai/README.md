@@ -615,6 +615,11 @@ that run, not to a step already committed.
   attempt's arguments, which then runs live), the `FirstWhere` condition and the
   winner of a gather. A `Gather.first()` replayed after a crash takes its first
   committed branch at once, which may not be the branch that won the first drive.
+  A resumed gather whose replayed branches satisfy its rule on their own (the
+  `FirstWhere` condition is evaluated on them) dispatches none of its other
+  branches: they come back superseded without reaching their agents, even one
+  whose first-drive call had failed before the winner ended. A gather they do
+  not satisfy dispatches every branch that never committed.
 - A replayed step leaves no entry in the `CoordinationJournal` (no
   `AgentDispatched`/`AgentCompleted`). A durable turn's `route` records no
   `RouteEvaluated`, and its `pipeline` no `CoordinationStarted` (each of its
