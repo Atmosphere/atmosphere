@@ -594,7 +594,8 @@ paths, so a retrieval that returns other documents on the resume still replays
 the turn), the recorded frames are written on the turn's decorated session, as a response-cache
 hit is, and the runtime is not called: the guardrails, output decorators,
 memory, metrics and lineage layers of the turn see the replayed frames as they
-saw the live ones. Token usage is not recorded, so a replayed turn reports and
+saw the live ones. Token usage, reported through `StreamingSession.usage` or in a `complete`
+event's usage map, is not recorded, so a replayed turn reports and
 charges none.
 
 - Each turn that reaches the runtime dispatch takes the next ordinal of its run,

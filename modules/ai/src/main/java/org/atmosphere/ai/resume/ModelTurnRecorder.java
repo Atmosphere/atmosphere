@@ -25,12 +25,14 @@ import org.atmosphere.ai.TokenUsage;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * The session a runtime writes one model turn of a durable run on: it forwards
  * every call to the turn's decorators and records it as a
  * {@link ModelTurnFrames.Frame}, raw, before any guardrail or output decorator
- * sees it. Token usage is forwarded and not recorded.
+ * sees it. Token usage, from {@link #usage} or the usage map of an
+ * {@link AiEvent.Complete} event, is forwarded and not recorded.
  *
  * <p>The turn cannot be recorded, and the recorder drops what it holds, once it
  * passes its byte bound, on binary content, an approval request, an error, a
@@ -110,11 +112,13 @@ public final class ModelTurnRecorder extends DelegatingStreamingSession {
             refuse("an approval request");
         } else if (event instanceof AiEvent.Error) {
             refuse("an error");
+        } else if (event instanceof AiEvent.Complete complete) {
+            // Usage is not recorded, as StreamingSession.usage is not: a
+            // replayed turn reports and charges none.
+            record(new ModelTurnFrames.Event(new AiEvent.Complete(complete.summary(), Map.of())));
+            markEnded();
         } else {
             record(new ModelTurnFrames.Event(event));
-            if (event instanceof AiEvent.Complete) {
-                markEnded();
-            }
         }
         forward(() -> delegate.emit(event));
     }

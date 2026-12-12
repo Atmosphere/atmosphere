@@ -163,6 +163,22 @@ class ModelTurnFramesTest {
         assertNotNull(unfinished.unrecordableReason(), "a turn that did not complete is not recorded");
     }
 
+    @Test
+    void theRecorderKeepsNoUsageFromACompleteEvent() {
+        var calls = new ArrayList<String>();
+        var recorder = new ModelTurnRecorder(new CallLog(calls), 1024);
+        recorder.send("It is 3pm");
+        recorder.emit(new AiEvent.Complete("It is 3pm", Map.of("input", 120, "output", 7)));
+
+        assertNull(recorder.unrecordableReason());
+        assertEquals(List.of(new ModelTurnFrames.Text("It is 3pm"),
+                        new ModelTurnFrames.Event(new AiEvent.Complete("It is 3pm", Map.of()))),
+                ModelTurnFrames.read(ModelTurnFrames.payload(recorder.frames(), Map.of())).frames(),
+                "a replayed turn reports no usage");
+        assertEquals(List.of("send:It is 3pm", "emit:complete{input=120, output=7}"), calls,
+                "the live turn's client still receives its usage");
+    }
+
     /** A session logging the calls made on it. */
     private record CallLog(List<String> calls) implements StreamingSession {
         @Override
@@ -192,7 +208,8 @@ class ModelTurnFramesTest {
 
         @Override
         public void emit(AiEvent event) {
-            calls.add("emit:" + event.eventType());
+            calls.add("emit:" + event.eventType() + (event instanceof AiEvent.Complete c && !c.usage().isEmpty()
+                    ? new java.util.TreeMap<>(c.usage()).toString() : ""));
         }
 
         @Override
