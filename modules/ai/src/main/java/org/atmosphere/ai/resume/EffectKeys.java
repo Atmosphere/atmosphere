@@ -97,6 +97,16 @@ public final class EffectKeys {
     }
 
     /**
+     * Key for the {@code occurrence}-th step of {@code kind} identified by
+     * {@code discriminator} in a run, the ordinal coming from
+     * {@link DurableRunContext#nextOccurrence}. A step kind without a key
+     * helper of its own ({@link EffectKind#AGENT_CALL}) is keyed here.
+     */
+    public static String step(String runId, EffectKind kind, String discriminator, int occurrence) {
+        return sha256Hex(runId, kind.name(), discriminator, Integer.toString(occurrence));
+    }
+
+    /**
      * Recursively sorted-key JSON rendering of {@code args}; the same logical
      * arguments produce the same string regardless of key order. A {@code null}
      * map renders as {@code "null"}.

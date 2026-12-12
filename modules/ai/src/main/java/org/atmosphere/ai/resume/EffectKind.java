@@ -59,5 +59,14 @@ public enum EffectKind {
      * A human-in-the-loop approval outcome bound to the originating user.
      * Payload is the approval decision string. Replay does not re-prompt.
      */
-    APPROVAL
+    APPROVAL,
+
+    /**
+     * One call a {@code @Coordinator}'s fleet delegated to an agent during a
+     * durable turn: {@code call}, {@code callAsync}, {@code callWithHandle} and
+     * each branch of a fan-out. Payload is the agent's successful result.
+     * Memoized so a resumed turn takes a committed call's result from the
+     * journal instead of calling the agent again.
+     */
+    AGENT_CALL
 }

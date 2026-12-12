@@ -15,6 +15,7 @@
  */
 package org.atmosphere.ai.resume;
 
+import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
@@ -31,11 +32,14 @@ import java.util.concurrent.atomic.AtomicInteger;
  *
  * <h2>Determinism precondition</h2>
  *
- * The occurrence cursor ({@link #nextToolOccurrence}) assumes a single thread
- * drives a given {@code runId} at a time. Under that precondition the cursor
- * advances identically on first-drive and on replay, so the same repeated tool
- * call gets the same ordinal both times. Intra-run concurrency (fan-out) breaks
- * this and is out of scope for deterministic replay.
+ * The occurrence cursors ({@link #nextOccurrence}, {@link #nextToolOccurrence})
+ * assume a single thread drives a given {@code runId} at a time. Under that
+ * precondition a cursor advances identically on first-drive and on replay, so
+ * the same repeated step gets the same ordinal both times. A step that fans out
+ * (a coordinator's parallel delegation) keeps the precondition by taking the
+ * ordinals of all its branches on the driving thread, in call order, before any
+ * branch is dispatched; ordinals taken on the fan-out's own threads would follow
+ * their scheduling and are out of scope for deterministic replay.
  *
  * @since 4.0
  */
@@ -48,7 +52,11 @@ public final class DurableRunContext {
     private final String userId;
     private final String endpointPath;
     private final org.atmosphere.ai.approval.ApprovalExpiry approvalExpiry;
+    private final Duration leaseTtl;
     private final Map<String, AtomicInteger> occurrences = new ConcurrentHashMap<>();
+
+    /** The lease time of a scope built without one: the default of {@link DurableRunConfig}. */
+    public static final Duration DEFAULT_LEASE_TTL = DurableRunConfig.disabled().leaseTtl();
 
     /**
      * Convenience constructor for callers that do not distinguish the run
@@ -93,7 +101,24 @@ public final class DurableRunContext {
     public DurableRunContext(String runId, EffectJournal journal, boolean replayMode,
                              String owner, String userId, String endpointPath,
                              org.atmosphere.ai.approval.ApprovalExpiry approvalExpiry) {
+        this(runId, journal, replayMode, owner, userId, endpointPath, approvalExpiry, null);
+    }
+
+    /**
+     * {@link #DurableRunContext(String, EffectJournal, boolean, String, String, String,
+     * org.atmosphere.ai.approval.ApprovalExpiry)} for a run whose lease is held
+     * for {@code leaseTtl}, the time a step renewing it ({@link #renewLease})
+     * holds it for.
+     *
+     * @param leaseTtl how long the run's lease is held, or {@code null} for
+     *                 {@link #DEFAULT_LEASE_TTL}
+     */
+    public DurableRunContext(String runId, EffectJournal journal, boolean replayMode,
+                             String owner, String userId, String endpointPath,
+                             org.atmosphere.ai.approval.ApprovalExpiry approvalExpiry,
+                             Duration leaseTtl) {
         this.approvalExpiry = approvalExpiry;
+        this.leaseTtl = leaseTtl != null ? leaseTtl : DEFAULT_LEASE_TTL;
         this.runId = Objects.requireNonNull(runId, "runId");
         this.journal = Objects.requireNonNull(journal, "journal");
         this.replayMode = replayMode;
@@ -127,6 +152,27 @@ public final class DurableRunContext {
     /** The {@code @AiEndpoint} path this run is driven against, or {@code null}. */
     public String endpointPath() {
         return endpointPath;
+    }
+
+    /** How long the run's lease is held when it is claimed or renewed. */
+    public Duration leaseTtl() {
+        return leaseTtl;
+    }
+
+    /**
+     * Renew this scope's single-writer lease on its run for {@code ttl}
+     * ({@link EffectJournal#claimLease} under {@link #owner()}). A step about
+     * to record a new effect renews it, so a long run keeps its lease while it
+     * makes progress.
+     *
+     * @param ttl how long the renewed lease is held
+     * @return whether this scope still holds the lease; {@code false} when
+     *         another owner took the run over, after which this scope must
+     *         record nothing more for it
+     */
+    public boolean renewLease(Duration ttl) {
+        Objects.requireNonNull(ttl, "ttl");
+        return journal.claimLease(runId, owner, ttl);
     }
 
     /**

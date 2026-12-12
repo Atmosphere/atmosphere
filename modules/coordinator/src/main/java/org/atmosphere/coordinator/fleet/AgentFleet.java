@@ -468,10 +468,21 @@ public interface AgentFleet extends org.atmosphere.ai.TurnScoped {
      * nothing once the turn is cancelled
      * ({@link org.atmosphere.ai.StreamingSession#isTurnCancelled()}) — an
      * operator's cancel, the prompter gone, the idle sweep.
+     *
+     * <p>When the turn belongs to a durable run (its session carries a
+     * {@link org.atmosphere.ai.resume.DurableRunContext} over a real
+     * {@link org.atmosphere.ai.resume.EffectJournal}), each call the fleet
+     * delegates — {@link AgentProxy#call}, {@link AgentProxy#callAsync},
+     * {@link AgentProxy#callWithHandle} and each branch of {@link #parallel},
+     * {@link #parallelCancellable}, a gather, {@link #pipeline} and
+     * {@link #route} — is recorded as a step of the run, and a resumed turn
+     * takes a step already committed from the journal instead of calling the
+     * agent again. {@link AgentProxy#stream} and the evaluators stay live.</p>
      */
     @Override
     default AgentFleet forTurn(org.atmosphere.ai.StreamingSession session) {
-        return session == null ? this : withCancellation(session::isTurnCancelled);
+        var base = session == null ? this : withCancellation(session::isTurnCancelled);
+        return session == null ? base : DurableTurnFleet.forTurn(base, session);
     }
 
     /**

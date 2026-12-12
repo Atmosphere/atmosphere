@@ -143,7 +143,8 @@ public final class DurableRunSpine {
             logger.warn("Durable run {}: lease already held; driving non-durably this turn", runId);
             return Optional.empty();
         }
-        var ctx = new DurableRunContext(runId, journal, false, owner, userId, endpointPath, approvalExpiry);
+        var ctx = new DurableRunContext(runId, journal, false, owner, userId, endpointPath, approvalExpiry,
+                config.leaseTtl());
         logger.debug("Durable run {}: scope begun, lease held by {}", runId, owner);
         return Optional.of(ctx);
     }
@@ -322,7 +323,8 @@ public final class DurableRunSpine {
             logger.warn("Durable run {}: resume refused — requester is not the run principal", runId);
             return new ResumeOutcome.Refused(runId);
         }
-        var ctx = new DurableRunContext(runId, journal, true, owner, userId, endpointPath, approvalExpiry);
+        var ctx = new DurableRunContext(runId, journal, true, owner, userId, endpointPath, approvalExpiry,
+                config.leaseTtl());
         logger.info("Durable run {}: resuming in replay mode ({})", runId,
                 ownerChecked ? "owner" : "admin");
         return new ResumeOutcome.Resume(ctx, seed, prompt);
