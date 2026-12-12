@@ -248,6 +248,64 @@ class DurableTurnFleetTest {
     }
 
     @Test
+    void callAsyncIsAStepAResumeReplays() throws Exception {
+        var first = new Agents();
+        var turn = fleetOf(first, "a").forTurn(sessionOf(firstDrive("alice"), new ArrayList<>()));
+        var recorded = turn.agent("a").callAsync("s", Map.of("q", "x")).get(10, TimeUnit.SECONDS);
+        assertTrue(recorded.success());
+        awaitThat(() -> agentSteps(EffectStatus.COMMITTED).size() == 1, "the async call is committed");
+
+        var again = new Agents();
+        var emitted = new CopyOnWriteArrayList<AiEvent>();
+        var resumed = fleetOf(again, "a").forTurn(sessionOf(resume("alice"), emitted));
+        var replayedResult = resumed.agent("a").callAsync("s", Map.of("q", "x")).get(10, TimeUnit.SECONDS);
+
+        assertTrue(again.calls.isEmpty(), "the committed async call is not made again: " + again.calls);
+        assertEquals(recorded.text(), replayedResult.text());
+        assertEquals(List.of("a"), replayed(emitted));
+    }
+
+    @Test
+    void callWithHandleIsAStepAResumeReplays() throws Exception {
+        var first = new Agents();
+        var turn = fleetOf(first, "a").forTurn(sessionOf(firstDrive("alice"), new ArrayList<>()));
+        var recorded = ((AgentExecution.Running) turn.agent("a").callWithHandle("s", Map.of("q", "x")))
+                .join(Duration.ofSeconds(10));
+        assertTrue(recorded.success());
+        awaitThat(() -> agentSteps(EffectStatus.COMMITTED).size() == 1, "the handled call is committed");
+
+        var again = new Agents();
+        var resumed = fleetOf(again, "a").forTurn(sessionOf(resume("alice"), new ArrayList<>()));
+        var execution = resumed.agent("a").callWithHandle("s", Map.of("q", "x"));
+        var replayedResult = switch (execution) {
+            case AgentExecution.Done done -> done.result();
+            case AgentExecution.Running running -> running.join(Duration.ofSeconds(10));
+        };
+
+        assertTrue(again.calls.isEmpty(), "the committed handled call is not made again: " + again.calls);
+        assertEquals(recorded.text(), replayedResult.text());
+    }
+
+    @Test
+    void aHandleCancelledBeforeItsCallEndedIsNeverCommitted() throws Exception {
+        var agents = new Agents();
+        var started = new CountDownLatch(1);
+        var held = new CountDownLatch(1);
+        toRelease.add(held);
+        agents.started.put("a", started);
+        agents.blocked.put("a", held);
+        var turn = fleetOf(agents, "a").forTurn(sessionOf(firstDrive("alice"), new ArrayList<>()));
+        var handle = (AgentExecution.Running) turn.agent("a").callWithHandle("s", Map.of());
+        assertTrue(started.await(10, TimeUnit.SECONDS));
+
+        assertTrue(handle.cancel());
+        held.countDown();
+
+        awaitThat(() -> agentSteps(EffectStatus.FAILED).size() == 1, "the cancelled step is closed as failed");
+        assertTrue(agentSteps(EffectStatus.COMMITTED).isEmpty(), "a cancelled handle is never committed");
+    }
+
+    @Test
     void aFailedCallIsNotMemoizedAndRunsAgainOnResume() {
         var first = new Agents();
         first.failing = "a";
