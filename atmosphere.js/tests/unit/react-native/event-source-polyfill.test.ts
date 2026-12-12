@@ -198,6 +198,33 @@ describe('FetchEventSource', () => {
     es.close();
   });
 
+  it('treats HTTP 204 as a terminal response without opening or retrying', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(mockTextResponse('', 204));
+    const es = new FetchEventSource('https://example.com/sse');
+    es.onopen = vi.fn();
+    es.onerror = vi.fn();
+
+    await vi.advanceTimersByTimeAsync(6100);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+    expect(es.onopen).not.toHaveBeenCalled();
+    expect(es.onerror).toHaveBeenCalledTimes(1);
+    expect(es.readyState).toBe(FetchEventSource.CLOSED);
+  });
+
+  it('still retries a transient fetch failure', async () => {
+    globalThis.fetch = vi.fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue(mockStreamResponse('data: recovered\n\n'));
+    const es = new FetchEventSource('https://example.com/sse');
+    const messages: string[] = [];
+    es.onmessage = (event) => messages.push(event.data);
+
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+    expect(messages).toEqual(['recovered']);
+    es.close();
+  });
+
   it('should fire onerror on HTTP error', async () => {
     globalThis.fetch = vi.fn().mockResolvedValue(mockStreamResponse('', 500));
 
@@ -223,6 +250,37 @@ describe('FetchEventSource', () => {
     expect(errored).toBe(true);
     es.close();
   });
+
+  it('keeps a source closed when an already resolved fetch resumes after close()', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(mockTextResponse('data: late\n\n'));
+    const es = new FetchEventSource('https://example.com/sse');
+    es.onopen = vi.fn();
+    es.onmessage = vi.fn();
+    es.close();
+
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(es.readyState).toBe(FetchEventSource.CLOSED);
+    expect(es.onopen).not.toHaveBeenCalled();
+    expect(es.onmessage).not.toHaveBeenCalled();
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([mockStreamResponse, mockTextResponse])(
+    'stops dispatching buffered events when a message handler closes the source (%#)',
+    async (response) => {
+      globalThis.fetch = vi.fn().mockResolvedValue(response('data: first\n\ndata: second\n\n'));
+      const messages: string[] = [];
+      const es = new FetchEventSource('https://example.com/sse');
+      es.onmessage = (event) => {
+        messages.push(event.data);
+        es.close();
+      };
+
+      await vi.advanceTimersByTimeAsync(3100);
+      expect(messages).toEqual(['first']);
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('should set readyState to CLOSED after close()', async () => {
     globalThis.fetch = vi.fn().mockResolvedValue(mockStreamResponse('data: hi\n\n'));
