@@ -702,9 +702,10 @@ that run, not to a step already committed.
   nor releases a lease when it ends (`completeDrive`, `releaseDrive`): the run
   is the new owner's. The lease owner is the node's, not the drive's: when the
   lease went to another node and came back to a later drive of the run on the
-  same node before any renewal of the earlier drive ran (at most a third of
-  `leaseTtl` apart), the earlier drive takes that lease for its own and finishes
-  and releases the run when it ends. A turn whose lease another node took,
+  same node before any renewal of the earlier drive ran (within a third of
+  `leaseTtl` while its renewal runs; at any time once the renewal gave up after
+  journal errors or `close()` stopped it), the earlier drive takes that lease
+  for its own and finishes and releases the run when it ends. A turn whose lease another node took,
   even one that has since released it or finished the run, runs its calls live and
   records nothing, logged at WARN; so does a call the journal rejects at its
   per-run cap or whose arguments are not JSON. A call in flight when its drive
@@ -830,13 +831,17 @@ and its client sends the prompt again after a bounded wait. The `@Agent` and
 see the unwrapped prompt); A2A, whose own protocol names its messages and tasks, does
 not take it. A resend after the registry TTL (30 minutes) runs the prompt again.
 
-**Nodes on different versions.** The SQLite journal stores each step's kind by
-name, and a node reads it back as an `EffectKind`. Atmosphere 4.0.77 and earlier
-know `RUN_INPUT`, `LLM_ROUND`, `TOOL_CALL` and `APPROVAL` only: such a node
-sharing the journal with a newer one fails reading a run that recorded a
-`PROMPT_INPUT`, `AGENT_CALL`, `MODEL_TURN` or `MEMORY_WRITE` step, so it can
-neither resume nor inspect that run. Upgrade every node that shares a journal
-before the new ones drive runs, or let the runs they drove end first.
+**Nodes on different versions.** Atmosphere 4.0.77 and earlier record and read
+the `RUN_INPUT`, `LLM_ROUND`, `TOOL_CALL` and `APPROVAL` steps only, each looked up
+by its key. Such a node sharing the journal with a newer one does not use the
+steps a newer node records (`PROMPT_INPUT`, `AGENT_CALL`, `MODEL_TURN`,
+`MEMORY_WRITE`): it resumes a run from its `RUN_INPUT` seed only (a run with only
+a `PROMPT_INPUT` seed is not resumable there), and runs the run's model turns and
+agent calls again live, writing their exchanges to the conversation memory
+again. Reading a whole run on such a node (`EffectJournal.fold`, which that
+framework itself does not call) fails on a step of a kind it does not know: the
+SQLite journal reads each step's kind back by name. Upgrade every node that
+shares a journal.
 
 ### Not an `AiCapability` flag
 

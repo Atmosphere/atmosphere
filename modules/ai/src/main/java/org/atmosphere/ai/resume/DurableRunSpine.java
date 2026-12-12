@@ -202,9 +202,10 @@ public final class DurableRunSpine {
      * no lease is released. The check is by owner, and the owner is this
      * node's, shared by its drives: when the run's lease went to another node
      * and came back to this node's later drive of the run before any renewal
-     * of this drive ran (at most a third of the lease time apart), this drive
-     * sees the lease as its own and finishes the run, and releases the lease
-     * of that later drive.</p>
+     * of this drive ran (within a third of the lease time while its renewal
+     * runs; at any time once the renewal gave up or {@link #close()} stopped
+     * it), this drive sees the lease as its own and finishes the run, and
+     * releases the lease of that later drive.</p>
      *
      * @param context the scope returned by {@link #beginDrive}
      * @param success {@code true} when the run completed normally
