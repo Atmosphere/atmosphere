@@ -235,6 +235,8 @@ class CoordinatorBodyRedriveTest {
         private final DefaultBroadcasterFactory factory;
         private final Broadcaster room;
         private final List<AiEndpointHandler> handlers = new CopyOnWriteArrayList<>();
+        // The node's spine: close() stops the lease renewal of a drive the test left running.
+        private final DurableRunSpine spine;
 
         /** A node renewing its live drives' leases ({@code renewsLeases}), or one that crashed and does not. */
         Node(EffectJournal journal, String owner, Duration leaseTtl, boolean renewsLeases) {
@@ -244,9 +246,10 @@ class CoordinatorBodyRedriveTest {
             factory.configure(DefaultBroadcaster.class, "NEVER", config);
             config.framework().setBroadcasterFactory(factory);
             room = factory.get(DefaultBroadcaster.class, PATH + "/" + UUID.randomUUID());
-            DurableRuns.of(config).install(new DurableRunSpine(journal,
+            spine = new DurableRunSpine(journal,
                     new DurableRunConfig(true, leaseTtl, true), owner, null,
-                    renewsLeases ? DurableRunSpine.LeaseTicker.VIRTUAL_THREAD : (tick, period) -> () -> { }));
+                    renewsLeases ? DurableRunSpine.LeaseTicker.VIRTUAL_THREAD : (tick, period) -> () -> { });
+            DurableRuns.of(config).install(spine);
         }
 
         /** The endpoint with the fleet a coordinator gets: journaling over the default fleet. */
@@ -308,6 +311,7 @@ class CoordinatorBodyRedriveTest {
         @Override
         public void close() {
             handlers.forEach(AiEndpointHandler::destroy);
+            spine.close();
             RunRegistryHolder.reset();
             room.destroy();
             factory.destroy();

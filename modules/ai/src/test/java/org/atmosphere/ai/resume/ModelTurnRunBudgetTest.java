@@ -46,7 +46,7 @@ class ModelTurnRunBudgetTest {
     void aResumedDriveCountsTheModelTurnsTheRunCommittedBefore() {
         var journal = new InMemoryEffectJournal();
         var config = new DurableRunConfig(true, Duration.ofMinutes(5), true);
-        var firstNode = new DurableRunSpine(journal, config, "node-a");
+        var firstNode = new DurableRunSpine(journal, config, "node-a", null, (tick, period) -> () -> { });
         var first = firstNode.beginDrive(RUN, USER, "/chat").orElseThrow();
         firstNode.recordPromptInput(first, new EffectRecord.PromptSeed("hi", "m", "c", USER, "/chat", null, null));
         var committed = "y".repeat((int) ModelTurnMemo.MAX_RUN_BYTES - 100);
@@ -56,7 +56,7 @@ class ModelTurnRunBudgetTest {
         // The node dies: its lease is gone, the run is not finished.
         journal.releaseLease(RUN, "node-a");
 
-        var outcome = new DurableRunSpine(journal, config, "node-b").beginResume(RUN, USER);
+        var outcome = new DurableRunSpine(journal, config, "node-b", null, (tick, period) -> () -> { }).beginResume(RUN, USER);
         var resumed = assertInstanceOf(DurableRunSpine.ResumeOutcome.Resume.class, outcome).context();
 
         assertEquals(committed.length(), resumed.modelTurnBytes(), "the resume starts from the run's history");

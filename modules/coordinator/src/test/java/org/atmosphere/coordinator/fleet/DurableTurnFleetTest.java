@@ -649,7 +649,7 @@ class DurableTurnFleetTest {
 
     @Test
     void aStepThatEndsAfterItsDriveEndedIsNotRecordedAndIsNoWarning() throws Exception {
-        var spine = new DurableRunSpine(journal, new DurableRunConfig(true, Duration.ofMinutes(5), false), "node-a");
+        var spine = new DurableRunSpine(journal, new DurableRunConfig(true, Duration.ofMinutes(5), false), "node-a", null, (tick, period) -> () -> { });
         // A run of its own, so a straggler of another test cannot log into this one's window.
         var run = "run-late";
         var context = spine.beginDrive(run, "alice", null).orElseThrow();

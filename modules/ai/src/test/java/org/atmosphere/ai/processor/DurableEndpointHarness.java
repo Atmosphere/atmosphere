@@ -87,6 +87,8 @@ final class DurableEndpointHarness implements AutoCloseable {
     private final DefaultBroadcasterFactory factory;
     private final Broadcaster room;
     private final List<AiEndpointHandler> handlers = new CopyOnWriteArrayList<>();
+    // The node's spine: close() stops the lease renewal of a drive the test left running.
+    private final DurableRunSpine spine;
     private final Map<String, List<String>> written = new ConcurrentHashMap<>();
 
     /**
@@ -111,9 +113,10 @@ final class DurableEndpointHarness implements AutoCloseable {
         factory.configure(DefaultBroadcaster.class, "NEVER", config);
         config.framework().setBroadcasterFactory(factory);
         room = factory.get(DefaultBroadcaster.class, PATH + "/" + UUID.randomUUID());
-        DurableRuns.of(config).install(new DurableRunSpine(journal,
+        spine = new DurableRunSpine(journal,
                 new DurableRunConfig(true, leaseTtl, true), owner, null,
-                renewsLeases ? DurableRunSpine.LeaseTicker.VIRTUAL_THREAD : (tick, period) -> () -> { }));
+                renewsLeases ? DurableRunSpine.LeaseTicker.VIRTUAL_THREAD : (tick, period) -> () -> { });
+        DurableRuns.of(config).install(spine);
     }
 
     AtmosphereConfig config() {
@@ -258,6 +261,7 @@ final class DurableEndpointHarness implements AutoCloseable {
     @Override
     public void close() {
         handlers.forEach(AiEndpointHandler::destroy);
+        spine.close();
         RunRegistryHolder.reset();
         room.destroy();
         factory.destroy();

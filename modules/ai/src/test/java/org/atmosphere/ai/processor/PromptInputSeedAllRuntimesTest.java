@@ -166,7 +166,7 @@ class PromptInputSeedAllRuntimesTest {
     void aJournalAtItsCapRejectsTheSeedAndTheRunGoesOn() {
         var full = new InMemoryEffectJournal(10, 1);
         var spine = new DurableRunSpine(full, new org.atmosphere.ai.resume.DurableRunConfig(
-                true, Duration.ofMinutes(5), true), "node-a");
+                true, Duration.ofMinutes(5), true), "node-a", null, (tick, period) -> () -> { });
         var context = spine.beginDrive("run-full", "alice", DurableEndpointHarness.PATH).orElseThrow();
         full.appendPending("run-full", org.atmosphere.ai.resume.EffectKind.TOOL_CALL, "k", "d");
 

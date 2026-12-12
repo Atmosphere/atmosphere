@@ -109,7 +109,7 @@ class LlmRoundPerTurnKeyTest {
 
         var fresh = new ModelTurnMemoTest.Sink(context);
         var status = new DurableRunResumer(new DurableRunSpine(journal,
-                new DurableRunConfig(true, Duration.ofMinutes(5), true), "node-b"))
+                new DurableRunConfig(true, Duration.ofMinutes(5), true), "node-b", null, (tick, period) -> () -> { }))
                 .resume(RUN, "alice", List.of(), null, runtime, fresh);
 
         assertEquals(DurableRunResumer.Status.RESUMED, status);

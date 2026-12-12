@@ -57,7 +57,7 @@ class DurableRunSpineTest {
 
     private static DurableRunSpine spine(EffectJournal journal, boolean retainOnSuccess) {
         return new DurableRunSpine(journal,
-                new DurableRunConfig(true, TTL, retainOnSuccess), "proc-A");
+                new DurableRunConfig(true, TTL, retainOnSuccess), "proc-A", null, (tick, period) -> () -> { });
     }
 
     @Test

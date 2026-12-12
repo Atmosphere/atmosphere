@@ -205,7 +205,7 @@ class DurableRunCrashResumeCycleTest {
     }
 
     private static DurableRunSpine enabledSpine(InMemoryEffectJournal journal) {
-        return new DurableRunSpine(journal, new DurableRunConfig(true, TTL, false), "owner");
+        return new DurableRunSpine(journal, new DurableRunConfig(true, TTL, false), "owner", null, (tick, period) -> () -> { });
     }
 
     private static ToolDefinition countingTool(AtomicInteger counter) {

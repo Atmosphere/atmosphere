@@ -152,7 +152,7 @@ class DurableRunsStepsLogTest {
 
     private static DurableRunSpine enabledSpine() {
         return new DurableRunSpine(new InMemoryEffectJournal(),
-                new DurableRunConfig(true, Duration.ofMinutes(5), false), "node");
+                new DurableRunConfig(true, Duration.ofMinutes(5), false), "node", null, (tick, period) -> () -> { });
     }
 
     private static void deploy(org.atmosphere.cpr.AtmosphereConfig config, String path, AgentRuntime runtime,

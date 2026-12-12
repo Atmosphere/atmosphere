@@ -66,7 +66,7 @@ class ModelTurnSqliteJournalTest {
         var expected = chunk.repeat(30);
 
         try (var journal = new SqliteEffectJournal(path)) {
-            var spine = new DurableRunSpine(journal, config, "node-a");
+            var spine = new DurableRunSpine(journal, config, "node-a", null, (tick, period) -> () -> { });
             var first = spine.beginDrive(RUN, USER, "/chat").orElseThrow();
             spine.recordPromptInput(first, new EffectRecord.PromptSeed("hi", "m", "c", USER, "/chat", null, null));
             var sink = new ScopedSink(first);
@@ -80,7 +80,7 @@ class ModelTurnSqliteJournalTest {
         }
 
         try (var reopened = new SqliteEffectJournal(path)) {
-            var outcome = new DurableRunSpine(reopened, config, "node-b").beginResume(RUN, USER);
+            var outcome = new DurableRunSpine(reopened, config, "node-b", null, (tick, period) -> () -> { }).beginResume(RUN, USER);
             var resumed = assertInstanceOf(DurableRunSpine.ResumeOutcome.Resume.class, outcome).context();
             var committed = reopened.lookupCommitted(RUN, EffectKeys.modelTurn(RUN, 0)).orElseThrow();
             assertEquals(committed.resultPayload().getBytes(StandardCharsets.UTF_8).length,
@@ -109,7 +109,7 @@ class ModelTurnSqliteJournalTest {
         var key = EffectKeys.modelTurn(RUN, 0);
 
         try (var journal = new SqliteEffectJournal(path)) {
-            var spine = new DurableRunSpine(journal, config, "node-a");
+            var spine = new DurableRunSpine(journal, config, "node-a", null, (tick, period) -> () -> { });
             var first = spine.beginDrive(RUN, USER, "/chat").orElseThrow();
             spine.recordPromptInput(first, new EffectRecord.PromptSeed("hi", "m", "c", USER, "/chat", null, null));
             try {
@@ -122,7 +122,7 @@ class ModelTurnSqliteJournalTest {
         }
 
         try (var reopened = new SqliteEffectJournal(path)) {
-            var spine = new DurableRunSpine(reopened, config, "node-b");
+            var spine = new DurableRunSpine(reopened, config, "node-b", null, (tick, period) -> () -> { });
             var resumed = assertInstanceOf(DurableRunSpine.ResumeOutcome.Resume.class,
                     spine.beginResume(RUN, USER)).context();
             var other = new ScopedSink(resumed);
@@ -135,7 +135,7 @@ class ModelTurnSqliteJournalTest {
 
             reopened.releaseLease(RUN, "node-b");
             var again = new ScopedSink(assertInstanceOf(DurableRunSpine.ResumeOutcome.Resume.class,
-                    new DurableRunSpine(reopened, config, "node-c").beginResume(RUN, USER)).context());
+                    new DurableRunSpine(reopened, config, "node-c", null, (tick, period) -> () -> { }).beginResume(RUN, USER)).context());
             pipeline(runtime).execute("client-1", "what time is it?", again);
             assertEquals(3, runtime.calls.get(), "the first message is not answered from another one's record");
             assertEquals("answer to what time is it?", again.text.toString());
