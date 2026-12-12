@@ -282,6 +282,10 @@ public class AtmosphereDurableRunsProducer {
         if (application != null && spine != null) {
             DurableRuns.of(application).uninstall(spine);
         }
+        if (spine != null) {
+            // A drive still blocked stops renewing its lease before the journal closes.
+            spine.close();
+        }
         installedOn = null;
         spine = null;
         installed = false;

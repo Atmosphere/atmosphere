@@ -1189,6 +1189,8 @@ public class AtmosphereAiAutoConfiguration {
         public void destroy() {
             if (installedSpine != null) {
                 org.atmosphere.ai.resume.DurableRuns.of(framework.getAtmosphereConfig()).uninstall(installedSpine);
+                // A drive still blocked stops renewing its lease before the journal closes.
+                installedSpine.close();
             }
             if (expiryHandle != null) {
                 try {

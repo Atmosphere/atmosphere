@@ -66,6 +66,7 @@ public final class DurableRunContext {
     private volatile int modelTurn;
     private volatile boolean leaseLost;
     private volatile boolean ended;
+    private boolean renewalStopped;
     private final ReentrantLock renewalLock = new ReentrantLock();
     private Runnable stopRenewal;
     private int failedRenewals;
@@ -224,7 +225,7 @@ public final class DurableRunContext {
         }
         renewalLock.lock();
         try {
-            if (ended || stopRenewal != null) {
+            if (ended || renewalStopped || stopRenewal != null) {
                 return;
             }
             stopRenewal = Objects.requireNonNull(ticker.schedule(this::renewOnTick, period), "stop");
@@ -244,7 +245,7 @@ public final class DurableRunContext {
     boolean renewOnTick() {
         renewalLock.lock();
         try {
-            if (ended) {
+            if (ended || renewalStopped) {
                 return false;
             }
             var held = renewLease(leaseTtl);
@@ -262,6 +263,27 @@ public final class DurableRunContext {
             return true;
         } finally {
             renewalLock.unlock();
+        }
+    }
+
+    /**
+     * Stop the drive's lease renewal for good without ending the drive: the
+     * spine that started it is closing ({@link DurableRunSpine#close()}). The
+     * drive can still be completed or released; its lease, no longer renewed,
+     * lapses after {@link #leaseTtl()} unless it ends before.
+     */
+    void stopLeaseRenewal() {
+        Runnable stop;
+        renewalLock.lock();
+        try {
+            renewalStopped = true;
+            stop = stopRenewal;
+            stopRenewal = null;
+        } finally {
+            renewalLock.unlock();
+        }
+        if (stop != null) {
+            stop.run();
         }
     }
 

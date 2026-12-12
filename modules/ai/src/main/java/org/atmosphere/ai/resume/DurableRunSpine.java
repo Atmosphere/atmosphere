@@ -22,6 +22,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -61,6 +63,8 @@ import java.util.function.BooleanSupplier;
  * lease on <em>every</em> terminal path —
  * success, failure, cancel, timeout — even if marking the run terminal throws,
  * so a finished run never strands a lease that would block a later re-drive.
+ * The host that created the spine {@linkplain #close() closes} it when its
+ * application shuts down, which stops the renewal of every drive still live.
  * A drive that lost its lease (another owner took the run over) neither
  * finishes the run nor releases a lease: the run is the new owner's.
  *
@@ -83,6 +87,9 @@ public final class DurableRunSpine {
     private final String owner;
     private final org.atmosphere.ai.approval.ApprovalExpiry approvalExpiry;
     private final LeaseTicker leaseTicker;
+    // The drives whose lease this spine renews now: close() stops them all.
+    private final Set<DurableRunContext> renewing = ConcurrentHashMap.newKeySet();
+    private volatile boolean closed;
 
     /**
      * @param journal the resolved effect journal (may be {@link EffectJournal#NOOP})
@@ -171,7 +178,7 @@ public final class DurableRunSpine {
         }
         var ctx = new DurableRunContext(runId, journal, false, owner, userId, endpointPath, approvalExpiry,
                 config.leaseTtl());
-        ctx.keepLeaseRenewed(leaseTicker);
+        keepRenewed(ctx);
         logger.debug("Durable run {}: scope begun, lease held by {}", runId, owner);
         return Optional.of(ctx);
     }
@@ -404,13 +411,65 @@ public final class DurableRunSpine {
         }
         var ctx = new DurableRunContext(runId, journal, true, owner, userId, endpointPath, approvalExpiry,
                 config.leaseTtl());
-        ctx.keepLeaseRenewed(leaseTicker);
+        keepRenewed(ctx);
         // The model turns the run committed count against its budget
         // (ModelTurnMemo.MAX_RUN_BYTES) on this drive too.
         ctx.seedModelTurnBytes(committedModelTurnBytes(runId));
         logger.info("Durable run {}: resuming in replay mode ({})", runId,
                 ownerChecked ? "owner" : "admin");
         return new ResumeOutcome.Resume(ctx, seed, prompt);
+    }
+
+    /**
+     * Renew the lease of the drive {@code context} while it lives, and track
+     * it so {@link #close()} stops its renewal. It is no longer tracked once
+     * its renewal stops: the drive ended, its ticker found the run lost, or
+     * the spine closed.
+     */
+    private void keepRenewed(DurableRunContext context) {
+        renewing.add(context);
+        context.keepLeaseRenewed((tick, period) -> {
+            var stop = leaseTicker.schedule(() -> {
+                var goesOn = tick.getAsBoolean();
+                if (!goesOn) {
+                    renewing.remove(context);
+                }
+                return goesOn;
+            }, period);
+            return () -> {
+                renewing.remove(context);
+                stop.run();
+            };
+        });
+        if (closed) {
+            // close() ran while this drive began: it renews nothing either.
+            context.stopLeaseRenewal();
+            renewing.remove(context);
+        }
+    }
+
+    /**
+     * The number of drives whose lease this spine renews now.
+     */
+    int renewingDrives() {
+        return renewing.size();
+    }
+
+    /**
+     * Stop renewing the lease of every drive this spine handed out, for the
+     * shutdown of the application that created it: a drive still blocked then
+     * (an approval wait, a hung tool) no longer holds its run, whose lease
+     * lapses after {@link DurableRunConfig#leaseTtl()} so another node can
+     * resume it. A drive that ends later is still completed or released; one
+     * begun after this call is not renewed. Neither the journal nor any lease
+     * is touched. Idempotent.
+     */
+    public void close() {
+        closed = true;
+        for (var context : renewing) {
+            context.stopLeaseRenewal();
+        }
+        renewing.clear();
     }
 
     /**

@@ -174,6 +174,77 @@ class DurableRunLeaseRenewalTest {
     }
 
     @Test
+    void closingTheSpineStopsTheRenewalOfABlockedDrive() {
+        drive(nodeA);
+        assertEquals(1, nodeA.renewingDrives());
+
+        nodeA.close(); // the application shuts down while the drive is blocked
+
+        assertEquals(1, tickerA.stops.get(), "the drive's ticker is stopped");
+        assertEquals(0, nodeA.renewingDrives());
+        var renewals = journal.renewals.get();
+        assertFalse(tickerA.ticks.get(0).getAsBoolean(), "a tick racing the close renews nothing");
+        assertEquals(renewals, journal.renewals.get());
+        clock.advance(TTL.plusSeconds(1));
+        assertInstanceOf(DurableRunSpine.ResumeOutcome.Resume.class, nodeB.beginResume(RUN, USER),
+                "the lease lapses, so another node can resume the run");
+    }
+
+    @Test
+    void aDriveThatEndsAfterTheSpineClosedIsStillFinished() {
+        var context = drive(nodeA);
+        nodeA.close();
+
+        nodeA.completeDrive(context, false);
+
+        assertEquals(1, journal.terminals.get(), "the run is marked terminal");
+        assertTrue(journal.claimLease(RUN, "node-c", TTL), "and its lease released");
+    }
+
+    @Test
+    void aDriveBegunAfterTheSpineClosedIsNotRenewed() {
+        nodeA.close();
+        drive(nodeA);
+
+        assertEquals(tickerA.ticks.size(), tickerA.stops.get(), "no renewal is left running");
+        assertEquals(0, nodeA.renewingDrives());
+        assertFalse(tickerA.ticks.get(0).getAsBoolean());
+    }
+
+    @Test
+    void aDriveWhoseRenewalFoundTheRunLostIsNoLongerTracked() {
+        drive(nodeA);
+        clock.advance(TTL.plusSeconds(1));
+        assertInstanceOf(DurableRunSpine.ResumeOutcome.Resume.class, nodeB.beginResume(RUN, USER));
+
+        assertFalse(tickerA.ticks.get(0).getAsBoolean());
+
+        assertEquals(0, nodeA.renewingDrives(), "the spine holds no drive its renewal gave up on");
+    }
+
+    @Test
+    void closingTheSpineEndsTheVirtualThreadOfABlockedDrive() throws Exception {
+        var renewed = new CountDownLatch(1);
+        var thread = new AtomicReference<Thread>();
+        DurableRunSpine.LeaseTicker watched = (tick, period) -> DurableRunSpine.LeaseTicker.VIRTUAL_THREAD.schedule(() -> {
+            thread.set(Thread.currentThread());
+            var goesOn = tick.getAsBoolean();
+            renewed.countDown();
+            return goesOn;
+        }, period);
+        // The lease never lapses on the hand clock: only close() can end the renewal.
+        var spine = new DurableRunSpine(journal, new DurableRunConfig(true, Duration.ofMillis(30), true), "node-a",
+                null, watched);
+        spine.beginDrive(RUN, USER, "/chat").orElseThrow();
+        assertTrue(renewed.await(10, TimeUnit.SECONDS), "the blocked drive renews its lease");
+
+        spine.close();
+
+        assertTrue(thread.get().join(Duration.ofSeconds(10)), "its renewal thread ends with the spine");
+        assertEquals(0, spine.renewingDrives());
+    }
+
+    @Test
     void theVirtualThreadTickerRenewsUntilStopped() throws Exception {
         var renewed = new CountDownLatch(2);
         var thread = new AtomicReference<Thread>();
