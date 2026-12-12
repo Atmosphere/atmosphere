@@ -72,6 +72,7 @@ class DurableRunsStepsLogTest {
         deploy(config, "/stub", new StubRuntime(), Map.of(), "onPrompt");
         deploy(config, "/fleet", new StubRuntime(), Map.of(Fleet.class, new Fleet()), "onFleetPrompt");
         deploy(config, "/tools-only", new StubRuntime(), Map.of(Fleet.class, new Fleet()), "onPrompt");
+        deploy(config, "/scoped", new StubRuntime(), Map.of(Fleet.class, new Fleet()), "onScopedPrompt");
 
         DurableRuns.of(config).install(enabledSpine());
         DurableRuns.of(config).install(enabledSpine());
@@ -86,6 +87,23 @@ class DurableRunsStepsLogTest {
         assertTrue(line.contains("/fleet=[PROMPT_INPUT, TOOL_CALL, APPROVAL, AGENT_CALL, MODEL_TURN]"), line);
         assertTrue(line.contains("/tools-only=[PROMPT_INPUT, TOOL_CALL, APPROVAL, MODEL_TURN]"),
                 "a fleet the @Prompt method does not receive records nothing: " + line);
+        assertTrue(line.contains("/scoped=[PROMPT_INPUT, TOOL_CALL, APPROVAL, AGENT_CALL, MODEL_TURN]"),
+                "a fleet received under a supertype records its calls: " + line);
+    }
+
+    @Test
+    void anEndpointDeployedAfterTheStartupLineIsLoggedOnItsOwn() throws Exception {
+        var config = startedApplication();
+        DurableRuns.of(config).install(enabledSpine());
+        assertEquals(1, lines().size());
+
+        deploy(config, "/late", new StubRuntime(), Map.of(), "onPrompt");
+
+        var late = appender.list.stream().map(ILoggingEvent::getFormattedMessage)
+                .filter(m -> m.startsWith("Durable runs: endpoint")).toList();
+        assertEquals(List.of("Durable runs: endpoint /late records [PROMPT_INPUT, TOOL_CALL, APPROVAL, MODEL_TURN]"),
+                late);
+        assertEquals(1, lines().size(), "the startup line is not repeated");
     }
 
     @Test
@@ -134,9 +152,13 @@ class DurableRunsStepsLogTest {
     private static void deploy(org.atmosphere.cpr.AtmosphereConfig config, String path, AgentRuntime runtime,
                                Map<Class<?>, Object> injectables, String method) throws Exception {
         var handler = new AiEndpointHandler(new Endpoint(),
-                method.equals("onFleetPrompt")
-                        ? Endpoint.class.getDeclaredMethod(method, String.class, StreamingSession.class, Fleet.class)
-                        : Endpoint.class.getDeclaredMethod(method, String.class, StreamingSession.class),
+                switch (method) {
+                    case "onFleetPrompt" -> Endpoint.class.getDeclaredMethod(method, String.class,
+                            StreamingSession.class, Fleet.class);
+                    case "onScopedPrompt" -> Endpoint.class.getDeclaredMethod(method, String.class,
+                            StreamingSession.class, TurnScoped.class);
+                    default -> Endpoint.class.getDeclaredMethod(method, String.class, StreamingSession.class);
+                },
                 30_000L, "", path, runtime, List.<AiInterceptor>of(), null,
                 org.atmosphere.config.managed.AnnotatedLifecycle.scan(Endpoint.class),
                 new org.atmosphere.ai.tool.DefaultToolRegistry(), List.of(), List.of(),
@@ -182,6 +204,9 @@ class DurableRunsStepsLogTest {
         }
 
         public void onFleetPrompt(String message, StreamingSession session, Fleet fleet) {
+        }
+
+        public void onScopedPrompt(String message, StreamingSession session, TurnScoped scoped) {
         }
     }
 

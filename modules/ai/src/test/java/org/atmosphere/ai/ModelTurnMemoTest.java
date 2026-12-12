@@ -217,6 +217,43 @@ class ModelTurnMemoTest {
 
     @ParameterizedTest
     @EnumSource(Mode.class)
+    void aTurnAGuardrailBlockedIsNeverCommitted(Mode mode) {
+        // The runtime completes the turn; a guardrail after the recorder ends it
+        // with an error the recorder never sees.
+        var runtime = new ScriptedRuntime((context, session) -> {
+            session.send("the vault code is SECRET-4242 " + "and more text ".repeat(20));
+            session.complete();
+        });
+        var guardrail = new SecretGuardrail();
+        guardrail.armed = true;
+        var first = turn(mode, firstDrive(), "the code?", runtime, List.of(guardrail));
+        assertTrue(first.terminals.get(0).startsWith("error:"), first.terminals.toString());
+
+        assertEquals(EffectStatus.FAILED, status(EffectKeys.modelTurn(RUN, 0)));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Mode.class)
+    void aReplayedTurnReportsNoTokenUsage(Mode mode) {
+        var runtime = new ScriptedRuntime((context, session) -> {
+            session.send("It is 3pm.");
+            session.usage(TokenUsage.of(120, 7));
+            session.complete();
+        });
+        var first = turn(mode, firstDrive(), "what time is it?", runtime, List.of());
+        assertTrue(first.metadataKeys.contains("ai.tokens.input"), "the live turn reports its usage: "
+                + first.metadataKeys);
+
+        var resumed = turn(mode, resumeDrive(), "what time is it?", runtime, List.of());
+
+        assertEquals(1, runtime.calls.get(), "the turn is replayed");
+        assertEquals("It is 3pm.", resumed.text());
+        assertTrue(resumed.metadataKeys.stream().noneMatch(k -> k.startsWith("ai.tokens.")),
+                "a replay reports no usage, so nothing is charged twice: " + resumed.metadataKeys);
+    }
+
+    @ParameterizedTest
+    @EnumSource(Mode.class)
     void aTurnRecordedForAnotherMessageRunsLiveAndKeepsItsRecord(Mode mode) {
         var runtime = new ScriptedRuntime((context, session) -> {
             session.send("answer to " + context.message());
@@ -370,6 +407,7 @@ class ModelTurnMemoTest {
         private final DurableRunContext context;
         private final StringBuffer text = new StringBuffer();
         final List<String> terminals = new CopyOnWriteArrayList<>();
+        final List<String> metadataKeys = new CopyOnWriteArrayList<>();
         private volatile boolean errored;
 
         Sink(DurableRunContext context) {
@@ -402,6 +440,7 @@ class ModelTurnMemoTest {
 
         @Override
         public void sendMetadata(String key, Object value) {
+            metadataKeys.add(key);
         }
 
         @Override

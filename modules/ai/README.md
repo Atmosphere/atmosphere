@@ -753,14 +753,17 @@ The journal does not tell a run that crashed from one that ended and kept its
 history (a failed run, or any run with `retain-on-success=true`): once the run
 registry has forgotten such a run (after its TTL, or a restart), a reconnect
 carrying its id resumes it, and its body runs again. Its committed model turns
-are replayed, so the model is not called again for them, nor are their tools
-or agent calls (`ModelTurnRedriveTest`); what is not closed:
+are replayed, so the model is not called again for them (`ModelTurnRedriveTest`),
+nor are the tools or agents those turns called; what is not closed:
 
 - the body itself runs again, so what it does outside model turns, tool calls
   and fleet calls runs again;
 - each replayed turn passes through the memory-capturing layer like a live one,
   so its user and assistant messages are written to the conversation memory a
-  second time, and the client that reconnected receives the replayed answer;
+  second time, and the client that reconnected receives the replayed answer.
+  This holds for every replayed turn, a crash resume's included: a turn that
+  committed before the crash was written to memory then, and is written again
+  when it replays;
 - a failed run committed none of its failed turns: they run again live, and a
   run whose first attempt ended in an error already wrote its user turn to
   memory, so a resume of it writes that turn a second time;

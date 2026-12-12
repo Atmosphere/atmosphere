@@ -1041,7 +1041,15 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         }
         if (promptMethod != null) {
             for (var type : promptMethod.getParameterTypes()) {
-                if (injectables.get(type) instanceof org.atmosphere.ai.TurnScoped scoped) {
+                // Resolved as PromptMethodInvoker resolves it: by exact type, else assignable.
+                var injectable = injectables.get(type);
+                if (injectable == null) {
+                    injectable = injectables.entrySet().stream()
+                            .filter(e -> type.isAssignableFrom(e.getKey()))
+                            .map(Map.Entry::getValue)
+                            .findFirst().orElse(null);
+                }
+                if (injectable instanceof org.atmosphere.ai.TurnScoped scoped) {
                     steps.addAll(scoped.durableSteps());
                 }
             }

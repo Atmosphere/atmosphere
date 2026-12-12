@@ -116,6 +116,8 @@ class ModelTurnRedriveTest {
         handler.dispatchPrompt(prompter, "what time is it?");
         var runId = StreamThenHoldEndpoint.awaitFirst();
         verify(journal, timeout(10_000)).markTerminal(runId, EffectStatus.COMMITTED);
+        // The drive releases its lease after marking the run terminal.
+        verify(journal, timeout(10_000)).releaseLease(runId, "node-a");
 
         var secondRuntime = new DurableEndpointHarness.StubRuntime();
         var resumed = secondNode.deploy(StreamThenHoldEndpoint.class, secondRuntime, memory);
