@@ -32,6 +32,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +45,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * The fleet a {@code @Prompt} turn of a durable run receives
@@ -278,11 +280,38 @@ final class DurableTurnFleet implements AgentFleet {
      * Gathers through {@link #parallelCancellable}, except that a resumed
      * gather whose replayed branches satisfy {@code rule} on their own
      * dispatches none of the others: they are superseded, as the first drive's
-     * losers were, without reaching their agents again.
+     * losers were, without reaching their agents again. A {@code FirstWhere}
+     * condition is evaluated once per result, so the gather sees the verdict
+     * that decided not to dispatch.
      */
     @Override
     public Gathered parallel(Gather rule, AgentCall... calls) {
-        return GatherRun.gather(this, rule, dispatched -> dispatch(rule, dispatched), calls);
+        var decided = rule instanceof Gather.FirstWhere where
+                ? new Gather.FirstWhere(once(where.condition()), where.deadline()) : rule;
+        return GatherRun.gather(this, decided, dispatched -> dispatch(decided, dispatched), calls);
+    }
+
+    /** {@code condition}, evaluated at most once per result (a throw included) for one gather. */
+    private static Predicate<AgentResult> once(Predicate<AgentResult> condition) {
+        var verdicts = new IdentityHashMap<AgentResult, Object>();
+        return result -> {
+            Object verdict;
+            synchronized (verdicts) {
+                verdict = verdicts.get(result);
+                if (verdict == null) {
+                    try {
+                        verdict = condition.test(result);
+                    } catch (RuntimeException e) {
+                        verdict = e;
+                    }
+                    verdicts.put(result, verdict);
+                }
+            }
+            if (verdict instanceof RuntimeException e) {
+                throw e;
+            }
+            return (Boolean) verdict;
+        };
     }
 
     private Map<String, AgentExecution> dispatch(Gather rule, AgentCall... calls) {

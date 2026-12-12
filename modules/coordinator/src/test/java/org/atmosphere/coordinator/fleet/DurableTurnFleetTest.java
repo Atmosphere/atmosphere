@@ -489,6 +489,34 @@ class DurableTurnFleetTest {
     }
 
     @Test
+    void aResumedFirstWhereGatherActsOnTheVerdictThatDecidedNotToDispatch() throws Exception {
+        var first = new StubbornFleet(fleetOf(new Agents(), "fast", "slow"));
+        var turn = new DurableTurnFleet(first, firstDrive("alice"), null);
+        var gather = Thread.startVirtualThread(() -> turn.parallel(Gather.firstWhere(AgentResult::success),
+                turn.call("fast", "s", Map.of()), turn.call("slow", "s", Map.of())));
+        awaitThat(() -> first.futures.size() == 2, "both branches dispatched");
+        first.futures.get("fast").complete(new AgentResult("fast", "s", "won", Map.of(), Duration.ZERO, true));
+        assertTrue(gather.join(Duration.ofSeconds(10)));
+
+        var again = new StubbornFleet(fleetOf(new Agents(), "fast", "slow"));
+        var resumed = new DurableTurnFleet(again, resume("alice"), null);
+        // A condition with state: it passes the first result it is shown, and nothing after.
+        var evaluations = new AtomicInteger();
+        var regathered = new java.util.concurrent.atomic.AtomicReference<Gathered>();
+        var regather = Thread.startVirtualThread(() -> regathered.set(resumed.parallel(
+                Gather.firstWhere(r -> evaluations.getAndIncrement() == 0),
+                resumed.call("fast", "s", Map.of()), resumed.call("slow", "s", Map.of()))));
+        try {
+            assertTrue(regather.join(Duration.ofSeconds(10)), "the gather ends on the verdict it was decided by");
+        } finally {
+            regather.interrupt();
+        }
+        assertTrue(again.futures.isEmpty(), again.futures.keySet()::toString);
+        assertTrue(regathered.get().satisfied());
+        assertEquals(1, evaluations.get(), "the condition is evaluated once for the replayed result");
+    }
+
+    @Test
     void aResumedGatherItsReplayedBranchesDoNotSatisfyDispatchesTheOthers() {
         var first = new Agents();
         first.failing = "b";
