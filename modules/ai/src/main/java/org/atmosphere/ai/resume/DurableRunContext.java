@@ -62,6 +62,7 @@ public final class DurableRunContext {
     private final Duration leaseTtl;
     private final Map<String, AtomicInteger> occurrences = new ConcurrentHashMap<>();
     private final AtomicLong modelTurnBytes = new AtomicLong();
+    // The request digests of the run's MODEL_TURN and MEMORY_WRITE records, by key.
     private Map<String, String> modelTurnDigests;
     private volatile int modelTurn;
     private volatile boolean leaseLost;
@@ -504,11 +505,38 @@ public final class DurableRunContext {
      *
      * @throws RuntimeException when the journal cannot be read
      */
-    public synchronized String modelTurnDigest(String key) {
+    public String modelTurnDigest(String key) {
+        return recordedDigest(key);
+    }
+
+    /** Note the {@link EffectKind#MODEL_TURN} record this scope appended under {@code key}. */
+    public void noteModelTurn(String key, String requestDigest) {
+        noteRecorded(key, requestDigest);
+    }
+
+    /**
+     * The request digest the {@link EffectKind#MEMORY_WRITE} record under
+     * {@code key} was appended with, committed or not, or {@code null} when the
+     * run holds none. Read like {@link #modelTurnDigest}, from the same single
+     * read of the run's records; the ones this scope appends are noted
+     * ({@link #noteMemoryWrite}).
+     *
+     * @throws RuntimeException when the journal cannot be read
+     */
+    public String memoryWriteDigest(String key) {
+        return recordedDigest(key);
+    }
+
+    /** Note the {@link EffectKind#MEMORY_WRITE} record this scope appended under {@code key}. */
+    public void noteMemoryWrite(String key, String requestDigest) {
+        noteRecorded(key, requestDigest);
+    }
+
+    private synchronized String recordedDigest(String key) {
         if (modelTurnDigests == null) {
             var digests = new java.util.HashMap<String, String>();
             for (var effect : journal.fold(runId)) {
-                if (effect.kind() == EffectKind.MODEL_TURN) {
+                if (effect.kind() == EffectKind.MODEL_TURN || effect.kind() == EffectKind.MEMORY_WRITE) {
                     digests.put(effect.idempotencyKey(), effect.requestDigest());
                 }
             }
@@ -517,8 +545,7 @@ public final class DurableRunContext {
         return modelTurnDigests.get(key);
     }
 
-    /** Note the {@link EffectKind#MODEL_TURN} record this scope appended under {@code key}. */
-    public synchronized void noteModelTurn(String key, String requestDigest) {
+    private synchronized void noteRecorded(String key, String requestDigest) {
         if (modelTurnDigests != null) {
             modelTurnDigests.putIfAbsent(key, requestDigest);
         }

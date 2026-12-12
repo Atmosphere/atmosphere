@@ -799,8 +799,9 @@ nor are the tools or agents those turns called; what is not closed:
   first answer in the memory, while the client receives the new one;
 - a memory write is written again when the drive crashed between the write and
   its commit, when the journal could not record it, when its turn sends another
-  user message on the resume, and for a run journaled before memory writes were
-  recorded; each turn's writes take up to two more of the run's effects
+  user message on the resume (a record a drive left pending or failed for
+  another message is kept, not reused, so such a write runs unrecorded), and
+  for a run journaled before memory writes were recorded; each turn's writes take up to two more of the run's effects
   (`maxEffectsPerRun`). A turn an intent route's handler answers is no model
   turn: its memory write is not recorded, and a resume writes it again;
 - a turn the journal did not record (see *Model turns*) runs again live.

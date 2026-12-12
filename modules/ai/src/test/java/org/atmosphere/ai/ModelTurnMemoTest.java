@@ -476,6 +476,48 @@ class ModelTurnMemoTest {
         assertEquals(List.of("again?", "answer #1", "again?", "answer #2"), history());
     }
 
+    /**
+     * A drive that crashed left the memory-write records of its turn pending
+     * for another exchange (its turn sent another user message): a resume
+     * whose turn sends this one writes it unrecorded rather than committing it
+     * under the other exchange's record, so a later drive sending the other
+     * message still writes it.
+     */
+    @ParameterizedTest
+    @EnumSource(Mode.class)
+    void aMemoryWriteLeftPendingForAnotherExchangeIsNotCommittedForThisOne(Mode mode) {
+        memory = new InMemoryConversationMemory();
+        var runtime = new ScriptedRuntime((context, session) -> {
+            session.send("answer to " + context.message());
+            session.complete();
+        });
+        firstDrive();
+        var otherExchange = EffectKeys.sha256Hex(CONVERSATION, "what day is it?");
+        journal.appendPending(RUN, EffectKind.MEMORY_WRITE, EffectKeys.memoryWrite(RUN, 0, "user"), otherExchange);
+        journal.appendPending(RUN, EffectKind.MEMORY_WRITE, EffectKeys.memoryWrite(RUN, 0, "assistant"),
+                otherExchange);
+
+        turn(mode, resumeDrive(), "what time is it?", runtime, List.of());
+
+        assertEquals(List.of("what time is it?", "answer to what time is it?"), history());
+        assertEquals(EffectStatus.PENDING, memoryWriteStatus("user"), "the other exchange's record is not committed");
+        assertEquals(EffectStatus.PENDING, memoryWriteStatus("assistant"));
+
+        turn(mode, resumeDrive(), "what day is it?", runtime, List.of());
+
+        assertEquals(List.of("what time is it?", "answer to what time is it?",
+                "what day is it?", "answer to what day is it?"), history(),
+                "the exchange the record was taken for is still written");
+    }
+
+    private EffectStatus memoryWriteStatus(String part) {
+        var key = EffectKeys.memoryWrite(RUN, 0, part);
+        return journal.fold(RUN).stream()
+                .filter(e -> e.kind() == EffectKind.MEMORY_WRITE && e.idempotencyKey().equals(key))
+                .map(org.atmosphere.ai.resume.EffectRecord::status)
+                .findFirst().orElseThrow(() -> new AssertionError("no memory write " + key));
+    }
+
     private List<String> history() {
         return memory.getHistory(CONVERSATION).stream().map(org.atmosphere.ai.llm.ChatMessage::content).toList();
     }

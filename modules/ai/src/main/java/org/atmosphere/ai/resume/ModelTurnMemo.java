@@ -240,7 +240,10 @@ public final class ModelTurnMemo {
      * this turn for the same conversation and user message
      * ({@link EffectKind#MEMORY_WRITE}), as when a resume drives the turn again,
      * replayed from the journal or live, on this node or another. A write that
-     * runs is recorded pending before it and committed after it.
+     * runs is recorded pending before it and committed after it. A record of
+     * that part left pending or failed for another exchange (a drive that
+     * crashed or failed while its turn sent another user message) is not
+     * reused: the write runs unrecorded.
      *
      * <p>A journal that cannot be read or rejects the record does not lose the
      * write: it runs unrecorded, logged at WARN. A drive that lost the run's
@@ -265,11 +268,19 @@ public final class ModelTurnMemo {
                         + "already; not written again", runId, part, ordinal);
                 return;
             }
+            String pendingDigest;
             if (hit.isPresent()) {
                 logger.debug("Durable run {}: the {} message of model turn {} was recorded for another "
                         + "exchange; written unrecorded", runId, part, ordinal);
+            } else if ((pendingDigest = context.memoryWriteDigest(memoryKey)) != null
+                    && !memoryDigest.equals(pendingDigest)) {
+                // A drive that crashed or failed left the record of another
+                // exchange: reusing it would commit this write under its digest.
+                logger.debug("Durable run {}: the {} message of model turn {} was recorded, not committed, for "
+                        + "another exchange; written unrecorded", runId, part, ordinal);
             } else if (context.renewLease(context.leaseTtl())) {
                 journal.appendPending(runId, EffectKind.MEMORY_WRITE, memoryKey, memoryDigest);
+                context.noteMemoryWrite(memoryKey, memoryDigest);
                 recorded = true;
             } else if (!context.ended()) {
                 logger.warn("Durable run {}: this drive lost the run's lease; the {} message of model turn {} "
