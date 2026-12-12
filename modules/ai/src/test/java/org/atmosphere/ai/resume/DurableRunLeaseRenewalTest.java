@@ -276,7 +276,9 @@ class DurableRunLeaseRenewalTest {
     @Test
     void theSpineHostsBuildRenewsALiveDrivesLeaseOnItsOwn() throws Exception {
         var renewed = new CountDownLatch(2);
-        var watched = new CountingJournal(new InMemoryEffectJournal()) {
+        // On the hand clock the 30 ms lease never lapses: a tick delayed by a
+        // loaded machine still renews it.
+        var watched = new CountingJournal(new InMemoryEffectJournal(100, 100, clock)) {
             @Override
             public boolean renewLease(String runId, String owner, Duration ttl) {
                 renewed.countDown();
