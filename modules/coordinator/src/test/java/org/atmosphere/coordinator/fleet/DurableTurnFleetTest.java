@@ -456,11 +456,17 @@ class DurableTurnFleetTest {
     }
 
     @Test
-    void aGatherOnTheDurableFleetReplaysItsCommittedBranches() {
+    void aGatherOnTheDurableFleetReplaysItsCommittedBranches() throws Exception {
         var first = new Agents();
         var turn = fleetOf(first, "a", "b").forTurn(sessionOf(firstDrive("alice"), new ArrayList<>()));
         var gathered = turn.parallel(Gather.all(), turn.call("a", "s", Map.of()), turn.call("b", "s", Map.of()));
         assertTrue(gathered.satisfied());
+        // A branch's handle completes before its step is recorded (settleOnEnd), so the
+        // gather can return first: the resume below replays only what is committed.
+        for (var agent : List.of("a", "b")) {
+            var key = EffectKeys.step(RUN, EffectKind.AGENT_CALL, agent + "\0s\0{}", 0);
+            awaitThat(() -> journal.lookupCommitted(RUN, key).isPresent(), agent + " committed");
+        }
 
         var again = new Agents();
         var resumed = fleetOf(again, "a", "b").forTurn(sessionOf(resume("alice"), new ArrayList<>()));
