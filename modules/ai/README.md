@@ -570,7 +570,58 @@ the `@Prompt` body dispatches. From there:
   re-run live on resume);
 - the run principal is bound into each tool effect's digest, so a re-drive under a
   different principal re-executes live rather than inheriting another principal's
-  recorded — possibly human-approved — tool outcome (Invariant #6).
+  recorded — possibly human-approved — tool outcome (Invariant #6);
+- a `@Coordinator`'s fleet records each call it delegates to an agent
+  (`AGENT_CALL`, `atmosphere-coordinator`), see below.
+
+**Coordinator agent calls.** The `AgentFleet` a `@Prompt` turn of a durable run
+receives (`AgentFleet.forTurn`) is wrapped outermost by a durable layer, above
+journaling, governance interceptors and the default fleet; the `with*` views the
+body takes (`withInterceptor`, `withActivityListener`, `withParentRun`,
+`withCancellation`) keep it outermost. Each delegated call is a step keyed by
+agent, skill, canonical arguments and its occurrence in the run, so two identical
+calls are steps 0 and 1; the ordinals of a fan-out's branches are taken on the
+calling thread, in call order, before any branch is dispatched. Memoized:
+`AgentProxy.call`, `callAsync` and `callWithHandle`, every branch of `parallel`,
+`parallelCancellable` and `parallel(Gather, …)` (the gather dispatches through
+the fleet's `parallelCancellable`), and the calls `pipeline`, `route`, `vote` and
+`refineUntil` make. When a resumed body makes a call whose step is committed, the
+recorded result (text, metadata, duration) is returned without calling the agent,
+and an `agent-step` event named `replayed` is emitted; only the calls that never
+committed are dispatched. The recorded metadata comes back as JSON values (maps,
+lists, strings, numbers, booleans; null values dropped), so a value of another
+type is not the same object on replay. A replayed step does not pass through the
+fleet's interceptors again: a policy added after the crash applies to the calls
+that run, not to a step already committed.
+
+- Only a successful result is committed, once it is the result the caller sees. A
+  failed call is marked failed, and a branch cancelled or superseded before it
+  ended (a gather's loser, even one whose runtime ignores the interrupt and
+  finishes later) is never committed. All of them run again on resume.
+- A step recorded for another principal, or for different inputs at the same
+  ordinal (a nondeterministic body), runs live, logged at WARN, and its record is
+  left as it is; a commit never overwrites a committed step.
+- Each new step renews the run's lease (`DurableRunContext.renewLease`). A turn
+  whose lease another node took runs its calls live and records nothing, logged at
+  WARN; so does a call the journal rejects at its per-run cap or whose arguments
+  are not JSON.
+- Live on every drive: `AgentProxy.stream`, the evaluators (`evaluate`, and so the
+  verdicts `refineUntil` acts on: a different verdict on resume changes the next
+  attempt's arguments, which then runs live), the `FirstWhere` condition and the
+  winner of a gather. A `Gather.first()` replayed after a crash takes its first
+  committed branch at once, which may not be the branch that won the first drive.
+- A replayed step leaves no entry in the `CoordinationJournal` (no
+  `AgentDispatched`/`AgentCompleted`). A durable turn's `route` records no
+  `RouteEvaluated`, and its `pipeline` no `CoordinationStarted` (each of its
+  steps is still journaled as a dispatch of its own), since both run through the
+  durable layer's own proxies. `agents()` and `available()` hand out
+  the delegate's proxies, which are not memoized.
+- A blocking `parallel` on a durable turn waits for each branch through
+  `parallelCancellable`, so each branch is committed as soon as it ends; it is
+  bounded by each agent's own call timeout (`@AgentRef(timeoutMs)`) and the turn's
+  cancellation rather than the default fleet's fan-out deadline, a branch that
+  times out or throws does not cancel its siblings, and the opt-in first-run
+  sequential warm-up does not apply.
 
 **Resume** is reached two ways. The atmosphere.js streaming client captures the
 run id the server emits — as an `X-Atmosphere-Run-Id` metadata frame at run start
