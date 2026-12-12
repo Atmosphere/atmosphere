@@ -2302,6 +2302,7 @@ public class AiStreamingSession implements StreamingSession {
         } catch (RuntimeException e) {
             turnEvent.status = "error";
             turnEvent.errorType = e.getClass().getSimpleName();
+            metrics.recordError(model != null ? model : "unknown", "stream_error");
             AbstractAgentRuntime.fireError(context, e);
             logger.error("Streaming error replaying a recorded model turn", e);
             if (!target.isClosed()) {

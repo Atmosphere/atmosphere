@@ -344,6 +344,62 @@ class ModelTurnMemoTest {
         assertEquals("It is 3pm.", resumed.text());
     }
 
+    /**
+     * A replay that fails is counted in the turn's error metrics as a live
+     * turn failing the same way is on its path: here the client connection
+     * breaks as the answer is written to it.
+     */
+    @ParameterizedTest
+    @EnumSource(Mode.class)
+    void aReplayThatFailsIsCountedAsALiveTurnThatFails(Mode mode) {
+        var runtime = new ScriptedRuntime((context, session) -> {
+            session.send("It is 3pm.");
+            session.complete();
+        });
+        var other = new DurableRunContext(RUN + "-live", journal, false, "node-a", USER);
+        journal.claimLease(other.runId(), "node-a", TTL);
+        var live = new Sink(other);
+        live.failSends = true;
+        var liveErrors = new CopyOnWriteArrayList<String>();
+        turn(mode, live, "what time is it?", runtime, List.of(), List.of(), recording(liveErrors));
+        assertFalse(liveErrors.isEmpty(), "a live turn failing so is counted");
+
+        turn(mode, firstDrive(), "what time is it?", runtime, List.of());
+        var errors = new CopyOnWriteArrayList<String>();
+        var sink = new Sink(resumeDrive());
+        sink.failSends = true;
+
+        turn(mode, sink, "what time is it?", runtime, List.of(), List.of(), recording(errors));
+
+        assertEquals(2, runtime.calls.get(), "the turn is replayed, not run");
+        assertEquals(liveErrors, errors);
+    }
+
+    private static AiMetrics recording(List<String> errors) {
+        return new AiMetrics() {
+            @Override
+            public void recordStreamingTextUsage(String model, int prompt, int completion) {
+            }
+
+            @Override
+            public void recordLatency(String model, Duration firstText, Duration total) {
+            }
+
+            @Override
+            public void recordCost(String model, java.math.BigDecimal cost) {
+            }
+
+            @Override
+            public void recordToolCall(String model, String toolName, Duration duration, boolean success) {
+            }
+
+            @Override
+            public void recordError(String model, String errorType) {
+                errors.add(model + ":" + errorType);
+            }
+        };
+    }
+
     // -- fixture --
 
     private DurableRunContext firstDrive() {
@@ -377,21 +433,25 @@ class ModelTurnMemoTest {
 
     private Sink turn(Mode mode, DurableRunContext context, String message, AgentRuntime runtime,
                       List<AiGuardrail> guardrails, List<ContextProvider> providers) {
-        var sink = new Sink(context);
+        return turn(mode, new Sink(context), message, runtime, guardrails, providers, AiMetrics.NOOP);
+    }
+
+    private Sink turn(Mode mode, Sink sink, String message, AgentRuntime runtime,
+                      List<AiGuardrail> guardrails, List<ContextProvider> providers, AiMetrics metrics) {
         if (mode == Mode.ENDPOINT) {
             var resource = mock(AtmosphereResource.class);
             when(resource.uuid()).thenReturn("connection-" + System.identityHashCode(sink));
             when(resource.getRequest()).thenReturn(mock(AtmosphereRequest.class));
             var session = new AiStreamingSession(sink, runtime, "sys", "model", List.of(), resource, null,
-                    null, guardrails, providers, AiMetrics.NOOP, null);
-            session.putInjectable(DurableRunContext.class, context);
+                    null, guardrails, providers, metrics, null);
+            session.putInjectable(DurableRunContext.class, sink.context);
             if (runtime instanceof ScriptedRuntime scripted) {
                 scripted.endpointSession.set(session);
             }
             session.stream(message);
         } else {
             var pipeline = new AiPipeline(runtime, "sys", "model", null, null, guardrails, providers,
-                    AiMetrics.NOOP);
+                    metrics);
             try {
                 pipeline.execute("client-1", message, sink);
             } catch (RuntimeException expected) {
@@ -488,6 +548,7 @@ class ModelTurnMemoTest {
         final List<String> terminals = new CopyOnWriteArrayList<>();
         final List<String> metadataKeys = new CopyOnWriteArrayList<>();
         private volatile boolean errored;
+        volatile boolean failSends;
 
         Sink(DurableRunContext context) {
             this.context = context;
@@ -514,6 +575,9 @@ class ModelTurnMemoTest {
 
         @Override
         public void send(String chunk) {
+            if (failSends) {
+                throw new IllegalStateException("the client connection broke");
+            }
             text.append(chunk);
         }
 
