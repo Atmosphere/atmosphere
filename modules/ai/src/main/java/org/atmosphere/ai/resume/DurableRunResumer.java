@@ -224,6 +224,9 @@ public final class DurableRunResumer {
         // seams replay against it whichever runtime drives it.
         var scoped = new ScopedRunSession(freshSession, context);
         freshSession = scoped;
+        // The rounds are keyed under the model turn the seed was recorded in,
+        // which a runtime re-driven from it does not begin again.
+        context.resumeModelTurn(resume.seed().modelTurn());
         var ok = false;
         try {
             var execContext = reconstruct(resume.seed(), liveTools, approvalStrategy,

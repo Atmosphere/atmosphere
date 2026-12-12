@@ -571,7 +571,8 @@ the `@Prompt` body dispatches. From there:
 - the BuiltIn `OpenAiCompatibleClient` records each LLM round of a turn, keyed by
   the turn's ordinal in the run and its round (the first turn's rounds keep the
   keys they had before turns were counted, so journals written then still
-  replay). This replays the rounds of a turn that never committed, a crash in the
+  replay; the request seed keeps the turn it was recorded in, so a resume
+  re-driving the runtime from it replays that turn's rounds). This replays the rounds of a turn that never committed, a crash in the
   middle of its tool loop; on other runtimes such a turn runs again live, its
   committed tool calls replayed;
 - the run principal is bound into each tool effect's digest, so a re-drive under a

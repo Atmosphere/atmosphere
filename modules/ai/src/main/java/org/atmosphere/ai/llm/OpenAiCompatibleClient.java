@@ -865,7 +865,7 @@ public class OpenAiCompatibleClient implements LlmClient {
         var seed = new EffectRecord.RunSeed(
                 request.model(), request.messages(), toolsDigest,
                 request.jsonSchema() != null ? "json_schema" : null,
-                request.conversationId(), ctx.userId(), ctx.endpointPath());
+                request.conversationId(), ctx.userId(), ctx.endpointPath(), ctx.modelTurn());
         var digest = EffectKeys.sha256Hex(request.model(), toolsDigest, ctx.userId());
         ctx.journal().appendPending(ctx.runId(), EffectKind.RUN_INPUT, key, digest);
         ctx.journal().commit(ctx.runId(), key,

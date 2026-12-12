@@ -84,6 +84,10 @@ public record EffectRecord(
      *                     principal is refused before any effect is replayed (Inv #6)
      * @param endpointPath the {@code @AiEndpoint} path the run was driven against,
      *                     so a resume can resolve the live tool set / runtime
+     * @param modelTurn    the run's model turn ({@link DurableRunContext#modelTurn()})
+     *                     the request was dispatched in, so a re-drive from this
+     *                     seed replays the rounds that turn recorded; 0 when
+     *                     {@code null} (a seed recorded before turns were counted)
      */
     public record RunSeed(
             String model,
@@ -92,10 +96,18 @@ public record EffectRecord(
             String responseType,
             String conversationId,
             String userId,
-            String endpointPath) {
+            String endpointPath,
+            Integer modelTurn) {
 
         public RunSeed {
             messages = messages != null ? List.copyOf(messages) : List.of();
+            modelTurn = modelTurn != null ? modelTurn : 0;
+        }
+
+        /** A seed dispatched in the run's first model turn. */
+        public RunSeed(String model, List<ChatMessage> messages, String toolsDigest, String responseType,
+                       String conversationId, String userId, String endpointPath) {
+            this(model, messages, toolsDigest, responseType, conversationId, userId, endpointPath, 0);
         }
     }
 
