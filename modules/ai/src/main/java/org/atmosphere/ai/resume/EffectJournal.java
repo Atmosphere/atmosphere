@@ -109,6 +109,27 @@ public interface EffectJournal {
      */
     boolean claimLease(String runId, String owner, Duration ttl);
 
+    /**
+     * Extend the lease on {@code runId} for {@code ttl} only if {@code owner}
+     * still holds it: its lease record is there and names {@code owner}, so
+     * no other owner has claimed the run since and the run was not released
+     * or removed. Unlike {@link #claimLease}, it never takes a lease that is
+     * free. A lease of {@code owner} that expired with no one claiming the run
+     * in between is extended: any other claim replaces the record, and a
+     * release or removal deletes it, so the record still naming
+     * {@code owner} proves the run was never taken over.
+     *
+     * <p>The default delegates to {@link #claimLease}, which also takes a free
+     * or expired lease: it cannot tell a run that was taken over and released
+     * from one never taken over. A journal shared by several writers overrides
+     * it with an atomic test-and-extend.</p>
+     *
+     * @return whether {@code owner} holds the lease now
+     */
+    default boolean renewLease(String runId, String owner, Duration ttl) {
+        return claimLease(runId, owner, ttl);
+    }
+
     /** Release the lease on {@code runId} iff currently held by {@code owner}. */
     void releaseLease(String runId, String owner);
 
@@ -172,6 +193,11 @@ public interface EffectJournal {
 
         @Override
         public boolean claimLease(String runId, String owner, Duration ttl) {
+            return true;
+        }
+
+        @Override
+        public boolean renewLease(String runId, String owner, Duration ttl) {
             return true;
         }
 

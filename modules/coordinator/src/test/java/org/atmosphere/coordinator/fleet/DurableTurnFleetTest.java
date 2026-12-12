@@ -30,8 +30,11 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -137,13 +140,16 @@ class DurableTurnFleetTest {
         return session;
     }
 
+    /** The first drive's scope, holding the run's lease as the spine's {@code beginDrive} leaves it. */
     private DurableRunContext firstDrive(String user) {
+        journal.claimLease(RUN, "node-a", Duration.ofMinutes(5));
         return new DurableRunContext(RUN, journal, false, "node-a", user, null, null, Duration.ofMinutes(5));
     }
 
     /** The node that drove the run died: its lease went with it, another node replays the run. */
     private DurableRunContext resume(String user) {
         journal.releaseLease(RUN, "node-a");
+        assertTrue(journal.claimLease(RUN, "node-b", Duration.ofMinutes(5)), "node-b takes the run over");
         return new DurableRunContext(RUN, journal, true, "node-b", user, null, null, Duration.ofMinutes(5));
     }
 
@@ -407,6 +413,56 @@ class DurableTurnFleetTest {
 
         assertEquals(List.of("a"), agents.calls);
         assertTrue(journal.fold(RUN).isEmpty(), "nothing is recorded without the lease");
+    }
+
+    @Test
+    void aDriveWhoseRunAnotherNodeTookOverAndFinishedRecordsNothingMore() {
+        var clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
+        journal = new InMemoryEffectJournal(100, 100, clock);
+        var agents = new Agents();
+        var turn = fleetOf(agents, "a", "b").forTurn(sessionOf(firstDrive("alice"), new ArrayList<>()));
+        assertTrue(turn.agent("a").call("s", Map.of()).success());
+        assertEquals(1, agentSteps(EffectStatus.COMMITTED).size());
+
+        // node-a's lease lapses during a long call; node-b resumes the run and finishes it.
+        clock.advance(Duration.ofMinutes(6));
+        assertTrue(journal.claimLease(RUN, "node-b", Duration.ofMinutes(5)));
+        journal.markTerminal(RUN, EffectStatus.COMMITTED);
+        journal.releaseLease(RUN, "node-b");
+        journal.removeRun(RUN);
+
+        assertTrue(turn.agent("b").call("s", Map.of()).success(), "node-a's next call still runs");
+        assertEquals(List.of("a", "b"), agents.calls);
+        assertTrue(journal.fold(RUN).isEmpty(), "the finished run is not recreated by node-a's step");
+        assertTrue(journal.claimLease(RUN, "node-c", Duration.ofMinutes(5)), "node-a took no lease on it");
+    }
+
+    /** A clock the test moves by hand, so lease expiry is deterministic. */
+    private static final class MutableClock extends Clock {
+        private volatile Instant now;
+
+        MutableClock(Instant start) {
+            this.now = start;
+        }
+
+        void advance(Duration d) {
+            now = now.plus(d);
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return now;
+        }
     }
 
     @Test

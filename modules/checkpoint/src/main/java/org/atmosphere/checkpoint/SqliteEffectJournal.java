@@ -345,6 +345,27 @@ public final class SqliteEffectJournal implements EffectJournal, AutoCloseable {
     }
 
     @Override
+    public boolean renewLease(String runId, String owner, Duration ttl) {
+        Objects.requireNonNull(runId, "runId");
+        Objects.requireNonNull(owner, "owner");
+        Objects.requireNonNull(ttl, "ttl");
+        lock.lock();
+        try (var ps = connection.prepareStatement(
+                "UPDATE run_lease SET expires_at = ? WHERE run_id = ? AND owner = ?")) {
+            // Extends only the owner's own record: a claim by another owner
+            // replaced it, a release or removal deleted it.
+            ps.setLong(1, clock.millis() + ttl.toMillis());
+            ps.setString(2, runId);
+            ps.setString(3, owner);
+            return ps.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to renew lease for run " + runId, e);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Override
     public void releaseLease(String runId, String owner) {
         lock.lock();
         try (var ps = connection.prepareStatement(

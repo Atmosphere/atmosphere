@@ -220,6 +220,17 @@ public final class InMemoryEffectJournal implements EffectJournal {
     }
 
     @Override
+    public boolean renewLease(String runId, String owner, Duration ttl) {
+        Objects.requireNonNull(runId, "runId");
+        Objects.requireNonNull(owner, "owner");
+        Objects.requireNonNull(ttl, "ttl");
+        var now = clock.instant();
+        var result = leases.computeIfPresent(runId,
+                (k, cur) -> cur.owner().equals(owner) ? new Lease(owner, now.plus(ttl)) : cur);
+        return result != null && result.owner().equals(owner);
+    }
+
+    @Override
     public void releaseLease(String runId, String owner) {
         leases.computeIfPresent(runId, (k, cur) -> cur.owner().equals(owner) ? null : cur);
     }

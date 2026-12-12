@@ -54,6 +54,7 @@ public final class DurableRunContext {
     private final org.atmosphere.ai.approval.ApprovalExpiry approvalExpiry;
     private final Duration leaseTtl;
     private final Map<String, AtomicInteger> occurrences = new ConcurrentHashMap<>();
+    private volatile boolean leaseLost;
 
     /** The lease time of a scope built without one: the default of {@link DurableRunConfig}. */
     public static final Duration DEFAULT_LEASE_TTL = DurableRunConfig.disabled().leaseTtl();
@@ -161,18 +162,30 @@ public final class DurableRunContext {
 
     /**
      * Renew this scope's single-writer lease on its run for {@code ttl}
-     * ({@link EffectJournal#claimLease} under {@link #owner()}). A step about
-     * to record a new effect renews it, so a long run keeps its lease while it
-     * makes progress.
+     * ({@link EffectJournal#renewLease} under {@link #owner()}). A step about
+     * to record a new effect, or the end of one, renews it, so a long run
+     * keeps its lease while it makes progress.
+     *
+     * <p>It never takes a lease that is free: the scope must hold it already
+     * (the spine claims it when it begins the drive). Once a renewal fails, the
+     * scope has lost the run for good and every later call returns
+     * {@code false}, even if the run's lease became free again.</p>
      *
      * @param ttl how long the renewed lease is held
      * @return whether this scope still holds the lease; {@code false} when
-     *         another owner took the run over, after which this scope must
-     *         record nothing more for it
+     *         another owner took the run over, or the run was released or
+     *         removed, after which this scope must record nothing more for it
      */
     public boolean renewLease(Duration ttl) {
         Objects.requireNonNull(ttl, "ttl");
-        return journal.claimLease(runId, owner, ttl);
+        if (leaseLost) {
+            return false;
+        }
+        if (journal.renewLease(runId, owner, ttl)) {
+            return true;
+        }
+        leaseLost = true;
+        return false;
     }
 
     /**

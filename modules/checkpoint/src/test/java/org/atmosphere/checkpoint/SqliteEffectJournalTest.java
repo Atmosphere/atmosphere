@@ -169,6 +169,32 @@ class SqliteEffectJournalTest {
     }
 
     @Test
+    void renewExtendsOnlyTheOwnersOwnLease() {
+        var clock = new TestClock(Instant.parse("2026-01-01T00:00:00Z"));
+        try (var journal = new SqliteEffectJournal(tempDir.resolve("renew.db"), 100, 100, clock)) {
+            assertFalse(journal.renewLease("r1", "ownerA", Duration.ofMinutes(1)),
+                    "a renew never takes a free lease");
+            assertTrue(journal.claimLease("r1", "ownerA", Duration.ofMinutes(1)));
+
+            clock.advance(Duration.ofSeconds(50));
+            assertTrue(journal.renewLease("r1", "ownerA", Duration.ofMinutes(1)));
+            clock.advance(Duration.ofSeconds(50));
+            assertFalse(journal.claimLease("r1", "ownerB", Duration.ofMinutes(1)), "the renewal extended it");
+
+            clock.advance(Duration.ofMinutes(2));
+            assertTrue(journal.renewLease("r1", "ownerA", Duration.ofMinutes(1)),
+                    "an expired lease no one claimed since is still the owner's");
+
+            clock.advance(Duration.ofMinutes(2));
+            assertTrue(journal.claimLease("r1", "ownerB", Duration.ofMinutes(1)), "ownerB takes the run over");
+            assertFalse(journal.renewLease("r1", "ownerA", Duration.ofMinutes(1)));
+            journal.releaseLease("r1", "ownerB");
+            assertFalse(journal.renewLease("r1", "ownerA", Duration.ofMinutes(1)),
+                    "a lease taken over and released is not ownerA's again");
+        }
+    }
+
+    @Test
     void reportsRuntimeTruth() {
         try (var journal = new SqliteEffectJournal(tempDir.resolve("g.db"))) {
             assertTrue(journal.durable(), "SQLite journal is crash-durable");
