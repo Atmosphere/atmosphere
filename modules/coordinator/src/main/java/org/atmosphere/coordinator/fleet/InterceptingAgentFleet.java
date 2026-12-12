@@ -242,12 +242,13 @@ public final class InterceptingAgentFleet implements AgentFleet {
 
     @Override
     public AgentResult route(AgentResult result, java.util.function.Consumer<RoutingSpec> spec) {
-        // Evaluate the routes on this fleet, not the delegate's: a route's
-        // action calls fleet.agent(...), and only this fleet's proxies run the
-        // interceptor chain before the dispatch.
+        // The delegate still evaluates the routes (a journaling delegate
+        // records the RouteEvaluated decision), but each route's action runs
+        // on this fleet: a route calls fleet.agent(...), and only this fleet's
+        // proxies run the interceptor chain before the dispatch.
         var routing = new RoutingSpec();
         spec.accept(routing);
-        return routing.evaluate(result, this).result();
+        return delegate.route(result, target -> routing.copyBoundTo(target, this));
     }
 
     @Override

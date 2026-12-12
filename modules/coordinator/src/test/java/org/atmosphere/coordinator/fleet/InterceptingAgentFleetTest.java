@@ -207,6 +207,36 @@ class InterceptingAgentFleetTest {
     }
 
     @Test
+    void parallelResultsFollowCallOrderAcrossManyAgents() {
+        var transport = mock(AgentTransport.class);
+        when(transport.isAvailable()).thenReturn(true);
+        when(transport.send(any(), any(), any())).thenReturn(
+                new AgentResult("any", "work", "done", Map.of(), Duration.ofMillis(1), true));
+        var proxies = new LinkedHashMap<String, AgentProxy>();
+        var calls = new java.util.ArrayList<AgentCall>();
+        var expected = new java.util.ArrayList<String>();
+        // Calls in the reverse of declaration order, every third one denied.
+        for (int i = 11; i >= 0; i--) {
+            proxies.put("agent" + i, new DefaultAgentProxy("agent" + i, "1.0.0", 1, true, transport));
+        }
+        for (int i = 0; i < 12; i++) {
+            calls.add(new AgentCall("agent" + i, "work", Map.of("i", i)));
+            expected.add("agent" + i);
+        }
+        var fleet = new DefaultAgentFleet(proxies)
+                .withInterceptor(call -> ((Integer) call.args().get("i")) % 3 == 0
+                        ? FleetInterceptor.Decision.deny("every third")
+                        : FleetInterceptor.Decision.proceed());
+
+        var results = fleet.parallel(calls.toArray(AgentCall[]::new));
+
+        assertEquals(expected, List.copyOf(results.keySet()));
+        for (int i = 0; i < 12; i++) {
+            assertEquals(i % 3 != 0, results.get("agent" + i).success(), "agent" + i);
+        }
+    }
+
+    @Test
     void routeDispatchRunsTheInterceptorChain() {
         var transport = mock(AgentTransport.class);
         var seen = new AtomicInteger();

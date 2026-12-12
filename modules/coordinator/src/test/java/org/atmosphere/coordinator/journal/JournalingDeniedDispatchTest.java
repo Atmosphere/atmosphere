@@ -15,6 +15,8 @@
  */
 package org.atmosphere.coordinator.journal;
 
+import org.atmosphere.coordinator.fleet.AgentCall;
+import org.atmosphere.coordinator.fleet.AgentFleet;
 import org.atmosphere.coordinator.fleet.AgentResult;
 import org.atmosphere.coordinator.fleet.DefaultAgentFleet;
 import org.atmosphere.coordinator.fleet.DefaultAgentProxy;
@@ -31,6 +33,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -102,5 +105,37 @@ class JournalingDeniedDispatchTest {
                                 && failed.error() != null
                                 && failed.error().contains("policy blocked search")),
                 "the denial outcome and reason must be journaled: " + events);
+    }
+
+    @Test
+    void routeOnAnInterceptedJournalingFleetIsGovernedAndJournaled() {
+        // intercepting(journal(base)): withInterceptor on a journaling fleet.
+        try (var journaling = new JournalingAgentFleet(
+                new DefaultAgentFleet(Map.of("research",
+                        new DefaultAgentProxy("research", "1.0.0", 1, true, transport))),
+                journal, "test-coordinator")) {
+            assertRouteGovernedAndJournaled(journaling.withInterceptor(
+                    call -> FleetInterceptor.Decision.deny("route blocked")));
+        }
+    }
+
+    private void assertRouteGovernedAndJournaled(AgentFleet governed) {
+        var input = new AgentResult("triage", "classify", "weather", Map.of(),
+                Duration.ZERO, true);
+
+        var routed = governed.route(input, route -> route
+                .when(r -> r.text().contains("sunny"), new AgentCall("research", "a", Map.of()))
+                .when(r -> r.text().contains("weather"), new AgentCall("research", "b", Map.of())));
+
+        assertFalse(routed.success(), "the routed dispatch must go through the interceptor");
+        assertTrue(routed.text().contains("route blocked"));
+        verify(transport, never()).send(any(), any(), any());
+        var routes = journal.query(CoordinationQuery.all()).stream()
+                .filter(e -> e instanceof CoordinationEvent.RouteEvaluated)
+                .map(e -> (CoordinationEvent.RouteEvaluated) e)
+                .toList();
+        assertEquals(1, routes.size(), "the wrapped journaling fleet still records the decision");
+        assertEquals(1, routes.getFirst().matchedRouteIndex());
+        assertTrue(routes.getFirst().matched());
     }
 }
