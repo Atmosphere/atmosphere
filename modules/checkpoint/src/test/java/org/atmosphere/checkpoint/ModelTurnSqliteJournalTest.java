@@ -20,7 +20,9 @@ import org.atmosphere.ai.AgentRuntime;
 import org.atmosphere.ai.AiConfig;
 import org.atmosphere.ai.AiMetrics;
 import org.atmosphere.ai.AiPipeline;
+import org.atmosphere.ai.InMemoryConversationMemory;
 import org.atmosphere.ai.StreamingSession;
+import org.atmosphere.ai.llm.ChatMessage;
 import org.atmosphere.ai.resume.DurableRunConfig;
 import org.atmosphere.ai.resume.DurableRunContext;
 import org.atmosphere.ai.resume.DurableRunSpine;
@@ -80,7 +82,8 @@ class ModelTurnSqliteJournalTest {
         }
 
         try (var reopened = new SqliteEffectJournal(path)) {
-            var outcome = new DurableRunSpine(reopened, config, "node-b", null, (tick, period) -> () -> { }).beginResume(RUN, USER);
+            var outcome = new DurableRunSpine(reopened, config, "node-b", null, (tick, period) -> () -> { })
+                    .beginResume(RUN, USER);
             var resumed = assertInstanceOf(DurableRunSpine.ResumeOutcome.Resume.class, outcome).context();
             var committed = reopened.lookupCommitted(RUN, EffectKeys.modelTurn(RUN, 0)).orElseThrow();
             assertEquals(committed.resultPayload().getBytes(StandardCharsets.UTF_8).length,
@@ -134,11 +137,52 @@ class ModelTurnSqliteJournalTest {
             assertEquals(EffectKeys.sha256Hex("model", "what time is it?", USER), record.requestDigest());
 
             reopened.releaseLease(RUN, "node-b");
+            var nodeC = new DurableRunSpine(reopened, config, "node-c", null, (tick, period) -> () -> { });
             var again = new ScopedSink(assertInstanceOf(DurableRunSpine.ResumeOutcome.Resume.class,
-                    new DurableRunSpine(reopened, config, "node-c", null, (tick, period) -> () -> { }).beginResume(RUN, USER)).context());
+                    nodeC.beginResume(RUN, USER)).context());
             pipeline(runtime).execute("client-1", "what time is it?", again);
             assertEquals(3, runtime.calls.get(), "the first message is not answered from another one's record");
             assertEquals("answer to what time is it?", again.text.toString());
+        }
+    }
+
+    /**
+     * The memory writes of a turn are recorded in SQLite too: a resume on
+     * another node, after the journal is reopened, replays the turn without
+     * writing its exchange to the conversation memory again.
+     */
+    @Test
+    void aTurnsMemoryWritesRecordedInSqliteAreNotWrittenAgainAfterARestart() {
+        var path = tempDir.resolve("runs.db");
+        var config = new DurableRunConfig(true, Duration.ofMinutes(5), true);
+        var runtime = new EchoRuntime(0);
+        // The conversation store the nodes share.
+        var memory = new InMemoryConversationMemory();
+
+        try (var journal = new SqliteEffectJournal(path)) {
+            var spine = new DurableRunSpine(journal, config, "node-a", null, (tick, period) -> () -> { });
+            var first = spine.beginDrive(RUN, USER, "/chat").orElseThrow();
+            spine.recordPromptInput(first, new EffectRecord.PromptSeed("hi", "m", "c", USER, "/chat", null, null));
+            pipeline(runtime, memory).execute("client-1", "what time is it?", new ScopedSink(first));
+            assertEquals(2, journal.fold(RUN).stream()
+                    .filter(e -> e.kind() == EffectKind.MEMORY_WRITE && e.status() == EffectStatus.COMMITTED)
+                    .count(), "both writes are committed in SQLite");
+            journal.releaseLease(RUN, "node-a"); // the node dies
+        }
+
+        try (var reopened = new SqliteEffectJournal(path)) {
+            var spine = new DurableRunSpine(reopened, config, "node-b", null, (tick, period) -> () -> { });
+            var resumed = assertInstanceOf(DurableRunSpine.ResumeOutcome.Resume.class,
+                    spine.beginResume(RUN, USER)).context();
+            var sink = new ScopedSink(resumed);
+
+            pipeline(runtime, memory).execute("client-1", "what time is it?", sink);
+
+            assertEquals(1, runtime.calls.get(), "the turn is replayed");
+            assertEquals("answer to what time is it?", sink.text.toString());
+            assertEquals(List.of("what time is it?", "answer to what time is it?"),
+                    memory.getHistory("client-1").stream().map(ChatMessage::content).toList(),
+                    "the exchange is in the memory once");
         }
     }
 
@@ -149,7 +193,11 @@ class ModelTurnSqliteJournalTest {
     }
 
     private static AiPipeline pipeline(AgentRuntime runtime) {
-        return new AiPipeline(runtime, "sys", "model", null, null, List.of(), List.of(), AiMetrics.NOOP);
+        return pipeline(runtime, null);
+    }
+
+    private static AiPipeline pipeline(AgentRuntime runtime, InMemoryConversationMemory memory) {
+        return new AiPipeline(runtime, "sys", "model", memory, null, List.of(), List.of(), AiMetrics.NOOP);
     }
 
     /** Streams {@code chunk} {@code times} times, counting its model calls. */

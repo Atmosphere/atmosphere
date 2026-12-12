@@ -830,6 +830,14 @@ and its client sends the prompt again after a bounded wait. The `@Agent` and
 see the unwrapped prompt); A2A, whose own protocol names its messages and tasks, does
 not take it. A resend after the registry TTL (30 minutes) runs the prompt again.
 
+**Nodes on different versions.** The SQLite journal stores each step's kind by
+name, and a node reads it back as an `EffectKind`. Atmosphere 4.0.77 and earlier
+know `RUN_INPUT`, `LLM_ROUND`, `TOOL_CALL` and `APPROVAL` only: such a node
+sharing the journal with a newer one fails reading a run that recorded a
+`PROMPT_INPUT`, `AGENT_CALL`, `MODEL_TURN` or `MEMORY_WRITE` step, so it can
+neither resume nor inspect that run. Upgrade every node that shares a journal
+before the new ones drive runs, or let the runs they drove end first.
+
 ### Not an `AiCapability` flag
 
 Durable execution is a **framework feature gated on configuration**, not a
