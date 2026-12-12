@@ -15,9 +15,12 @@
  */
 package org.atmosphere.ai;
 
+import org.atmosphere.ai.llm.ChatMessage;
 import org.atmosphere.ai.resume.DurableRunContext;
+import org.atmosphere.ai.resume.EffectJournal;
 import org.atmosphere.ai.resume.EffectKeys;
 import org.atmosphere.ai.resume.EffectKind;
+import org.atmosphere.ai.resume.EffectRecord;
 import org.atmosphere.ai.resume.EffectStatus;
 import org.atmosphere.ai.resume.InMemoryEffectJournal;
 import org.atmosphere.ai.resume.ModelTurnMemo;
@@ -34,6 +37,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
@@ -510,6 +515,107 @@ class ModelTurnMemoTest {
                 "the exchange the record was taken for is still written");
     }
 
+    /** A journal at its per-run cap rejects the memory write's record: the exchange is still written, once. */
+    @ParameterizedTest
+    @EnumSource(Mode.class)
+    void aMemoryWriteTheJournalRejectsIsStillWritten(Mode mode) {
+        memory = new InMemoryConversationMemory();
+        var faulty = new FaultyJournal(journal);
+        faulty.rejectMemoryWrites.set(true);
+        journal.claimLease(RUN, "node-a", TTL);
+
+        turn(mode, new DurableRunContext(RUN, faulty, false, "node-a", USER), "what time is it?", answering(),
+                List.of());
+
+        assertEquals(List.of("what time is it?", "answer to what time is it?"), history());
+        assertTrue(journal.fold(RUN).stream().noneMatch(e -> e.kind() == EffectKind.MEMORY_WRITE),
+                "nothing is recorded");
+    }
+
+    /** A journal that cannot be read for the memory write's record does not lose the write. */
+    @ParameterizedTest
+    @EnumSource(Mode.class)
+    void aMemoryWriteWhoseRecordCannotBeReadIsStillWritten(Mode mode) {
+        memory = new InMemoryConversationMemory();
+        var faulty = new FaultyJournal(journal);
+        faulty.unreadableMemoryWrites.set(true);
+        journal.claimLease(RUN, "node-a", TTL);
+
+        turn(mode, new DurableRunContext(RUN, faulty, false, "node-a", USER), "what time is it?", answering(),
+                List.of());
+
+        assertEquals(List.of("what time is it?", "answer to what time is it?"), history());
+    }
+
+    /**
+     * A drive whose lease another node took before its turn ended writes
+     * nothing to the memory: the node that took the run over drives the turn
+     * again and writes the exchange, once.
+     */
+    @ParameterizedTest
+    @EnumSource(Mode.class)
+    void aDriveThatLostItsLeaseLeavesTheMemoryWriteToTheDriveHoldingIt(Mode mode) {
+        memory = new InMemoryConversationMemory();
+        var takenOver = new AtomicBoolean(true);
+        var runtime = new ScriptedRuntime((context, session) -> {
+            if (takenOver.getAndSet(false)) {
+                // node-a blocked past its lease while the model answered: node-b took the run.
+                journal.releaseLease(RUN, "node-a");
+                journal.claimLease(RUN, "node-b", TTL);
+            }
+            session.send("answer to " + context.message());
+            session.complete();
+        });
+
+        var lost = turn(mode, firstDrive(), "what time is it?", runtime, List.of());
+
+        assertEquals("answer to what time is it?", lost.text(), "the client still receives the answer");
+        assertEquals(List.of(), history(), "the drive that lost the run writes nothing");
+
+        turn(mode, resumeDrive(), "what time is it?", runtime, List.of());
+
+        assertEquals(List.of("what time is it?", "answer to what time is it?"), history(),
+                "the drive holding the run writes the exchange once");
+    }
+
+    /** A memory write that throws is marked failed, and a resume writes it. */
+    @ParameterizedTest
+    @EnumSource(Mode.class)
+    void aMemoryWriteThatThrowsIsMarkedFailedAndWrittenOnResume(Mode mode) {
+        var down = new AtomicBoolean(true);
+        memory = new InMemoryConversationMemory() {
+            @Override
+            public void addMessage(String conversationId, ChatMessage message) {
+                if (down.get()) {
+                    throw new IllegalStateException("memory store down");
+                }
+                super.addMessage(conversationId, message);
+            }
+        };
+
+        try {
+            turn(mode, firstDrive(), "what time is it?", answering(), List.of());
+        } catch (RuntimeException expected) {
+            // The memory failure reaches the turn.
+        }
+
+        assertEquals(EffectStatus.FAILED, memoryWriteStatus("user"), "the failed write is marked failed");
+        assertEquals(List.of(), history());
+
+        down.set(false);
+        turn(mode, resumeDrive(), "what time is it?", answering(), List.of());
+
+        assertTrue(history().contains("what time is it?"), "the resume writes it: " + history());
+        assertEquals(1, history().stream().filter("what time is it?"::equals).count());
+    }
+
+    private static ScriptedRuntime answering() {
+        return new ScriptedRuntime((context, session) -> {
+            session.send("answer to " + context.message());
+            session.complete();
+        });
+    }
+
     private EffectStatus memoryWriteStatus(String part) {
         var key = EffectKeys.memoryWrite(RUN, 0, part);
         return journal.fold(RUN).stream()
@@ -637,6 +743,89 @@ class ModelTurnMemoTest {
     }
 
     /** A runtime other than BuiltIn running a script, counting its calls. */
+    /** A journal whose memory-write records cannot be read, or are rejected, on demand. */
+    static final class FaultyJournal implements EffectJournal {
+        final AtomicBoolean rejectMemoryWrites = new AtomicBoolean();
+        final AtomicBoolean unreadableMemoryWrites = new AtomicBoolean();
+        private final EffectJournal delegate;
+
+        FaultyJournal(EffectJournal delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public long appendPending(String runId, EffectKind kind, String idempotencyKey, String requestDigest) {
+            if (kind == EffectKind.MEMORY_WRITE && rejectMemoryWrites.get()) {
+                throw new RejectedExecutionException("Effect cap exceeded for run " + runId);
+            }
+            return delegate.appendPending(runId, kind, idempotencyKey, requestDigest);
+        }
+
+        @Override
+        public void commit(String runId, String idempotencyKey, String resultPayload) {
+            delegate.commit(runId, idempotencyKey, resultPayload);
+        }
+
+        @Override
+        public void markFailed(String runId, String idempotencyKey, String reason) {
+            delegate.markFailed(runId, idempotencyKey, reason);
+        }
+
+        @Override
+        public Optional<EffectRecord> lookupCommitted(String runId, String idempotencyKey) {
+            if (unreadableMemoryWrites.get() && (idempotencyKey.equals(EffectKeys.memoryWrite(runId, 0, "user"))
+                    || idempotencyKey.equals(EffectKeys.memoryWrite(runId, 0, "assistant")))) {
+                throw new IllegalStateException("journal unreadable");
+            }
+            return delegate.lookupCommitted(runId, idempotencyKey);
+        }
+
+        @Override
+        public List<EffectRecord> fold(String runId) {
+            return delegate.fold(runId);
+        }
+
+        @Override
+        public boolean claimLease(String runId, String owner, Duration ttl) {
+            return delegate.claimLease(runId, owner, ttl);
+        }
+
+        @Override
+        public boolean renewLease(String runId, String owner, Duration ttl) {
+            return delegate.renewLease(runId, owner, ttl);
+        }
+
+        @Override
+        public void releaseLease(String runId, String owner) {
+            delegate.releaseLease(runId, owner);
+        }
+
+        @Override
+        public void markTerminal(String runId, EffectStatus terminal) {
+            delegate.markTerminal(runId, terminal);
+        }
+
+        @Override
+        public void removeRun(String runId) {
+            delegate.removeRun(runId);
+        }
+
+        @Override
+        public boolean durable() {
+            return delegate.durable();
+        }
+
+        @Override
+        public String name() {
+            return delegate.name();
+        }
+
+        @Override
+        public int maxEffectsPerRun() {
+            return delegate.maxEffectsPerRun();
+        }
+    }
+
     static class ScriptedRuntime implements AgentRuntime {
         final AtomicInteger calls = new AtomicInteger();
         final AtomicReference<AiStreamingSession> endpointSession = new AtomicReference<>();
