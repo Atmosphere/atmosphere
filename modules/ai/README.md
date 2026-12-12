@@ -619,7 +619,9 @@ charges none.
   value, tool result or event, or a `long` that decodes as an `int`), and any
   turn the journal rejects at its per-run cap or whose drive no longer holds the
   run's lease. The rejection, and a lease lost before the turn starts, are
-  logged at WARN; the size limits and the other refusals at DEBUG.
+  logged at WARN; so is a lease lost while the turn runs, whose pending record
+  is left as it is and runs live again on resume. The size limits and the other
+  refusals are logged at DEBUG.
 - **The raw model output is stored at rest.** The record is taken before the
   guardrails and output filters (a response guardrail that blocks text, a
   redaction filter) see it, so a turn a guardrail let through but a filter
