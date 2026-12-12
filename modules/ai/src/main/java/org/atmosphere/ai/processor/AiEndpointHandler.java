@@ -1029,6 +1029,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * or from an interceptor, and an approval only for a tool that requires
      * one; the LLM rounds and request seed only on the BuiltIn runtime, when
      * its calls go through the OpenAI-compatible client, which records them;
+     * the memory writes of its model turns when it has a conversation memory;
      * and what a turn-scoped injectable its {@code @Prompt}
      * method receives records (a coordinator's fleet: its agent calls).
      */
@@ -1037,6 +1038,9 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 org.atmosphere.ai.resume.EffectKind.MODEL_TURN,
                 org.atmosphere.ai.resume.EffectKind.TOOL_CALL,
                 org.atmosphere.ai.resume.EffectKind.APPROVAL);
+        if (memory != null) {
+            steps.add(org.atmosphere.ai.resume.EffectKind.MEMORY_WRITE);
+        }
         if (runtime instanceof org.atmosphere.ai.llm.BuiltInAgentRuntime) {
             steps.add(org.atmosphere.ai.resume.EffectKind.LLM_ROUND);
             steps.add(org.atmosphere.ai.resume.EffectKind.RUN_INPUT);

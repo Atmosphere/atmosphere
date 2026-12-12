@@ -566,6 +566,10 @@ the `@Prompt` body dispatches. From there:
 - each model turn (`MODEL_TURN`: one `session.stream(...)` of the `@Prompt` body,
   whichever runtime answers it) is recorded at the runtime dispatch, see *Model
   turns* below;
+- each write of a model turn's user message or answer to the conversation
+  memory (`MEMORY_WRITE`, keyed by the turn's ordinal in the run and the part
+  written), so a resume does not write the turn to the memory again, see *Model
+  turns* below;
 - the cross-runtime tool memo in `ToolExecutionHelper.executeWithApproval` records
   every tool call (so **all** runtimes get crash-safe, replayed tool execution);
 - the BuiltIn `OpenAiCompatibleClient` records each LLM round of a turn, keyed by
@@ -594,7 +598,13 @@ paths, so a retrieval that returns other documents on the resume still replays
 the turn), the recorded frames are written on the turn's decorated session, as a response-cache
 hit is, and the runtime is not called: the guardrails, output decorators,
 memory, metrics and lineage layers of the turn see the replayed frames as they
-saw the live ones. Token usage, reported through `StreamingSession.usage` or in a `complete`
+saw the live ones. The memory layer writes a turn's user message and its answer
+to the conversation memory once per run: each write is recorded pending before
+it and committed after it (`MEMORY_WRITE`), and one the run committed already,
+for the same conversation and user message, is not written again, on whichever
+node drives the turn, whether the turn is replayed or runs again live. A
+journal that cannot be read or rejects the record (its per-run cap) does not
+lose the write: it is written unrecorded, logged at WARN. Token usage, reported through `StreamingSession.usage` or in a `complete`
 event's usage map, is not recorded, so a replayed turn reports and
 charges none.
 
@@ -774,15 +784,19 @@ nor are the tools or agents those turns called; what is not closed:
 
 - the body itself runs again, so what it does outside model turns, tool calls
   and fleet calls runs again;
-- each replayed turn passes through the memory-capturing layer like a live one,
-  so its user and assistant messages are written to the conversation memory a
-  second time, and the client that reconnected receives the replayed answer.
-  This holds for every replayed turn, a crash resume's included: a turn that
-  committed before the crash was written to memory then, and is written again
-  when it replays;
-- a failed run committed none of its failed turns: they run again live, and a
-  run whose first attempt ended in an error already wrote its user turn to
-  memory, so a resume of it writes that turn a second time;
+- the client that reconnected receives each replayed answer; the conversation
+  memory is not written again for a turn whose writes the run recorded
+  (`MEMORY_WRITE`), replayed or run again live. A failed run committed none of
+  its failed turns: they run again live, and the user message an attempt that
+  ended in an error wrote is not written again, only the answer of the attempt
+  that completes. A turn run again live after its answer was written keeps the
+  first answer in the memory, while the client receives the new one;
+- a memory write is written again when the drive crashed between the write and
+  its commit, when the journal could not record it, when its turn sends another
+  user message on the resume, and for a run journaled before memory writes were
+  recorded; each turn's writes take up to two more of the run's effects
+  (`maxEffectsPerRun`). A turn an intent route's handler answers is no model
+  turn: its memory write is not recorded, and a resume writes it again;
 - a turn the journal did not record (see *Model turns*) runs again live.
 
 **A run id the client mints.** A page reloaded before the server's `X-Atmosphere-Run-Id`
@@ -849,7 +863,7 @@ wired them, for example
 `LLM_ROUND` and `RUN_INPUT` are listed for an endpoint on the BuiltIn runtime
 only (recorded when its calls go through the OpenAI-compatible client),
 `AGENT_CALL` for one whose `@Prompt` method receives a coordinator's
-`AgentFleet`. `TOOL_CALL` and `APPROVAL` are listed for every endpoint: its
+`AgentFleet`, `MEMORY_WRITE` for one with a conversation memory. `TOOL_CALL` and `APPROVAL` are listed for every endpoint: its
 tools come from a registry that can change while it runs, or from an
 interceptor, and an approval is recorded only for a tool that requires one. A
 listed step is one the endpoint's runs can record, not one they did. An endpoint

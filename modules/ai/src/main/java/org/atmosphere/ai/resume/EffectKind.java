@@ -79,5 +79,14 @@ public enum EffectKind {
      * Memoized so a resumed run replays a committed turn through the same
      * decorators instead of calling the model again.
      */
-    MODEL_TURN
+    MODEL_TURN,
+
+    /**
+     * One part of a model turn's exchange, its user message or its assistant
+     * answer, written to the conversation memory, keyed by the turn's ordinal
+     * ({@link EffectKeys#memoryWrite}). Payload is the part's name. Memoized so
+     * a resumed run that drives the turn again, replayed from the journal or
+     * live, does not write the part to the memory a second time.
+     */
+    MEMORY_WRITE
 }

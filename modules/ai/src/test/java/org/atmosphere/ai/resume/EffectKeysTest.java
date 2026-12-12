@@ -105,6 +105,15 @@ class EffectKeysTest {
     }
 
     @Test
+    void memoryWriteKeysAreStepKeysOfTheirTurnAndPart() {
+        assertEquals(EffectKeys.step("run", EffectKind.MEMORY_WRITE, "user", 3),
+                EffectKeys.memoryWrite("run", 3, "user"));
+        assertNotEquals(EffectKeys.memoryWrite("run", 0, "user"), EffectKeys.memoryWrite("run", 0, "assistant"));
+        assertNotEquals(EffectKeys.memoryWrite("run", 0, "user"), EffectKeys.memoryWrite("run", 1, "user"));
+        assertNotEquals(EffectKeys.memoryWrite("run", 0, ""), EffectKeys.modelTurn("run", 0));
+    }
+
+    @Test
     void runInputKeyIsStableAndDistinctFromRounds() {
         assertEquals(EffectKeys.runInput("run"), EffectKeys.runInput("run"));
         assertNotEquals(EffectKeys.runInput("run"), EffectKeys.llmRound("run", 0));

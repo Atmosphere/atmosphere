@@ -233,6 +233,76 @@ public final class ModelTurnMemo {
         }
     }
 
+    /**
+     * Write {@code part} of the turn's exchange ({@code user} or
+     * {@code assistant}) to the conversation memory once per run: {@code write}
+     * runs unless the run's journal holds a committed write of that part of
+     * this turn for the same conversation and user message
+     * ({@link EffectKind#MEMORY_WRITE}), as when a resume drives the turn again,
+     * replayed from the journal or live, on this node or another. A write that
+     * runs is recorded pending before it and committed after it.
+     *
+     * <p>A journal that cannot be read or rejects the record does not lose the
+     * write: it runs unrecorded, logged at WARN. A drive that lost the run's
+     * lease to another one leaves the write to that drive, which drives the
+     * turn again; once this drive has ended, the write runs unrecorded.</p>
+     *
+     * @param part           {@code user} or {@code assistant}
+     * @param conversationId the key the memory is written under
+     * @param userMessage    the turn's user message
+     * @param write          the memory write
+     */
+    public void writeMemoryOnce(String part, String conversationId, String userMessage, Runnable write) {
+        var runId = context.runId();
+        var journal = context.journal();
+        var memoryKey = EffectKeys.memoryWrite(runId, ordinal, part);
+        var memoryDigest = EffectKeys.sha256Hex(String.valueOf(conversationId), String.valueOf(userMessage));
+        var recorded = false;
+        try {
+            var hit = journal.lookupCommitted(runId, memoryKey);
+            if (hit.isPresent() && memoryDigest.equals(hit.get().requestDigest())) {
+                logger.debug("Durable run {}: the {} message of model turn {} is in the conversation memory "
+                        + "already; not written again", runId, part, ordinal);
+                return;
+            }
+            if (hit.isPresent()) {
+                logger.debug("Durable run {}: the {} message of model turn {} was recorded for another "
+                        + "exchange; written unrecorded", runId, part, ordinal);
+            } else if (context.renewLease(context.leaseTtl())) {
+                journal.appendPending(runId, EffectKind.MEMORY_WRITE, memoryKey, memoryDigest);
+                recorded = true;
+            } else if (!context.ended()) {
+                logger.warn("Durable run {}: this drive lost the run's lease; the {} message of model turn {} "
+                        + "is left to the drive holding it", runId, part, ordinal);
+                return;
+            }
+        } catch (RuntimeException e) {
+            logger.warn("Durable run {}: the memory write of the {} message of model turn {} could not be "
+                    + "recorded ({}); written unrecorded", runId, part, ordinal, e.toString());
+        }
+        try {
+            write.run();
+        } catch (RuntimeException e) {
+            if (recorded) {
+                try {
+                    journal.markFailed(runId, memoryKey, "the memory write failed: " + e);
+                } catch (RuntimeException markFailure) {
+                    logger.debug("Durable run {}: the failed memory write of model turn {} could not be "
+                            + "marked failed", runId, ordinal, markFailure);
+                }
+            }
+            throw e;
+        }
+        if (recorded) {
+            try {
+                journal.commit(runId, memoryKey, part);
+            } catch (RuntimeException e) {
+                logger.warn("Durable run {}: the memory write of the {} message of model turn {} could not be "
+                        + "committed ({}); a resume writes it again", runId, part, ordinal, e.toString());
+            }
+        }
+    }
+
     private Map<String, Integer> advances() {
         var advances = new HashMap<String, Integer>();
         context.occurrencePositions().forEach((k, now) -> {

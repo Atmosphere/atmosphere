@@ -55,11 +55,14 @@ class ModelTurnMemoTest {
     private static final String RUN = "run-model-turn";
     private static final String USER = "alice";
     private static final Duration TTL = Duration.ofMinutes(5);
+    private static final String CONVERSATION = "client-1";
 
     /** The two dispatch paths a model turn runs on. */
     enum Mode { ENDPOINT, PIPELINE }
 
     private InMemoryEffectJournal journal;
+    /** The conversation memory the turns write to, when a case gives them one. */
+    private AiConversationMemory memory;
 
     @BeforeEach
     void setUp() {
@@ -375,6 +378,108 @@ class ModelTurnMemoTest {
         assertEquals(liveErrors, errors);
     }
 
+    /**
+     * A turn replayed from the journal on resume does not write its exchange
+     * to the conversation memory again: the first drive wrote it, and the
+     * journal records that it did.
+     */
+    @ParameterizedTest
+    @EnumSource(Mode.class)
+    void aReplayedTurnIsWrittenToTheMemoryOnce(Mode mode) {
+        memory = new InMemoryConversationMemory();
+        var runtime = new ScriptedRuntime((context, session) -> {
+            session.send("answer to " + context.message());
+            session.complete();
+        });
+        turn(mode, firstDrive(), "what time is it?", runtime, List.of());
+        assertEquals(List.of("what time is it?", "answer to what time is it?"), history());
+
+        var resumed = turn(mode, resumeDrive(), "what time is it?", runtime, List.of());
+
+        assertEquals(1, runtime.calls.get(), "the turn is replayed");
+        assertEquals("answer to what time is it?", resumed.text());
+        assertEquals(List.of("what time is it?", "answer to what time is it?"), history(),
+                "the replayed exchange is in the memory once");
+    }
+
+    /**
+     * A turn that ended in an error wrote its user message; its resume runs it
+     * again live and writes only the answer, so the user message is in the
+     * memory once.
+     */
+    @ParameterizedTest
+    @EnumSource(Mode.class)
+    void aTurnThatFailedHasItsUserMessageWrittenOnceWhenItRunsAgain(Mode mode) {
+        memory = new InMemoryConversationMemory();
+        var failing = new AtomicInteger(1);
+        var runtime = new ScriptedRuntime((context, session) -> {
+            if (failing.getAndDecrement() > 0) {
+                session.error(new IllegalStateException("provider down"));
+                return;
+            }
+            session.send("answer to " + context.message());
+            session.complete();
+        });
+        turn(mode, firstDrive(), "what time is it?", runtime, List.of());
+        assertEquals(List.of("what time is it?"), history(), "the failed attempt wrote its user message");
+
+        var resumed = turn(mode, resumeDrive(), "what time is it?", runtime, List.of());
+
+        assertEquals(2, runtime.calls.get(), "the failed turn runs again");
+        assertEquals("answer to what time is it?", resumed.text());
+        assertEquals(List.of("what time is it?", "answer to what time is it?"), history(),
+                "the user message is in the memory once, followed by the answer");
+    }
+
+    /**
+     * A turn the journal did not record (it asked for an approval) runs again
+     * live on resume; the exchange its first drive wrote is not written again,
+     * so the memory keeps the first answer.
+     */
+    @ParameterizedTest
+    @EnumSource(Mode.class)
+    void aTurnRunLiveAgainOnResumeIsWrittenToTheMemoryOnce(Mode mode) {
+        memory = new InMemoryConversationMemory();
+        var runtime = new ScriptedRuntime(null);
+        runtime.script = (context, session) -> {
+            session.emit(new AiEvent.ApprovalRequired("a1", "delete_row", Map.of("id", 7), "ok?", 60));
+            session.send("deleted #" + runtime.calls.get());
+            session.complete();
+        };
+        turn(mode, firstDrive(), "delete row 7", runtime, List.of());
+        assertEquals(EffectStatus.FAILED, status(EffectKeys.modelTurn(RUN, 0)), "the turn is not recorded");
+
+        var resumed = turn(mode, resumeDrive(), "delete row 7", runtime, List.of());
+
+        assertEquals(2, runtime.calls.get(), "the turn runs live again");
+        assertEquals("deleted #2", resumed.text());
+        assertEquals(List.of("delete row 7", "deleted #1"), history(), "the exchange is in the memory once");
+    }
+
+    /**
+     * Two turns of one run write their own exchanges, also when they send the
+     * same message: the record is per turn, not per message.
+     */
+    @ParameterizedTest
+    @EnumSource(Mode.class)
+    void twoTurnsOfARunSendingTheSameMessageAreBothWrittenToTheMemory(Mode mode) {
+        memory = new InMemoryConversationMemory();
+        var runtime = new ScriptedRuntime(null);
+        runtime.script = (context, session) -> {
+            session.send("answer #" + runtime.calls.get());
+            session.complete();
+        };
+        var drive = firstDrive();
+        turn(mode, drive, "again?", runtime, List.of());
+        turn(mode, drive, "again?", runtime, List.of());
+
+        assertEquals(List.of("again?", "answer #1", "again?", "answer #2"), history());
+    }
+
+    private List<String> history() {
+        return memory.getHistory(CONVERSATION).stream().map(org.atmosphere.ai.llm.ChatMessage::content).toList();
+    }
+
     private static AiMetrics recording(List<String> errors) {
         return new AiMetrics() {
             @Override
@@ -440,9 +545,11 @@ class ModelTurnMemoTest {
                       List<AiGuardrail> guardrails, List<ContextProvider> providers, AiMetrics metrics) {
         if (mode == Mode.ENDPOINT) {
             var resource = mock(AtmosphereResource.class);
-            when(resource.uuid()).thenReturn("connection-" + System.identityHashCode(sink));
+            // With a memory, every drive is the same conversation, as a resume's is.
+            when(resource.uuid()).thenReturn(memory != null ? CONVERSATION
+                    : "connection-" + System.identityHashCode(sink));
             when(resource.getRequest()).thenReturn(mock(AtmosphereRequest.class));
-            var session = new AiStreamingSession(sink, runtime, "sys", "model", List.of(), resource, null,
+            var session = new AiStreamingSession(sink, runtime, "sys", "model", List.of(), resource, memory,
                     null, guardrails, providers, metrics, null);
             session.putInjectable(DurableRunContext.class, sink.context);
             if (runtime instanceof ScriptedRuntime scripted) {
@@ -450,10 +557,10 @@ class ModelTurnMemoTest {
             }
             session.stream(message);
         } else {
-            var pipeline = new AiPipeline(runtime, "sys", "model", null, null, guardrails, providers,
+            var pipeline = new AiPipeline(runtime, "sys", "model", memory, null, guardrails, providers,
                     metrics);
             try {
-                pipeline.execute("client-1", message, sink);
+                pipeline.execute(CONVERSATION, message, sink);
             } catch (RuntimeException expected) {
                 // The pipeline rethrows what failed its turn, after ending the session.
             }

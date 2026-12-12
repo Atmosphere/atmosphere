@@ -73,6 +73,8 @@ class DurableRunsStepsLogTest {
         deploy(config, "/fleet", new StubRuntime(), Map.of(Fleet.class, new Fleet()), "onFleetPrompt");
         deploy(config, "/tools-only", new StubRuntime(), Map.of(Fleet.class, new Fleet()), "onPrompt");
         deploy(config, "/scoped", new StubRuntime(), Map.of(Fleet.class, new Fleet()), "onScopedPrompt");
+        deploy(config, "/memory", new StubRuntime(), Map.of(), "onPrompt",
+                new org.atmosphere.ai.InMemoryConversationMemory());
 
         DurableRuns.of(config).install(enabledSpine());
         DurableRuns.of(config).install(enabledSpine());
@@ -91,6 +93,8 @@ class DurableRunsStepsLogTest {
                 "a fleet the @Prompt method does not receive records nothing: " + line);
         assertTrue(line.contains("/scoped=[PROMPT_INPUT, TOOL_CALL, APPROVAL, AGENT_CALL, MODEL_TURN]"),
                 "a fleet received under a supertype records its calls: " + line);
+        assertTrue(line.contains("/memory=[PROMPT_INPUT, TOOL_CALL, APPROVAL, MODEL_TURN, MEMORY_WRITE]"),
+                "an endpoint with a conversation memory records its writes: " + line);
     }
 
     @Test
@@ -153,6 +157,12 @@ class DurableRunsStepsLogTest {
 
     private static void deploy(org.atmosphere.cpr.AtmosphereConfig config, String path, AgentRuntime runtime,
                                Map<Class<?>, Object> injectables, String method) throws Exception {
+        deploy(config, path, runtime, injectables, method, null);
+    }
+
+    private static void deploy(org.atmosphere.cpr.AtmosphereConfig config, String path, AgentRuntime runtime,
+                               Map<Class<?>, Object> injectables, String method,
+                               org.atmosphere.ai.AiConversationMemory memory) throws Exception {
         var handler = new AiEndpointHandler(new Endpoint(),
                 switch (method) {
                     case "onFleetPrompt" -> Endpoint.class.getDeclaredMethod(method, String.class,
@@ -161,7 +171,7 @@ class DurableRunsStepsLogTest {
                             StreamingSession.class, TurnScoped.class);
                     default -> Endpoint.class.getDeclaredMethod(method, String.class, StreamingSession.class);
                 },
-                30_000L, "", path, runtime, List.<AiInterceptor>of(), null,
+                30_000L, "", path, runtime, List.<AiInterceptor>of(), memory,
                 org.atmosphere.config.managed.AnnotatedLifecycle.scan(Endpoint.class),
                 new org.atmosphere.ai.tool.DefaultToolRegistry(), List.of(), List.of(),
                 org.atmosphere.ai.AiMetrics.NOOP, List.of(), null, injectables);

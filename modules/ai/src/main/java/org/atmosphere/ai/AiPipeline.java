@@ -987,6 +987,9 @@ public class AiPipeline {
         // resume. Null off the durable path (the session carries no scope).
         var modelTurn = org.atmosphere.ai.resume.ModelTurnMemo.begin(session,
                 request.model() != null ? request.model() : model, request.message());
+        // The memory layer writes the turn's exchange once per run, so a
+        // resume that drives the turn again does not write it a second time.
+        composed.bindTurn(modelTurn);
 
         // Pipeline-level response cache: when the request opts in via
         // CacheHint and a ResponseCache is installed, check for a prior

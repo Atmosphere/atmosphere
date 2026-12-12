@@ -71,8 +71,8 @@ class ModelTurnRedriveTest {
     /**
      * The node dies after the model turn committed and before the body
      * returned (so before its drive completed): the resume replays the turn.
-     * The conversation memory both nodes share is written by the replayed turn
-     * a second time, as by a live one.
+     * The conversation memory both nodes share holds the turn once: the
+     * journal records that the first drive wrote it, so the replay does not.
      */
     @Test
     void aTurnCommittedBeforeACrashIsReplayedByTheResumedBody() throws Exception {
@@ -100,21 +100,20 @@ class ModelTurnRedriveTest {
                 "the body ran again");
         assertEquals(1, firstRuntime.calls.get());
         assertEquals(0, secondRuntime.calls.get(), "the committed turn is replayed, not sent to the model again");
-        assertEquals(List.of("what time is it?", "answer to what time is it?",
-                        "what time is it?", "answer to what time is it?"),
+        assertEquals(List.of("what time is it?", "answer to what time is it?"),
                 memory.getHistory(prompter.uuid()).stream().map(ChatMessage::content).toList(),
-                "the replayed turn is written to memory a second time");
+                "the replayed turn is not written to memory a second time");
     }
 
     /**
      * A run that finished and kept its history, then was forgotten by the run
      * registry (here: another node), runs its body again on a reconnect
      * carrying its id; its committed turns replay, so the model is not called
-     * again. Its conversation memory is written again: the replayed turn
-     * passes through the memory-capturing layer like a live one.
+     * again, and its conversation memory, written by the first drive, is not
+     * written again.
      */
     @Test
-    void aFinishedRunResumedAfterTheRegistryForgotItReplaysItsTurnAndWritesMemoryAgain() throws Exception {
+    void aFinishedRunResumedAfterTheRegistryForgotItReplaysItsTurnWithoutWritingMemoryAgain() throws Exception {
         firstNode = new DurableEndpointHarness(journal, "node-a", Duration.ofMinutes(5));
         secondNode = new DurableEndpointHarness(journal, "node-b", Duration.ofMinutes(5));
         var memory = new InMemoryConversationMemory();
@@ -134,10 +133,9 @@ class ModelTurnRedriveTest {
 
         assertEquals(2, StreamThenHoldEndpoint.MESSAGES.size(), "the body ran again");
         assertEquals(0, secondRuntime.calls.get(), "the committed turn is replayed, not sent to the model again");
-        assertEquals(List.of("what time is it?", "answer to what time is it?",
-                        "what time is it?", "answer to what time is it?"),
+        assertEquals(List.of("what time is it?", "answer to what time is it?"),
                 memory.getHistory(prompter.uuid()).stream().map(ChatMessage::content).toList(),
-                "the replayed turn is written to memory a second time");
+                "the replayed turn is not written to memory a second time");
         verify(journal, times(2)).markTerminal(runId, EffectStatus.COMMITTED);
     }
 

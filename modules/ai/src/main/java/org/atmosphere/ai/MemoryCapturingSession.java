@@ -16,6 +16,7 @@
 package org.atmosphere.ai;
 
 import org.atmosphere.ai.llm.ChatMessage;
+import org.atmosphere.ai.resume.ModelTurnMemo;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -27,6 +28,11 @@ import org.slf4j.LoggerFactory;
  * <p>This solves the core challenge of async streaming: the LLM response arrives
  * streaming-text-by-streaming-text via callbacks, so we need to accumulate the full
  * response before we can store it in memory.</p>
+ *
+ * <p>On a durable run, the turn it captures is bound to its
+ * {@link ModelTurnMemo} ({@link #bindTurn}): each message is then written once
+ * per run ({@link ModelTurnMemo#writeMemoryOnce}), so a resume that drives the
+ * turn again does not write it to the memory a second time.</p>
  */
 class MemoryCapturingSession extends DelegatingStreamingSession {
 
@@ -36,6 +42,7 @@ class MemoryCapturingSession extends DelegatingStreamingSession {
     private final String conversationId;
     private final String userMessage;
     private final StringBuffer accumulated = new StringBuffer();
+    private volatile ModelTurnMemo turn;
 
     MemoryCapturingSession(StreamingSession delegate, AiConversationMemory memory,
                            String conversationId, String userMessage) {
@@ -43,6 +50,14 @@ class MemoryCapturingSession extends DelegatingStreamingSession {
         this.memory = memory;
         this.conversationId = conversationId;
         this.userMessage = userMessage;
+    }
+
+    /**
+     * Bind the durable model turn this session captures, once its ordinal in
+     * the run is taken; unbound, every message is written as it ends.
+     */
+    void bindTurn(ModelTurnMemo memo) {
+        this.turn = memo;
     }
 
     @Override
@@ -80,7 +95,7 @@ class MemoryCapturingSession extends DelegatingStreamingSession {
     public void error(Throwable t) {
         // On error, save only the user message (no partial assistant response)
         try {
-            memory.addMessage(conversationId, ChatMessage.user(userMessage));
+            write("user", () -> memory.addMessage(conversationId, ChatMessage.user(userMessage)));
         } catch (Exception e) {
             logger.error("Failed to save user message to memory on error", e);
         }
@@ -96,9 +111,18 @@ class MemoryCapturingSession extends DelegatingStreamingSession {
     }
 
     private void saveToMemory(String assistantResponse) {
-        memory.addMessage(conversationId, ChatMessage.user(userMessage));
+        write("user", () -> memory.addMessage(conversationId, ChatMessage.user(userMessage)));
         if (!assistantResponse.isEmpty()) {
-            memory.addMessage(conversationId, ChatMessage.assistant(assistantResponse));
+            write("assistant", () -> memory.addMessage(conversationId, ChatMessage.assistant(assistantResponse)));
+        }
+    }
+
+    private void write(String part, Runnable write) {
+        var memo = turn;
+        if (memo == null) {
+            write.run();
+        } else {
+            memo.writeMemoryOnce(part, conversationId, userMessage, write);
         }
     }
 }

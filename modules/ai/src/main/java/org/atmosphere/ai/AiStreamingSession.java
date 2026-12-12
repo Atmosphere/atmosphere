@@ -2050,6 +2050,9 @@ public class AiStreamingSession implements StreamingSession {
         // off the durable path.
         var modelTurn = org.atmosphere.ai.resume.ModelTurnMemo.begin(this,
                 request.model() != null ? request.model() : model, admittedMessage);
+        // The memory layer writes the turn's exchange once per run, so a
+        // resume that drives the turn again does not write it a second time.
+        composed.bindTurn(modelTurn);
 
         // Endpoint-level response cache — the websocket twin of AiPipeline's gate
         // (Correctness Invariant #7). Same five safety preconditions, same keying,

@@ -91,6 +91,15 @@ public final class EffectKeys {
     }
 
     /**
+     * Key for the write of {@code part} ({@code user} or {@code assistant}) of
+     * the {@code ordinal}-th model turn of a run to the conversation memory
+     * ({@link EffectKind#MEMORY_WRITE}).
+     */
+    public static String memoryWrite(String runId, int ordinal, String part) {
+        return step(runId, EffectKind.MEMORY_WRITE, part, ordinal);
+    }
+
+    /**
      * Key for a tool call, content-addressed by tool name + canonical args +
      * an occurrence ordinal. The ordinal disambiguates identical repeated calls
      * (e.g. {@code delete_row(7)} twice → ordinals 0, 1) so they never collide;
