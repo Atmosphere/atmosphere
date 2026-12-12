@@ -59,6 +59,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -672,6 +673,136 @@ class DurableTurnFleetTest {
         var turn = fleetOf(new Agents(), "a").forTurn(sessionOf(context, new ArrayList<>()));
         turn.agent("a").call("s", Map.of());
         assertFalse(journal.claimLease(RUN, "node-z", Duration.ofMinutes(1)), "the step took the lease");
+    }
+
+    @Test
+    void aStepTheJournalRejectsAtItsPerRunCapRunsLiveAndUnrecorded() {
+        journal = new InMemoryEffectJournal(100, 1);
+        var agents = new Agents();
+        var turn = fleetOf(agents, "a").forTurn(sessionOf(firstDrive("alice"), new ArrayList<>()));
+        assertTrue(turn.agent("a").call("s", Map.of("q", 1)).success());
+        assertTrue(turn.agent("a").call("s", Map.of("q", 2)).success(), "the rejected step still runs");
+
+        assertEquals(List.of("a", "a"), agents.calls);
+        assertEquals(1, journal.fold(RUN).size(), "only the step within the cap is recorded");
+    }
+
+    @Test
+    void aCallWhoseArgumentsAreNotJsonRunsLiveAndUnrecorded() {
+        // A list that contains itself has no JSON form.
+        var loop = new ArrayList<Object>();
+        loop.add(loop);
+        Map<String, Object> args = Map.of("loop", loop);
+        assertThrows(IllegalArgumentException.class, () -> EffectKeys.canonicalJson(args), "not JSON");
+        var agents = new Agents();
+        var turn = fleetOf(agents, "a").forTurn(sessionOf(firstDrive("alice"), new ArrayList<>()));
+
+        assertTrue(turn.agent("a").call("s", args).success());
+        assertEquals(List.of("a"), agents.calls);
+        assertTrue(journal.fold(RUN).isEmpty(), "a call with no key is not recorded");
+    }
+
+    @Test
+    void aCommittedResultThatCannotBeReadRunsTheCallLiveAndKeepsTheRecord() {
+        var canonical = EffectKeys.canonicalJson(Map.of());
+        var key = EffectKeys.step(RUN, EffectKind.AGENT_CALL, "a\0s\0" + canonical, 0);
+        // The digest of this very call for this principal: only the payload is wrong.
+        journal.appendPending(RUN, EffectKind.AGENT_CALL, key, EffectKeys.sha256Hex("a", "s", canonical, "alice"));
+        journal.commit(RUN, key, "not a recorded result");
+
+        var again = new Agents();
+        var emitted = new CopyOnWriteArrayList<AiEvent>();
+        var resumed = fleetOf(again, "a").forTurn(sessionOf(resume("alice"), emitted));
+        assertTrue(resumed.agent("a").call("s", Map.of()).success());
+
+        assertEquals(List.of("a"), again.calls, "an unreadable record is not replayed");
+        assertTrue(replayed(emitted).isEmpty());
+        assertEquals("not a recorded result", journal.lookupCommitted(RUN, key).orElseThrow().resultPayload(),
+                "the record is left as it is");
+    }
+
+    /** A delegate whose dispatch breaks: its agents throw, its fan-out throws or loses a handle. */
+    private static final class BrokenFleet implements AgentFleet {
+        final boolean losesAHandle;
+        final List<CompletableFuture<AgentResult>> handed = new CopyOnWriteArrayList<>();
+
+        BrokenFleet(boolean losesAHandle) {
+            this.losesAHandle = losesAHandle;
+        }
+
+        @Override
+        public AgentProxy agent(String name) {
+            return new AgentProxy() {
+                @Override public String name() { return name; }
+                @Override public String version() { return "1.0.0"; }
+                @Override public boolean isAvailable() { return true; }
+                @Override public int weight() { return 1; }
+                @Override public boolean isLocal() { return true; }
+
+                @Override
+                public AgentResult call(String skill, Map<String, Object> args) {
+                    throw new IllegalStateException("transport down");
+                }
+
+                @Override
+                public CompletableFuture<AgentResult> callAsync(String skill, Map<String, Object> args) {
+                    throw new IllegalStateException("transport down");
+                }
+
+                @Override
+                public void stream(String skill, Map<String, Object> args,
+                                   Consumer<String> onToken, Runnable onComplete) {
+                    throw new IllegalStateException("transport down");
+                }
+            };
+        }
+
+        @Override public List<AgentProxy> agents() { return List.of(); }
+        @Override public List<AgentProxy> available() { return List.of(); }
+        @Override public AgentCall call(String a, String s, Map<String, Object> args) { return new AgentCall(a, s, args); }
+        @Override public Map<String, AgentResult> parallel(AgentCall... calls) { throw new UnsupportedOperationException(); }
+        @Override public AgentResult pipeline(AgentCall... calls) { throw new UnsupportedOperationException(); }
+        @Override public AgentResult route(AgentResult r, Consumer<RoutingSpec> s) { throw new UnsupportedOperationException(); }
+
+        @Override
+        public Map<String, AgentExecution> parallelCancellable(AgentCall... calls) {
+            if (!losesAHandle) {
+                throw new IllegalStateException("fan-out refused");
+            }
+            var future = new CompletableFuture<AgentResult>();
+            handed.add(future);
+            return Map.of(calls[0].agentName(),
+                    new AgentExecution.Running(calls[0].agentName(), calls[0].skill(), Instant.now(), future));
+        }
+    }
+
+    @Test
+    void aCallThatThrowsIsMarkedFailedAndTheExceptionReachesTheCaller() {
+        var turn = new DurableTurnFleet(new BrokenFleet(false), firstDrive("alice"), null);
+        var thrown = assertThrows(IllegalStateException.class, () -> turn.agent("a").call("s", Map.of()));
+        assertEquals("transport down", thrown.getMessage());
+        assertEquals(1, agentSteps(EffectStatus.FAILED).size(), "the step is closed as failed");
+        assertTrue(agentSteps(EffectStatus.PENDING).isEmpty());
+    }
+
+    @Test
+    void aFanOutTheDelegateRefusesMarksEveryStepFailedAndThrows() {
+        var turn = new DurableTurnFleet(new BrokenFleet(false), firstDrive("alice"), null);
+        var thrown = assertThrows(IllegalStateException.class, () -> turn.parallelCancellable(
+                turn.call("a", "s", Map.of()), turn.call("b", "s", Map.of())));
+        assertEquals("fan-out refused", thrown.getMessage());
+        assertEquals(2, agentSteps(EffectStatus.FAILED).size(), "both dispatched steps are closed as failed");
+        assertTrue(agentSteps(EffectStatus.PENDING).isEmpty());
+    }
+
+    @Test
+    void aFanOutThatLosesAHandleCancelsTheOthersMarksEveryStepFailedAndThrows() {
+        var broken = new BrokenFleet(true);
+        var turn = new DurableTurnFleet(broken, firstDrive("alice"), null);
+        assertThrows(IllegalStateException.class, () -> turn.parallelCancellable(
+                turn.call("a", "s", Map.of()), turn.call("b", "s", Map.of())));
+        assertEquals(2, agentSteps(EffectStatus.FAILED).size());
+        assertTrue(broken.handed.get(0).isCancelled(), "the handle it did return is cancelled");
     }
 
     @Test
