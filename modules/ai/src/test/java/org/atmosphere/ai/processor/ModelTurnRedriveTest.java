@@ -71,15 +71,19 @@ class ModelTurnRedriveTest {
     /**
      * The node dies after the model turn committed and before the body
      * returned (so before its drive completed): the resume replays the turn.
+     * The conversation memory both nodes share is written by the replayed turn
+     * a second time, as by a live one.
      */
     @Test
     void aTurnCommittedBeforeACrashIsReplayedByTheResumedBody() throws Exception {
         firstNode = new DurableEndpointHarness(journal, "node-a", Duration.ofMillis(1));
         secondNode = new DurableEndpointHarness(journal, "node-b", Duration.ofMinutes(5));
         StreamThenHoldEndpoint.holdFirst = true;
+        var memory = new InMemoryConversationMemory();
         var firstRuntime = new DurableEndpointHarness.StubRuntime();
-        var handler = firstNode.deploy(StreamThenHoldEndpoint.class, firstRuntime, null);
-        handler.dispatchPrompt(firstNode.connection("alice"), "what time is it?");
+        var handler = firstNode.deploy(StreamThenHoldEndpoint.class, firstRuntime, memory);
+        var prompter = firstNode.connection("alice");
+        handler.dispatchPrompt(prompter, "what time is it?");
         var runId = StreamThenHoldEndpoint.awaitFirst();
         DurableEndpointHarness.awaitThat(
                 () -> journal.lookupCommitted(runId, EffectKeys.modelTurn(runId, 0)).isPresent(),
@@ -88,7 +92,7 @@ class ModelTurnRedriveTest {
         Thread.sleep(20);
 
         var secondRuntime = new DurableEndpointHarness.StubRuntime();
-        var resumed = secondNode.deploy(StreamThenHoldEndpoint.class, secondRuntime, null);
+        var resumed = secondNode.deploy(StreamThenHoldEndpoint.class, secondRuntime, memory);
         secondNode.reconnect(resumed, "reconnected-1", "alice", runId);
         verify(journal, timeout(10_000)).markTerminal(runId, EffectStatus.COMMITTED);
 
@@ -96,6 +100,10 @@ class ModelTurnRedriveTest {
                 "the body ran again");
         assertEquals(1, firstRuntime.calls.get());
         assertEquals(0, secondRuntime.calls.get(), "the committed turn is replayed, not sent to the model again");
+        assertEquals(List.of("what time is it?", "answer to what time is it?",
+                        "what time is it?", "answer to what time is it?"),
+                memory.getHistory(prompter.uuid()).stream().map(ChatMessage::content).toList(),
+                "the replayed turn is written to memory a second time");
     }
 
     /**
