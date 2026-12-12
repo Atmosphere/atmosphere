@@ -109,8 +109,8 @@ class CoordinatorBodyRedriveTest {
         PlanEndpoint.reset();
         journal = new InMemoryEffectJournal();
         // The node the run started on: its lease lapses at once, as a dead node's does.
-        crashedNode = new Node(journal, "node-a", Duration.ofMillis(1));
-        takingOver = new Node(journal, "node-b", Duration.ofMinutes(5));
+        crashedNode = new Node(journal, "node-a", Duration.ofMillis(1), false);
+        takingOver = new Node(journal, "node-b", Duration.ofMinutes(5), true);
     }
 
     @AfterEach
@@ -236,7 +236,8 @@ class CoordinatorBodyRedriveTest {
         private final Broadcaster room;
         private final List<AiEndpointHandler> handlers = new CopyOnWriteArrayList<>();
 
-        Node(EffectJournal journal, String owner, Duration leaseTtl) {
+        /** A node renewing its live drives' leases ({@code renewsLeases}), or one that crashed and does not. */
+        Node(EffectJournal journal, String owner, Duration leaseTtl, boolean renewsLeases) {
             RunRegistryHolder.reset();
             config = new AtmosphereFramework().getAtmosphereConfig();
             factory = new DefaultBroadcasterFactory();
@@ -244,7 +245,8 @@ class CoordinatorBodyRedriveTest {
             config.framework().setBroadcasterFactory(factory);
             room = factory.get(DefaultBroadcaster.class, PATH + "/" + UUID.randomUUID());
             DurableRuns.of(config).install(new DurableRunSpine(journal,
-                    new DurableRunConfig(true, leaseTtl, true), owner));
+                    new DurableRunConfig(true, leaseTtl, true), owner, null,
+                    renewsLeases ? DurableRunSpine.LeaseTicker.VIRTUAL_THREAD : (tick, period) -> () -> { }));
         }
 
         /** The endpoint with the fleet a coordinator gets: journaling over the default fleet. */

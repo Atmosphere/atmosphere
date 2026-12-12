@@ -60,7 +60,7 @@ class BodyRedriveMemoryCaptureTest {
     void setUp() {
         CrashOnceEndpoint.reset();
         journal = mock(EffectJournal.class, AdditionalAnswers.delegatesTo(new InMemoryEffectJournal()));
-        crashedNode = new DurableEndpointHarness(journal, "node-a", Duration.ofMillis(1));
+        crashedNode = new DurableEndpointHarness(journal, "node-a", Duration.ofMillis(1), false);
         takingOver = new DurableEndpointHarness(journal, "node-b", Duration.ofMinutes(5));
     }
 

@@ -19,9 +19,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 /**
  * The entry point that turns the durable-execution machinery from dormant code
@@ -48,11 +52,17 @@ import java.util.concurrent.RejectedExecutionException;
  *
  * <h2>Ownership &amp; terminal completeness (Invariants&nbsp;#1/#2)</h2>
  *
- * The spine owns one resource per run: the lease. The scope is the caller's to
- * attach and drop with the run's session. {@link #completeDrive} releases the
+ * The spine owns one resource per run: the lease, and the renewal that keeps
+ * it while the drive lives — a ticker renewing it every third of
+ * {@link DurableRunConfig#leaseTtl()}, so a drive blocked in one long step (a
+ * tool call, an approval wait) is not taken over by a resume. The scope is the
+ * caller's to attach and drop with the run's session. {@link #completeDrive}
+ * and {@link #releaseDrive} stop the renewal and release the
  * lease on <em>every</em> terminal path —
  * success, failure, cancel, timeout — even if marking the run terminal throws,
  * so a finished run never strands a lease that would block a later re-drive.
+ * A drive that lost its lease (another owner took the run over) neither
+ * finishes the run nor releases a lease: the run is the new owner's.
  *
  * @since 4.0
  */
@@ -72,6 +82,7 @@ public final class DurableRunSpine {
     private final DurableRunConfig config;
     private final String owner;
     private final org.atmosphere.ai.approval.ApprovalExpiry approvalExpiry;
+    private final LeaseTicker leaseTicker;
 
     /**
      * @param journal the resolved effect journal (may be {@link EffectJournal#NOOP})
@@ -94,6 +105,21 @@ public final class DurableRunSpine {
      */
     public DurableRunSpine(EffectJournal journal, DurableRunConfig config, String owner,
                            org.atmosphere.ai.approval.ApprovalExpiry approvalExpiry) {
+        this(journal, config, owner, approvalExpiry, LeaseTicker.VIRTUAL_THREAD);
+    }
+
+    /**
+     * {@link #DurableRunSpine(EffectJournal, DurableRunConfig, String,
+     * org.atmosphere.ai.approval.ApprovalExpiry)} with the ticker that renews
+     * each live drive's lease: a host that schedules the renewals itself, or a
+     * test that models a node that died (its renewals stopped with it).
+     *
+     * @param leaseTicker renews a live drive's lease; the other constructors
+     *                    use {@link LeaseTicker#VIRTUAL_THREAD}
+     */
+    public DurableRunSpine(EffectJournal journal, DurableRunConfig config, String owner,
+                    org.atmosphere.ai.approval.ApprovalExpiry approvalExpiry, LeaseTicker leaseTicker) {
+        this.leaseTicker = Objects.requireNonNull(leaseTicker, "leaseTicker");
         this.approvalExpiry = approvalExpiry;
         this.journal = Objects.requireNonNull(journal, "journal");
         this.config = Objects.requireNonNull(config, "config");
@@ -145,16 +171,24 @@ public final class DurableRunSpine {
         }
         var ctx = new DurableRunContext(runId, journal, false, owner, userId, endpointPath, approvalExpiry,
                 config.leaseTtl());
+        ctx.keepLeaseRenewed(leaseTicker);
         logger.debug("Durable run {}: scope begun, lease held by {}", runId, owner);
         return Optional.of(ctx);
     }
 
     /**
-     * Complete a run begun via {@link #beginDrive}: mark it terminal, prune or
-     * retain its history per {@link DurableRunConfig#retainOnSuccess()}, and
-     * release the lease. Idempotent-safe and exception-safe — the lease is
+     * Complete a run begun via {@link #beginDrive}: stop renewing its lease,
+     * mark it terminal, prune or retain its history per
+     * {@link DurableRunConfig#retainOnSuccess()}, and release the lease.
+     * Idempotent-safe and exception-safe — the lease is
      * always released even if marking terminal throws, so no
      * finished run strands a lease (Invariants&nbsp;#1/#2).
+     *
+     * <p>A drive that lost the run's lease — another owner took the run over
+     * while this one was blocked — touches nothing: the run is not marked
+     * terminal nor removed, and no lease is released, since the lease of the
+     * run (possibly claimed again under this process's owner by another drive)
+     * is not this drive's.</p>
      *
      * @param context the scope returned by {@link #beginDrive}
      * @param success {@code true} when the run completed normally
@@ -163,7 +197,14 @@ public final class DurableRunSpine {
         Objects.requireNonNull(context, "context");
         context.markEnded();
         var runId = context.runId();
+        var holds = true;
         try {
+            holds = context.renewLease(context.leaseTtl());
+            if (!holds) {
+                logger.warn("Durable run {}: this drive lost the run's lease to another owner; "
+                        + "the run is left to it", runId);
+                return;
+            }
             journal.markTerminal(runId, success ? EffectStatus.COMMITTED : EffectStatus.FAILED);
             if (success && !config.retainOnSuccess()) {
                 // Successful runs need no resume anchor; drop their history. A
@@ -173,8 +214,10 @@ public final class DurableRunSpine {
         } catch (RuntimeException e) {
             logger.warn("Durable run {}: error finalizing journal; releasing lease anyway", runId, e);
         } finally {
-            journal.releaseLease(runId, context.owner());
-            logger.debug("Durable run {}: terminal ({}), lease released", runId, success ? "ok" : "failed");
+            if (holds) {
+                journal.releaseLease(runId, context.owner());
+                logger.debug("Durable run {}: terminal ({}), lease released", runId, success ? "ok" : "failed");
+            }
         }
     }
 
@@ -182,7 +225,8 @@ public final class DurableRunSpine {
      * Give the lease of a run taken over by {@link #beginResume} back without
      * finishing the run: nothing was re-driven (no consumer could invoke its
      * {@code @Prompt} body here), so the run is not marked terminal and keeps
-     * its history, and its owner can resume it later.
+     * its history, and its owner can resume it later. The drive's lease
+     * renewal stops.
      *
      * @param context the scope returned by {@link #beginResume}
      */
@@ -327,6 +371,7 @@ public final class DurableRunSpine {
         }
         var ctx = new DurableRunContext(runId, journal, true, owner, userId, endpointPath, approvalExpiry,
                 config.leaseTtl());
+        ctx.keepLeaseRenewed(leaseTicker);
         // The model turns the run committed count against its budget
         // (ModelTurnMemo.MAX_RUN_BYTES) on this drive too.
         ctx.seedModelTurnBytes(committedModelTurnBytes(runId));
@@ -355,6 +400,42 @@ public final class DurableRunSpine {
                     runId, e.toString());
             return ModelTurnMemo.MAX_RUN_BYTES;
         }
+    }
+
+    /**
+     * What renews a live drive's lease: runs a tick every {@code period}
+     * until the tick returns {@code false} or the returned handle is run. The
+     * spine starts it when it hands a drive's scope out and stops it when the
+     * drive ends ({@link #completeDrive}, {@link #releaseDrive}, or
+     * {@link DurableRunContext#markEnded()}); a tick never renews once the
+     * drive ended.
+     */
+    @FunctionalInterface
+    public interface LeaseTicker {
+
+        /**
+         * Start ticking.
+         *
+         * @param tick   renews the lease; {@code false} stops the ticker
+         * @param period the time between two ticks
+         * @return the handle that stops the ticker; idempotent
+         */
+        Runnable schedule(BooleanSupplier tick, Duration period);
+
+        /** One virtual thread per drive, waiting {@code period} between ticks. */
+        LeaseTicker VIRTUAL_THREAD = (tick, period) -> {
+            var stopped = new CountDownLatch(1);
+            Thread.ofVirtual().name("atmosphere-durable-lease").start(() -> {
+                try {
+                    while (!stopped.await(period.toNanos(), TimeUnit.NANOSECONDS) && tick.getAsBoolean()) {
+                        // renewed; wait for the next tick
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            return stopped::countDown;
+        };
     }
 
     /**

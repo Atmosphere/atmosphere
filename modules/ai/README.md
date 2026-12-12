@@ -681,7 +681,13 @@ that run, not to a step already committed.
   holds and never takes back a free one; the in-memory and SQLite journals
   implement `EffectJournal.renewLease` as an atomic test-and-extend, while a
   custom journal that does not override it falls back to `claimLease`, which
-  takes a free lease back). A turn whose lease another node took,
+  takes a free lease back). So does the drive itself while it lives: a virtual
+  thread per drive renews the lease every third of `leaseTtl`, so a drive
+  blocked in one step (a long tool or agent call, an approval wait) is not
+  taken over by a resume. The renewal stops when the drive ends
+  (`completeDrive`, `releaseDrive`) or once it finds the run lost. A drive
+  that lost the lease neither marks the run terminal, nor removes it, nor
+  releases a lease when it ends: the run is the new owner's. A turn whose lease another node took,
   even one that has since released it or finished the run, runs its calls live and
   records nothing, logged at WARN; so does a call the journal rejects at its
   per-run cap or whose arguments are not JSON. A call in flight when its drive

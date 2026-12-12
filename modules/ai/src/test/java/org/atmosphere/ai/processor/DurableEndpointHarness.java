@@ -95,6 +95,16 @@ final class DurableEndpointHarness implements AutoCloseable {
      * history is kept, so a test can read it afterwards.
      */
     DurableEndpointHarness(EffectJournal journal, String owner, Duration leaseTtl) {
+        this(journal, owner, leaseTtl, true);
+    }
+
+    /**
+     * {@link #DurableEndpointHarness(EffectJournal, String, Duration)} for a node
+     * that renews its live drives' leases ({@code renewsLeases}) or, as one
+     * that crashed, does not: a drive the test leaves blocked then loses its
+     * lease once {@code leaseTtl} passed.
+     */
+    DurableEndpointHarness(EffectJournal journal, String owner, Duration leaseTtl, boolean renewsLeases) {
         RunRegistryHolder.reset();
         config = new AtmosphereFramework().getAtmosphereConfig();
         factory = new DefaultBroadcasterFactory();
@@ -102,7 +112,8 @@ final class DurableEndpointHarness implements AutoCloseable {
         config.framework().setBroadcasterFactory(factory);
         room = factory.get(DefaultBroadcaster.class, PATH + "/" + UUID.randomUUID());
         DurableRuns.of(config).install(new DurableRunSpine(journal,
-                new DurableRunConfig(true, leaseTtl, true), owner));
+                new DurableRunConfig(true, leaseTtl, true), owner, null,
+                renewsLeases ? DurableRunSpine.LeaseTicker.VIRTUAL_THREAD : (tick, period) -> () -> { }));
     }
 
     AtmosphereConfig config() {

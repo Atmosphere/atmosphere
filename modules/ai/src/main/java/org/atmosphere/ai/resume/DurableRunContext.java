@@ -15,12 +15,16 @@
  */
 package org.atmosphere.ai.resume;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * The per-run durable-execution scope: the {@link EffectJournal} binding, the
@@ -46,6 +50,8 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class DurableRunContext {
 
+    private static final Logger logger = LoggerFactory.getLogger(DurableRunContext.class);
+
     private final String runId;
     private final EffectJournal journal;
     private final boolean replayMode;
@@ -60,6 +66,8 @@ public final class DurableRunContext {
     private volatile int modelTurn;
     private volatile boolean leaseLost;
     private volatile boolean ended;
+    private final ReentrantLock renewalLock = new ReentrantLock();
+    private Runnable stopRenewal;
 
     /** The lease time of a scope built without one: the default of {@link DurableRunConfig}. */
     public static final Duration DEFAULT_LEASE_TTL = DurableRunConfig.disabled().leaseTtl();
@@ -168,8 +176,9 @@ public final class DurableRunContext {
     /**
      * Renew this scope's single-writer lease on its run for {@code ttl}
      * ({@link EffectJournal#renewLease} under {@link #owner()}). A step about
-     * to record a new effect, or the end of one, renews it, so a long run
-     * keeps its lease while it makes progress.
+     * to record a new effect, or the end of one, renews it, and so does the
+     * drive's own renewal ({@link #keepLeaseRenewed}) while it lives, so a
+     * long run keeps its lease even while one step blocks.
      *
      * <p>It never takes a lease that is free: the scope must hold it already
      * (the spine claims it when it begins the drive). Once a renewal fails, the
@@ -194,14 +203,84 @@ public final class DurableRunContext {
     }
 
     /**
+     * Keep this scope's lease renewed while the drive lives: {@code ticker}
+     * renews it ({@link #renewLease}) every third of {@link #leaseTtl()}, so a
+     * drive blocked in one step (a long tool call, an approval wait) keeps its
+     * run, until {@link #markEnded()} stops it or a renewal finds the run lost.
+     * The spine starts it once, when it hands the scope out.
+     */
+    void keepLeaseRenewed(DurableRunSpine.LeaseTicker ticker) {
+        var period = leaseTtl.dividedBy(3);
+        if (period.isZero()) {
+            period = Duration.ofMillis(1);
+        }
+        renewalLock.lock();
+        try {
+            if (ended || stopRenewal != null) {
+                return;
+            }
+            stopRenewal = Objects.requireNonNull(ticker.schedule(this::renewOnTick, period), "stop");
+        } finally {
+            renewalLock.unlock();
+        }
+    }
+
+    /**
+     * One tick of the drive's lease renewal: renew the lease unless the drive
+     * ended. Never runs once {@link #markEnded()} returned.
+     *
+     * @return whether the ticker goes on: {@code false} once the drive ended or
+     *         lost its run
+     */
+    boolean renewOnTick() {
+        renewalLock.lock();
+        try {
+            if (ended) {
+                return false;
+            }
+            return renewLease(leaseTtl);
+        } catch (RuntimeException e) {
+            // A journal that cannot be reached now may be again at the next tick,
+            // before the lease expires.
+            logger.warn("Durable run {}: could not renew its lease: {}", runId, e.toString(), e);
+            return true;
+        } finally {
+            renewalLock.unlock();
+        }
+    }
+
+    /** Whether the drive's lease renewal ({@link #keepLeaseRenewed}) is running. */
+    boolean renewingLease() {
+        renewalLock.lock();
+        try {
+            return stopRenewal != null;
+        } finally {
+            renewalLock.unlock();
+        }
+    }
+
+    /**
      * Mark this drive ended: the spine finished it or gave its lease back
-     * ({@link DurableRunSpine#completeDrive}, {@link DurableRunSpine#releaseDrive}).
+     * ({@link DurableRunSpine#completeDrive}, {@link DurableRunSpine#releaseDrive}),
+     * or the scope is dropped without driving the run. It stops the drive's
+     * lease renewal: once it returns, this scope renews nothing more.
      * A step that ends after that (an asynchronous branch the body did not wait
      * for to be recorded) finds the run released, and possibly removed; that is
      * the drive's own end, not a takeover.
      */
     public void markEnded() {
-        ended = true;
+        Runnable stop;
+        renewalLock.lock();
+        try {
+            ended = true;
+            stop = stopRenewal;
+            stopRenewal = null;
+        } finally {
+            renewalLock.unlock();
+        }
+        if (stop != null) {
+            stop.run();
+        }
     }
 
     /** Whether the spine ended this drive ({@link #markEnded()}). */

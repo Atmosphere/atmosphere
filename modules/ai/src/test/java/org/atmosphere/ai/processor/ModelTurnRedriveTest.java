@@ -76,7 +76,7 @@ class ModelTurnRedriveTest {
      */
     @Test
     void aTurnCommittedBeforeACrashIsReplayedByTheResumedBody() throws Exception {
-        firstNode = new DurableEndpointHarness(journal, "node-a", Duration.ofMillis(1));
+        firstNode = new DurableEndpointHarness(journal, "node-a", Duration.ofMillis(1), false);
         secondNode = new DurableEndpointHarness(journal, "node-b", Duration.ofMinutes(5));
         StreamThenHoldEndpoint.holdFirst = true;
         var memory = new InMemoryConversationMemory();

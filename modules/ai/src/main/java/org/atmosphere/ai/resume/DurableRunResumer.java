@@ -196,6 +196,9 @@ public final class DurableRunResumer {
                     // (claimed re-entrantly by this node): neither the runtime
                     // nor a release may touch it, that drive completes it.
                     logger.info("Resume of run {}: it is being driven here already", context.runId());
+                    // This scope drives nothing: its own lease renewal stops,
+                    // the live drive renews the lease.
+                    context.markEnded();
                     return Status.NOT_FOUND;
                 }
                 case ENDED -> {
