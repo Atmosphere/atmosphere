@@ -302,6 +302,54 @@ class DurableRunLeaseRenewalTest {
     }
 
     @Test
+    void aJournalErrorOnTheLastRenewalStillFinishesTheRun() {
+        var failing = new AtomicInteger();
+        var flaky = new CountingJournal(new InMemoryEffectJournal(100, 100, clock)) {
+            @Override
+            public boolean renewLease(String runId, String owner, Duration ttl) {
+                if (failing.getAndDecrement() > 0) {
+                    throw new IllegalStateException("database is locked");
+                }
+                return super.renewLease(runId, owner, ttl);
+            }
+        };
+        var spine = new DurableRunSpine(flaky, new DurableRunConfig(true, TTL, true), "node-a", null,
+                new ManualTicker());
+        var context = spine.beginDrive(RUN, USER, "/chat").orElseThrow();
+        failing.set(1); // the renewal completeDrive makes fails once
+
+        spine.completeDrive(context, false);
+
+        assertEquals(1, flaky.terminals.get(), "the finished run is marked terminal");
+        assertEquals(1, flaky.releases.get(), "and its lease released");
+        assertTrue(flaky.claimLease(RUN, "node-c", TTL));
+    }
+
+    @Test
+    void aJournalThatCannotRenewAtTheEndStillFinishesTheRun() {
+        var down = new AtomicBoolean();
+        var flaky = new CountingJournal(new InMemoryEffectJournal(100, 100, clock)) {
+            @Override
+            public boolean renewLease(String runId, String owner, Duration ttl) {
+                if (down.get()) {
+                    throw new IllegalStateException("database is locked");
+                }
+                return super.renewLease(runId, owner, ttl);
+            }
+        };
+        var spine = new DurableRunSpine(flaky, new DurableRunConfig(true, TTL, false), "node-a", null,
+                new ManualTicker());
+        var context = spine.beginDrive(RUN, USER, "/chat").orElseThrow();
+        down.set(true);
+
+        spine.completeDrive(context, true);
+
+        assertEquals(1, flaky.terminals.get(), "a renewal that throws does not mean the lease was lost");
+        assertEquals(1, flaky.removals.get());
+        assertEquals(1, flaky.releases.get());
+    }
+
+    @Test
     void exactlyOneOfConcurrentEndsFinishesTheDrive() throws Exception {
         var context = drive(nodeA);
         var start = new CountDownLatch(1);

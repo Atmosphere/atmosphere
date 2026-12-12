@@ -182,7 +182,9 @@ public final class DurableRunSpine {
      * {@link DurableRunConfig#retainOnSuccess()}, and release the lease.
      * Idempotent-safe and exception-safe — the lease is
      * always released even if marking terminal throws, so no
-     * finished run strands a lease (Invariants&nbsp;#1/#2).
+     * finished run strands a lease (Invariants&nbsp;#1/#2). A journal error
+     * on the renewal that checks the drive still holds the lease is not taken
+     * for a lost lease: the run is still marked terminal.
      *
      * <p>A drive that lost the run's lease — another owner took the run over
      * while this one was blocked — touches nothing: the run is not marked
@@ -201,14 +203,12 @@ public final class DurableRunSpine {
             logger.debug("Durable run {}: drive already ended", runId);
             return;
         }
-        var holds = true;
+        if (!stillHolds(context)) {
+            logger.warn("Durable run {}: this drive lost the run's lease to another owner; "
+                    + "the run is left to it", runId);
+            return;
+        }
         try {
-            holds = context.renewLease(context.leaseTtl());
-            if (!holds) {
-                logger.warn("Durable run {}: this drive lost the run's lease to another owner; "
-                        + "the run is left to it", runId);
-                return;
-            }
             journal.markTerminal(runId, success ? EffectStatus.COMMITTED : EffectStatus.FAILED);
             if (success && !config.retainOnSuccess()) {
                 // Successful runs need no resume anchor; drop their history. A
@@ -218,10 +218,32 @@ public final class DurableRunSpine {
         } catch (RuntimeException e) {
             logger.warn("Durable run {}: error finalizing journal; releasing lease anyway", runId, e);
         } finally {
-            if (holds) {
-                journal.releaseLease(runId, context.owner());
-                logger.debug("Durable run {}: terminal ({}), lease released", runId, success ? "ok" : "failed");
-            }
+            journal.releaseLease(runId, context.owner());
+            logger.debug("Durable run {}: terminal ({}), lease released", runId, success ? "ok" : "failed");
+        }
+    }
+
+    /**
+     * Whether the ending drive {@code context} still holds its run's lease, as
+     * far as the journal tells: a renewal that the journal refuses means
+     * another owner took the run over. A renewal that throws (a journal
+     * error) says nothing about the lease: it is tried once more, and if that
+     * throws too the drive is taken to hold it, so a run that finished is
+     * still marked terminal rather than left resumable with no lease.
+     */
+    private boolean stillHolds(DurableRunContext context) {
+        try {
+            return context.renewLease(context.leaseTtl());
+        } catch (RuntimeException first) {
+            logger.debug("Durable run {}: could not renew its lease at the end of the drive; trying again",
+                    context.runId(), first);
+        }
+        try {
+            return context.renewLease(context.leaseTtl());
+        } catch (RuntimeException second) {
+            logger.warn("Durable run {}: could not renew its lease at the end of the drive ({}); "
+                    + "taken as still held", context.runId(), second.toString());
+            return true;
         }
     }
 
