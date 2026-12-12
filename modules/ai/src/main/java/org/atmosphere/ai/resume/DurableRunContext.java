@@ -283,11 +283,21 @@ public final class DurableRunContext {
      * A step that ends after that (an asynchronous branch the body did not wait
      * for to be recorded) finds the run released, and possibly removed; that is
      * the drive's own end, not a takeover.
+     *
+     * <p>Of several calls, concurrent or not, exactly one ends the drive and
+     * returns {@code true}: the spine finishes or releases the run only on
+     * that one.</p>
+     *
+     * @return whether this call ended the drive; {@code false} when it had
+     *         ended already
      */
-    public void markEnded() {
+    public boolean markEnded() {
         Runnable stop;
         renewalLock.lock();
         try {
+            if (ended) {
+                return false;
+            }
             ended = true;
             stop = stopRenewal;
             stopRenewal = null;
@@ -297,6 +307,7 @@ public final class DurableRunContext {
         if (stop != null) {
             stop.run();
         }
+        return true;
     }
 
     /** Whether the spine ended this drive ({@link #markEnded()}). */

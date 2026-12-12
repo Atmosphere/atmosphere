@@ -196,12 +196,11 @@ public final class DurableRunSpine {
     public void completeDrive(DurableRunContext context, boolean success) {
         Objects.requireNonNull(context, "context");
         var runId = context.runId();
-        if (context.ended()) {
+        if (!context.markEnded()) {
             // Completed or released already: its lease is gone, the run is not this call's.
             logger.debug("Durable run {}: drive already ended", runId);
             return;
         }
-        context.markEnded();
         var holds = true;
         try {
             holds = context.renewLease(context.leaseTtl());
@@ -237,10 +236,9 @@ public final class DurableRunSpine {
      */
     public void releaseDrive(DurableRunContext context) {
         Objects.requireNonNull(context, "context");
-        if (context.ended()) {
+        if (!context.markEnded()) {
             return;
         }
-        context.markEnded();
         journal.releaseLease(context.runId(), context.owner());
         logger.debug("Durable run {}: lease released, run left resumable", context.runId());
     }

@@ -301,6 +301,50 @@ class DurableRunLeaseRenewalTest {
         assertTrue(journal.claimLease(RUN, "node-c", TTL), "its lease is released");
     }
 
+    @Test
+    void exactlyOneOfConcurrentEndsFinishesTheDrive() throws Exception {
+        var context = drive(nodeA);
+        var start = new CountDownLatch(1);
+        var threads = new java.util.ArrayList<Thread>();
+        for (var i = 0; i < 8; i++) {
+            var complete = i % 2 == 0;
+            threads.add(Thread.ofPlatform().start(() -> {
+                try {
+                    start.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                if (complete) {
+                    nodeA.completeDrive(context, false);
+                } else {
+                    nodeA.releaseDrive(context);
+                }
+            }));
+        }
+        start.countDown();
+        for (var t : threads) {
+            assertTrue(t.join(Duration.ofSeconds(10)));
+        }
+
+        assertEquals(1, journal.releases.get(), "the lease is released once");
+        assertFalse(context.markEnded(), "the drive ended once");
+        assertTrue(journal.terminals.get() <= 1, "and is finished at most once");
+    }
+
+    @Test
+    void markEndedReportsTheCallThatEndedTheDrive() {
+        var context = drive(nodeA);
+        assertTrue(context.markEnded());
+        assertFalse(context.markEnded());
+        assertEquals(1, tickerA.stops.get());
+
+        nodeA.completeDrive(context, false);
+        nodeA.releaseDrive(context);
+        assertEquals(0, journal.terminals.get(), "a drive ended already is neither finished");
+        assertEquals(0, journal.releases.get(), "nor released");
+    }
+
     /** A ticker the test fires by hand, so renewal is deterministic. */
     private static final class ManualTicker implements DurableRunSpine.LeaseTicker {
         final List<BooleanSupplier> ticks = new CopyOnWriteArrayList<>();
@@ -325,6 +369,7 @@ class DurableRunLeaseRenewalTest {
         final AtomicInteger renewals = new AtomicInteger();
         final AtomicInteger terminals = new AtomicInteger();
         final AtomicInteger removals = new AtomicInteger();
+        final AtomicInteger releases = new AtomicInteger();
         private final EffectJournal delegate;
 
         CountingJournal(EffectJournal delegate) {
@@ -369,6 +414,7 @@ class DurableRunLeaseRenewalTest {
 
         @Override
         public void releaseLease(String runId, String owner) {
+            releases.incrementAndGet();
             delegate.releaseLease(runId, owner);
         }
 
