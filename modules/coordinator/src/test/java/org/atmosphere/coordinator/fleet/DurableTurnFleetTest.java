@@ -633,7 +633,9 @@ class DurableTurnFleetTest {
     @Test
     void aStepThatEndsAfterItsDriveEndedIsNotRecordedAndIsNoWarning() throws Exception {
         var spine = new DurableRunSpine(journal, new DurableRunConfig(true, Duration.ofMinutes(5), false), "node-a");
-        var context = spine.beginDrive(RUN, "alice", null).orElseThrow();
+        // A run of its own, so a straggler of another test cannot log into this one's window.
+        var run = "run-late";
+        var context = spine.beginDrive(run, "alice", null).orElseThrow();
         var agents = new Agents();
         var started = new CountDownLatch(1);
         var held = new CountDownLatch(1);
@@ -656,15 +658,17 @@ class DurableTurnFleetTest {
             held.countDown();
             assertTrue(pending.get(10, TimeUnit.SECONDS).success());
             awaitThat(() -> appender.list.stream().anyMatch(e -> e.getLevel() == Level.DEBUG
+                    && e.getFormattedMessage().contains(run)
                     && e.getFormattedMessage().contains("ended after its drive ended")),
                     "the late end is noted at DEBUG");
-            assertTrue(appender.list.stream().noneMatch(e -> e.getLevel().isGreaterOrEqual(Level.WARN)),
+            assertTrue(appender.list.stream().noneMatch(e -> e.getLevel().isGreaterOrEqual(Level.WARN)
+                    && e.getFormattedMessage().contains(run)),
                     "a run that completed is no lost lease: " + appender.list);
         } finally {
             logger.detachAppender(appender);
             logger.setLevel(level);
         }
-        assertTrue(journal.fold(RUN).isEmpty(), "the finished run is not recreated");
+        assertTrue(journal.fold(run).isEmpty(), "the finished run is not recreated");
     }
 
     /** A clock the test moves by hand, so lease expiry is deterministic. */
