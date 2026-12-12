@@ -1860,6 +1860,13 @@ public class AiStreamingSession implements StreamingSession {
             }
         }
 
+        // The message as admission left it, before RAG augments it: what a
+        // durable model turn is recorded and replayed for, as on AiPipeline,
+        // whose context providers run inside the runtime (Mode Parity,
+        // Invariant #7). Retrieval that differs between drives does not keep
+        // a committed turn from replaying.
+        var admittedMessage = request.message();
+
         // RAG runs after admission and intent routing, on the LLM path only: a
         // request a handler or a person answers pays no retrieval or rerank
         // model call. AiPipeline hands its context providers to the runtime
@@ -2042,7 +2049,7 @@ public class AiStreamingSession implements StreamingSession {
         // not, so the same turns count on a first drive and on a resume. Null
         // off the durable path.
         var modelTurn = org.atmosphere.ai.resume.ModelTurnMemo.begin(this,
-                request.model() != null ? request.model() : model, request.message());
+                request.model() != null ? request.model() : model, admittedMessage);
 
         // Endpoint-level response cache — the websocket twin of AiPipeline's gate
         // (Correctness Invariant #7). Same five safety preconditions, same keying,

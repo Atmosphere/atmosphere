@@ -587,8 +587,10 @@ confidence, tool-call deltas, progress, the terminal `complete`) is recorded in
 order, and the turn is committed (`ModelTurnMemo`) only when the runtime returned,
 the session did not error and the turn was not cancelled; any other end marks it
 failed, so a resume never replays a partial turn. When a resumed `@Prompt` body
-streams a turn its run committed, for the same model, message and principal, the
-recorded frames are written on the turn's decorated session, as a response-cache
+streams a turn its run committed, for the same model, message and principal (the
+message as admission left it, before retrieved context is added to it, on both
+paths, so a retrieval that returns other documents on the resume still replays
+the turn), the recorded frames are written on the turn's decorated session, as a response-cache
 hit is, and the runtime is not called: the guardrails, output decorators,
 memory, metrics and lineage layers of the turn see the replayed frames as they
 saw the live ones. Token usage is not recorded, so a replayed turn reports and

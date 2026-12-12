@@ -319,6 +319,31 @@ class ModelTurnMemoTest {
         assertTrue(journal.lookupCommitted(RUN, key).isEmpty());
     }
 
+    /**
+     * A turn is recorded for the user's message, not for the context retrieval
+     * added to it: a resume whose retrieval returns other documents replays
+     * the committed turn on both paths, as the pipeline, whose retrieval runs
+     * inside the runtime, always did.
+     */
+    @ParameterizedTest
+    @EnumSource(Mode.class)
+    void aCommittedTurnReplaysWhenRetrievalReturnsOtherDocumentsOnResume(Mode mode) {
+        var retrievals = new AtomicInteger();
+        ContextProvider provider = (query, maxResults) -> List.of(new ContextProvider.Document(
+                "indexed document v" + retrievals.incrementAndGet(), "kb", 0.9));
+        var runtime = new ScriptedRuntime((context, session) -> {
+            session.send("It is 3pm.");
+            session.complete();
+        });
+        turn(mode, firstDrive(), "what time is it?", runtime, List.of(), List.of(provider));
+        assertEquals(EffectStatus.COMMITTED, status(EffectKeys.modelTurn(RUN, 0)));
+
+        var resumed = turn(mode, resumeDrive(), "what time is it?", runtime, List.of(), List.of(provider));
+
+        assertEquals(1, runtime.calls.get(), "the committed turn is replayed, not sent to the model again");
+        assertEquals("It is 3pm.", resumed.text());
+    }
+
     // -- fixture --
 
     private DurableRunContext firstDrive() {
@@ -347,20 +372,25 @@ class ModelTurnMemoTest {
     /** Runs one model turn of the run {@code context} drives, on {@code mode}'s path. */
     private Sink turn(Mode mode, DurableRunContext context, String message, AgentRuntime runtime,
                       List<AiGuardrail> guardrails) {
+        return turn(mode, context, message, runtime, guardrails, List.of());
+    }
+
+    private Sink turn(Mode mode, DurableRunContext context, String message, AgentRuntime runtime,
+                      List<AiGuardrail> guardrails, List<ContextProvider> providers) {
         var sink = new Sink(context);
         if (mode == Mode.ENDPOINT) {
             var resource = mock(AtmosphereResource.class);
             when(resource.uuid()).thenReturn("connection-" + System.identityHashCode(sink));
             when(resource.getRequest()).thenReturn(mock(AtmosphereRequest.class));
             var session = new AiStreamingSession(sink, runtime, "sys", "model", List.of(), resource, null,
-                    null, guardrails, List.of(), AiMetrics.NOOP, null);
+                    null, guardrails, providers, AiMetrics.NOOP, null);
             session.putInjectable(DurableRunContext.class, context);
             if (runtime instanceof ScriptedRuntime scripted) {
                 scripted.endpointSession.set(session);
             }
             session.stream(message);
         } else {
-            var pipeline = new AiPipeline(runtime, "sys", "model", null, null, guardrails, List.of(),
+            var pipeline = new AiPipeline(runtime, "sys", "model", null, null, guardrails, providers,
                     AiMetrics.NOOP);
             try {
                 pipeline.execute("client-1", message, sink);
