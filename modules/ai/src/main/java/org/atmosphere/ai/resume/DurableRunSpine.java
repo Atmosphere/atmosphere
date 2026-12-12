@@ -327,9 +327,34 @@ public final class DurableRunSpine {
         }
         var ctx = new DurableRunContext(runId, journal, true, owner, userId, endpointPath, approvalExpiry,
                 config.leaseTtl());
+        // The model turns the run committed count against its budget
+        // (ModelTurnMemo.MAX_RUN_BYTES) on this drive too.
+        ctx.seedModelTurnBytes(committedModelTurnBytes(runId));
         logger.info("Durable run {}: resuming in replay mode ({})", runId,
                 ownerChecked ? "owner" : "admin");
         return new ResumeOutcome.Resume(ctx, seed, prompt);
+    }
+
+    /**
+     * The bytes of the {@link EffectKind#MODEL_TURN} records {@code runId}
+     * committed. A history that cannot be read counts as the whole budget, so
+     * the resumed drive records no more turns rather than outgrow it.
+     */
+    private long committedModelTurnBytes(String runId) {
+        try {
+            long total = 0;
+            for (var effect : journal.fold(runId)) {
+                if (effect.kind() == EffectKind.MODEL_TURN && effect.status() == EffectStatus.COMMITTED
+                        && effect.resultPayload() != null) {
+                    total += effect.resultPayload().getBytes(StandardCharsets.UTF_8).length;
+                }
+            }
+            return total;
+        } catch (RuntimeException e) {
+            logger.warn("Durable run {}: its history could not be read ({}); no more model turns are recorded",
+                    runId, e.toString());
+            return ModelTurnMemo.MAX_RUN_BYTES;
+        }
     }
 
     /**

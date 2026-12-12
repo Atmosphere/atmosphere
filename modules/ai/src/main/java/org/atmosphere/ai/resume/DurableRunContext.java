@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * The per-run durable-execution scope: the {@link EffectJournal} binding, the
@@ -54,6 +55,8 @@ public final class DurableRunContext {
     private final org.atmosphere.ai.approval.ApprovalExpiry approvalExpiry;
     private final Duration leaseTtl;
     private final Map<String, AtomicInteger> occurrences = new ConcurrentHashMap<>();
+    private final AtomicLong modelTurnBytes = new AtomicLong();
+    private volatile int modelTurn;
     private volatile boolean leaseLost;
     private volatile boolean ended;
 
@@ -273,5 +276,98 @@ public final class DurableRunContext {
      */
     public int nextApprovalOccurrence(String toolName, String argsHash) {
         return nextOccurrence(EffectKind.APPROVAL, toolName + "\0" + argsHash);
+    }
+
+    /**
+     * Begin the run's next model turn: advance the {@link EffectKind#MODEL_TURN}
+     * cursor and make the returned ordinal the {@linkplain #modelTurn() current
+     * turn}, the one a runtime's own steps (the BuiltIn LLM rounds,
+     * {@link EffectKeys#llmRound(String, int, int)}) are keyed under. Taken once
+     * per turn that reaches the runtime dispatch, on the first drive and on
+     * replay alike (see the determinism precondition in the class Javadoc).
+     *
+     * @return the ordinal of the turn, starting at 0
+     */
+    public int nextModelTurn() {
+        var ordinal = nextOccurrence(EffectKind.MODEL_TURN, "");
+        modelTurn = ordinal;
+        return ordinal;
+    }
+
+    /**
+     * The ordinal of the model turn running now: the last one
+     * {@link #nextModelTurn()} began, or 0 when none was begun (a runtime
+     * re-driven directly from its recorded request).
+     */
+    public int modelTurn() {
+        return modelTurn;
+    }
+
+    /**
+     * Make {@code ordinal} the current model turn again, as a turn that ran
+     * inside another (a tool dispatching a model call on the run's session)
+     * ends and the outer one goes on.
+     */
+    public void resumeModelTurn(int ordinal) {
+        modelTurn = ordinal;
+    }
+
+    /**
+     * Where each occurrence cursor stands now, by kind and discriminator. A
+     * recorded model turn keeps how far it moved them, so its replay, which
+     * runs none of the turn's steps, moves them the same way
+     * ({@link #advanceOccurrences}).
+     */
+    public Map<String, Integer> occurrencePositions() {
+        var positions = new java.util.HashMap<String, Integer>();
+        occurrences.forEach((k, v) -> positions.put(k, v.get()));
+        return positions;
+    }
+
+    /**
+     * Advance occurrence cursors by the given counts, keyed as
+     * {@link #occurrencePositions()} keys them: the steps a replayed model turn
+     * took on its first drive, so a later live step of the same kind and
+     * discriminator gets the ordinal it got then.
+     */
+    public void advanceOccurrences(Map<String, Integer> advances) {
+        Objects.requireNonNull(advances, "advances");
+        advances.forEach((k, n) -> {
+            if (k != null && n != null && n > 0) {
+                occurrences.computeIfAbsent(k, key -> new AtomicInteger()).addAndGet(n);
+            }
+        });
+    }
+
+    /**
+     * Reserve {@code bytes} of the run's model-turn record budget: the bytes of
+     * {@link EffectKind#MODEL_TURN} records the run may hold in all. A resumed
+     * scope starts from what the run committed already
+     * ({@link DurableRunSpine#beginResume}).
+     *
+     * @param bytes     the size of the turn about to be recorded
+     * @param perRunCap the run's budget
+     * @return whether the turn fits; when it does not nothing is reserved
+     */
+    public boolean reserveModelTurnBytes(long bytes, long perRunCap) {
+        while (true) {
+            var used = modelTurnBytes.get();
+            if (bytes < 0 || used + bytes > perRunCap) {
+                return false;
+            }
+            if (modelTurnBytes.compareAndSet(used, used + bytes)) {
+                return true;
+            }
+        }
+    }
+
+    /** The bytes of model-turn records this run holds, as far as this scope knows. */
+    public long modelTurnBytes() {
+        return modelTurnBytes.get();
+    }
+
+    /** Seed the model-turn byte count of a resumed run with what it committed before. */
+    void seedModelTurnBytes(long bytes) {
+        modelTurnBytes.set(Math.max(0, bytes));
     }
 }

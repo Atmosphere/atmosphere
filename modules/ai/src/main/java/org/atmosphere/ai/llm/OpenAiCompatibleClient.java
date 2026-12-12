@@ -405,7 +405,10 @@ public class OpenAiCompatibleClient implements LlmClient {
         // (no scope / NOOP journal) the method is byte-identical to before.
         var durableCtx = DurableRunContext.of(session);
         var durable = durableCtx != null && durableCtx.journal() != EffectJournal.NOOP;
-        var roundKey = durable ? EffectKeys.llmRound(durableCtx.runId(), toolRound) : null;
+        // Keyed under the run's current model turn too, so the rounds of a
+        // later turn of the same run never replay the first turn's.
+        var roundKey = durable
+                ? EffectKeys.llmRound(durableCtx.runId(), durableCtx.modelTurn(), toolRound) : null;
         if (durable) {
             if (toolRound == 0) {
                 // Record the run input seed once at dispatch (full assembled

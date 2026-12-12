@@ -2037,6 +2037,13 @@ public class AiStreamingSession implements StreamingSession {
                 baseSystemPrompt, structuredSchemaText, composed.confidenceCueText(),
                 tools, request.history(), request.message());
 
+        // Durable model-turn memo (Mode Parity with AiPipeline): the turn takes
+        // its ordinal in the run here, before the response cache answers it or
+        // not, so the same turns count on a first drive and on a resume. Null
+        // off the durable path.
+        var modelTurn = org.atmosphere.ai.resume.ModelTurnMemo.begin(this,
+                request.model() != null ? request.model() : model, request.message());
+
         // Endpoint-level response cache — the websocket twin of AiPipeline's gate
         // (Correctness Invariant #7). Same five safety preconditions, same keying,
         // same ai.cache.hit wire signal, so a request behaves identically whichever
@@ -2100,6 +2107,9 @@ public class AiStreamingSession implements StreamingSession {
                     throw e;
                 } finally {
                     cacheTurn.commit();
+                    if (modelTurn != null) {
+                        modelTurn.settle(false);
+                    }
                 }
                 return;
             }
@@ -2132,9 +2142,29 @@ public class AiStreamingSession implements StreamingSession {
         if (isTurnCancelled()) {
             logger.debug("Turn of session {} cancelled before its model call: not starting it",
                     sessionId());
+            if (modelTurn != null) {
+                modelTurn.settle(false);
+            }
             endCancelledTurn(pendingCancelReason.get());
             return;
         }
+
+        // A model turn the run committed before a crash is written on the
+        // turn's decorated session from the journal, as the response-cache hit
+        // is: the guardrails and output decorators see the recorded raw text,
+        // and the runtime is not called.
+        var recordedTurn = modelTurn != null
+                ? modelTurn.replay() : java.util.Optional.<org.atmosphere.ai.resume.ModelTurnFrames.Turn>empty();
+        if (recordedTurn.isPresent()) {
+            replayModelTurn(modelTurn, recordedTurn.get(), context, target,
+                    request.model() != null ? request.model() : model);
+            postProcess(finalRequest);
+            return;
+        }
+        if (modelTurn != null) {
+            streamingTarget = modelTurn.record(streamingTarget);
+        }
+        var turnClean = false;
 
         var turnEvent = new org.atmosphere.ai.jfr.AgentTurnEvent();
         turnEvent.runtime = runtime != null ? runtime.name() : "unknown";
@@ -2199,6 +2229,9 @@ public class AiStreamingSession implements StreamingSession {
                 if (cacheCaptor != null && !cacheCaptor.hasErrored()) {
                     cacheCaptor.commit();
                 }
+                // The durable record of the turn, like the cache entry, is kept
+                // only for a turn that ended cleanly: not errored, not cancelled.
+                turnClean = !streamingTarget.hasErrored() && !cancelledCallEnded && !isTurnCancelled();
             } catch (java.util.concurrent.CompletionException ce) {
                 // Runtime completed exceptionally via Settable.completeExceptionally.
                 // The streamingTarget.error(...) path was already invoked by the
@@ -2232,9 +2265,45 @@ public class AiStreamingSession implements StreamingSession {
             }
         } finally {
             turnEvent.commit();
+            if (modelTurn != null) {
+                modelTurn.settle(turnClean);
+            }
         }
         // Post-process follows execution
         postProcess(finalRequest);
+    }
+
+    /**
+     * Write a model turn the run committed on the turn's decorated session,
+     * with the lifecycle a live turn reports, and no runtime call. A decorator
+     * failing the replay ends the turn as a runtime failure would.
+     */
+    private void replayModelTurn(org.atmosphere.ai.resume.ModelTurnMemo memo,
+                                 org.atmosphere.ai.resume.ModelTurnFrames.Turn turn,
+                                 AgentExecutionContext context, StreamingSession target, String turnModel) {
+        var turnEvent = new org.atmosphere.ai.jfr.AgentTurnEvent();
+        turnEvent.runtime = runtime != null ? runtime.name() : "unknown";
+        turnEvent.model = turnModel != null ? turnModel : "unknown";
+        turnEvent.clientId = resource != null ? resource.uuid() : null;
+        turnEvent.cacheHit = false;
+        turnEvent.begin();
+        AbstractAgentRuntime.fireStart(context);
+        try {
+            org.atmosphere.ai.resume.ModelTurnFrames.replay(turn, target);
+            AbstractAgentRuntime.fireCompletion(context);
+            turnEvent.status = target.hasErrored() ? "error" : "success";
+        } catch (RuntimeException e) {
+            turnEvent.status = "error";
+            turnEvent.errorType = e.getClass().getSimpleName();
+            AbstractAgentRuntime.fireError(context, e);
+            logger.error("Streaming error replaying a recorded model turn", e);
+            if (!target.isClosed()) {
+                target.error(e);
+            }
+        } finally {
+            turnEvent.commit();
+            memo.settle(true);
+        }
     }
 
     /** Post-process: LIFO order (matching AtmosphereInterceptor convention). */

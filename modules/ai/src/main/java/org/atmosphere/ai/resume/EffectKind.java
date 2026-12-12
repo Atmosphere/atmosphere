@@ -68,5 +68,16 @@ public enum EffectKind {
      * Memoized so a resumed turn takes a committed call's result from the
      * journal instead of calling the agent again.
      */
-    AGENT_CALL
+    AGENT_CALL,
+
+    /**
+     * One model turn of a run as its runtime streamed it, recorded at the
+     * runtime dispatch of {@code AiStreamingSession} and {@code AiPipeline},
+     * whichever runtime drives it: the frames the runtime wrote, before any
+     * guardrail or output decorator saw them, and how far the turn moved the
+     * run's step cursors. Payload is the {@code ModelTurnFrames} encoding.
+     * Memoized so a resumed run replays a committed turn through the same
+     * decorators instead of calling the model again.
+     */
+    MODEL_TURN
 }

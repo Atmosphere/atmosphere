@@ -68,7 +68,26 @@ public final class EffectKeys {
      * in order.
      */
     public static String llmRound(String runId, int toolRound) {
-        return sha256Hex(runId, "llm", Integer.toString(toolRound));
+        return llmRound(runId, 0, toolRound);
+    }
+
+    /**
+     * Key for an LLM round of the {@code modelTurn}-th model turn of a run
+     * ({@link DurableRunContext#modelTurn()}), so two turns of one run never
+     * share their rounds' keys. The first turn's keys are those of
+     * {@link #llmRound(String, int)}, so a run journaled before turns were
+     * counted keeps replaying its rounds.
+     */
+    public static String llmRound(String runId, int modelTurn, int toolRound) {
+        if (modelTurn == 0) {
+            return sha256Hex(runId, "llm", Integer.toString(toolRound));
+        }
+        return sha256Hex(runId, "llm", Integer.toString(toolRound), "turn", Integer.toString(modelTurn));
+    }
+
+    /** Key for the {@code ordinal}-th model turn of a run ({@link EffectKind#MODEL_TURN}). */
+    public static String modelTurn(String runId, int ordinal) {
+        return step(runId, EffectKind.MODEL_TURN, "", ordinal);
     }
 
     /**

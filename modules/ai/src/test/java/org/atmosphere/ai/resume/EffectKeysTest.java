@@ -81,6 +81,29 @@ class EffectKeysTest {
         assertNotEquals(EffectKeys.llmRound("run", 0), EffectKeys.llmRound("run", 1));
     }
 
+    /**
+     * The rounds of a run's first model turn keep the key bytes they had before
+     * turns were counted, so a journal written then still replays; a later
+     * turn's rounds get keys of their own.
+     */
+    @Test
+    void firstModelTurnRoundKeysKeepTheirBytesAndLaterTurnsGetTheirOwn() {
+        assertEquals("6e43f75e5da6ee99ca6d0da0477cc2c0146b5f55365017268180d2490e1ce1ce",
+                EffectKeys.llmRound("run-1", 0, 0));
+        assertEquals("1a6c7439197dc390eb3d8473485e4b534e5c1eefb0c6bf2a4a2c58f992b20534",
+                EffectKeys.llmRound("run-1", 0, 2));
+        assertEquals(EffectKeys.llmRound("run-1", 2), EffectKeys.llmRound("run-1", 0, 2));
+        assertNotEquals(EffectKeys.llmRound("run-1", 0, 0), EffectKeys.llmRound("run-1", 1, 0));
+        assertNotEquals(EffectKeys.llmRound("run-1", 1, 0), EffectKeys.llmRound("run-1", 2, 0));
+        assertNotEquals(EffectKeys.llmRound("run-1", 1, 2), EffectKeys.llmRound("run-1", 2, 1));
+    }
+
+    @Test
+    void modelTurnKeysAreStepKeysOfTheirOrdinal() {
+        assertEquals(EffectKeys.step("run", EffectKind.MODEL_TURN, "", 3), EffectKeys.modelTurn("run", 3));
+        assertNotEquals(EffectKeys.modelTurn("run", 0), EffectKeys.modelTurn("run", 1));
+    }
+
     @Test
     void runInputKeyIsStableAndDistinctFromRounds() {
         assertEquals(EffectKeys.runInput("run"), EffectKeys.runInput("run"));

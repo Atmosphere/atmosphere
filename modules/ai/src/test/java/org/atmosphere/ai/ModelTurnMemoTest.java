@@ -1,0 +1,437 @@
+/*
+ * Copyright 2008-2026 Async-IO.org
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not
+ * use this file except in compliance with the License. You may obtain a copy of
+ * the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ * WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ * License for the specific language governing permissions and limitations under
+ * the License.
+ */
+package org.atmosphere.ai;
+
+import org.atmosphere.ai.resume.DurableRunContext;
+import org.atmosphere.ai.resume.EffectKeys;
+import org.atmosphere.ai.resume.EffectKind;
+import org.atmosphere.ai.resume.EffectStatus;
+import org.atmosphere.ai.resume.InMemoryEffectJournal;
+import org.atmosphere.ai.resume.ModelTurnMemo;
+import org.atmosphere.ai.tool.ToolDefinition;
+import org.atmosphere.ai.tool.ToolExecutionHelper;
+import org.atmosphere.cpr.AtmosphereRequest;
+import org.atmosphere.cpr.AtmosphereResource;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/**
+ * A model turn of a durable run is recorded at the runtime dispatch, whichever
+ * runtime drives it, and a resume replays a committed turn without calling the
+ * runtime; each case runs on both dispatch paths, {@code AiStreamingSession}
+ * ({@code @AiEndpoint}) and {@code AiPipeline} (Correctness Invariant #7).
+ */
+class ModelTurnMemoTest {
+
+    private static final String RUN = "run-model-turn";
+    private static final String USER = "alice";
+    private static final Duration TTL = Duration.ofMinutes(5);
+
+    /** The two dispatch paths a model turn runs on. */
+    enum Mode { ENDPOINT, PIPELINE }
+
+    private InMemoryEffectJournal journal;
+
+    @BeforeEach
+    void setUp() {
+        journal = new InMemoryEffectJournal();
+    }
+
+    @ParameterizedTest
+    @EnumSource(Mode.class)
+    void aCommittedTurnReplaysWithoutCallingTheRuntime(Mode mode) {
+        var runtime = new ScriptedRuntime((context, session) -> {
+            session.send("answer to ");
+            session.send(context.message());
+            session.complete();
+        });
+        var first = turn(mode, firstDrive(), "what time is it?", runtime, List.of());
+        assertEquals("answer to what time is it?", first.text());
+        assertEquals(EffectStatus.COMMITTED, status(EffectKeys.modelTurn(RUN, 0)), "the turn is committed");
+
+        var resumed = turn(mode, resumeDrive(), "what time is it?", runtime, List.of());
+
+        assertEquals(1, runtime.calls.get(), "the committed turn is not sent to the runtime again");
+        assertEquals("answer to what time is it?", resumed.text());
+        assertEquals(List.of("complete"), resumed.terminals, "the replayed turn completes as the live one did");
+    }
+
+    @ParameterizedTest
+    @EnumSource(Mode.class)
+    void aTurnLargerThanItsBoundIsNotRecordedAndRunsLiveOnResume(Mode mode) {
+        var big = "x".repeat(ModelTurnMemo.MAX_TURN_BYTES + 1);
+        var runtime = new ScriptedRuntime((context, session) -> {
+            session.send(big);
+            session.complete();
+        });
+        turn(mode, firstDrive(), "write a lot", runtime, List.of());
+        assertEquals(EffectStatus.FAILED, status(EffectKeys.modelTurn(RUN, 0)), "it is marked failed, not committed");
+
+        var resumed = turn(mode, resumeDrive(), "write a lot", runtime, List.of());
+
+        assertEquals(2, runtime.calls.get(), "the turn runs live again");
+        assertEquals(big.length(), resumed.text().length());
+    }
+
+    @ParameterizedTest
+    @EnumSource(Mode.class)
+    void aFailedTurnIsNeverCommitted(Mode mode) {
+        var runtime = new ScriptedRuntime((context, session) -> {
+            session.send("half an answer");
+            session.error(new IllegalStateException("provider down"));
+        });
+        turn(mode, firstDrive(), "what time is it?", runtime, List.of());
+
+        assertEquals(EffectStatus.FAILED, status(EffectKeys.modelTurn(RUN, 0)));
+        turn(mode, resumeDrive(), "what time is it?", runtime, List.of());
+        assertEquals(2, runtime.calls.get(), "a resume runs the failed turn again");
+    }
+
+    @ParameterizedTest
+    @EnumSource(Mode.class)
+    void aTurnThatAskedForAnApprovalOrSentBinaryContentIsNotRecorded(Mode mode) {
+        var approval = new ScriptedRuntime((context, session) -> {
+            session.emit(new AiEvent.ApprovalRequired("a1", "delete_row", Map.of("id", 7), "ok?", 60));
+            session.send("deleted");
+            session.complete();
+        });
+        turn(mode, firstDrive(), "delete row 7", approval, List.of());
+        assertEquals(EffectStatus.FAILED, status(EffectKeys.modelTurn(RUN, 0)));
+
+        var binary = new ScriptedRuntime((context, session) -> {
+            session.sendContent(new Content.Image(new byte[]{1, 2, 3}, "image/png"));
+            session.complete();
+        });
+        var second = new DurableRunContext(RUN + "-binary", journal, false, "node-a", USER);
+        journal.claimLease(second.runId(), "node-a", TTL);
+        turn(mode, second, "draw", binary, List.of());
+        assertEquals(EffectStatus.FAILED, status(second.runId(), EffectKeys.modelTurn(second.runId(), 0)));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Mode.class)
+    void aCancelledTurnIsNeverCommitted(Mode mode) {
+        var runtime = mode == Mode.ENDPOINT ? cancellingEndpointRuntime() : cancellingPipelineRuntime();
+        try {
+            turn(mode, firstDrive(), "what time is it?", runtime, List.of());
+        } finally {
+            Thread.interrupted();
+        }
+        assertEquals(EffectStatus.FAILED, status(EffectKeys.modelTurn(RUN, 0)),
+                "the cut answer is not committed although its runtime completed the session");
+    }
+
+    /**
+     * A replayed turn runs none of its tool calls, but the run's tool cursor
+     * moves as on the first drive: a later turn calling the same tool with the
+     * same arguments is its next occurrence and runs, rather than taking the
+     * replayed turn's recorded result.
+     */
+    @ParameterizedTest
+    @EnumSource(Mode.class)
+    void aLaterTurnCallingTheSameToolAfterAReplayedTurnRunsIt(Mode mode) {
+        var executions = new AtomicInteger();
+        var tool = ToolDefinition.builder("get_time", "the time in a city")
+                .parameter("city", "the city", "string")
+                .executor(args -> "3pm #" + executions.incrementAndGet())
+                .build();
+        var runtime = new ScriptedRuntime((context, session) -> {
+            var result = ToolExecutionHelper.executeWithApproval("get_time", tool, Map.of("city", "Montreal"),
+                    session, context.approvalStrategy());
+            session.send(result);
+            session.complete();
+        });
+        turn(mode, firstDrive(), "time?", runtime, List.of());
+        assertEquals(1, executions.get());
+
+        var resume = resumeDrive();
+        var replayed = turn(mode, resume, "time?", runtime, List.of());
+        assertEquals("3pm #1", replayed.text());
+        var later = turn(mode, resume, "time again?", runtime, List.of());
+
+        assertEquals(2, executions.get(), "the later turn's call is a new occurrence and runs");
+        assertEquals("3pm #2", later.text());
+    }
+
+    /**
+     * What is recorded is the runtime's raw output; a replay writes it on the
+     * turn's decorated session, so a response guardrail sees it and keeps it
+     * from the client. Here the guardrail is armed only on the resume (a policy
+     * added after the crash): it inspects the replayed raw text and blocks it,
+     * and the client receives the guardrail's error, not the text.
+     */
+    @ParameterizedTest
+    @EnumSource(Mode.class)
+    void aReplayedTurnPassesThroughTheGuardrails(Mode mode) {
+        var secret = "the vault code is SECRET-4242 " + "and more text ".repeat(20);
+        var runtime = new ScriptedRuntime((context, session) -> {
+            session.send(secret);
+            session.complete();
+        });
+        var guardrail = new SecretGuardrail();
+        var first = turn(mode, firstDrive(), "the code?", runtime, List.of(guardrail));
+        assertEquals(secret, first.text(), "unarmed, the guardrail lets the live turn through");
+        assertTrue(journal.lookupCommitted(RUN, EffectKeys.modelTurn(RUN, 0)).orElseThrow()
+                .resultPayload().contains("SECRET-4242"), "the journal holds the raw output");
+
+        guardrail.armed = true;
+        guardrail.inspected.clear();
+        var resumed = turn(mode, resumeDrive(), "the code?", runtime, List.of(guardrail));
+
+        assertEquals(1, runtime.calls.get(), "the turn is replayed, not run");
+        assertTrue(guardrail.inspected.stream().anyMatch(t -> t.contains("SECRET-4242")),
+                "the guardrail inspects the replayed raw text: " + guardrail.inspected);
+        assertFalse(resumed.text().contains("SECRET"), "the client never receives it: " + resumed.text());
+        assertEquals(1, resumed.terminals.size());
+        assertTrue(resumed.terminals.get(0).startsWith("error:"), resumed.terminals.toString());
+    }
+
+    @ParameterizedTest
+    @EnumSource(Mode.class)
+    void aTurnRecordedForAnotherMessageRunsLiveAndKeepsItsRecord(Mode mode) {
+        var runtime = new ScriptedRuntime((context, session) -> {
+            session.send("answer to " + context.message());
+            session.complete();
+        });
+        turn(mode, firstDrive(), "what time is it?", runtime, List.of());
+        var recorded = journal.lookupCommitted(RUN, EffectKeys.modelTurn(RUN, 0)).orElseThrow().resultPayload();
+
+        var resumed = turn(mode, resumeDrive(), "what day is it?", runtime, List.of());
+
+        assertEquals(2, runtime.calls.get(), "a changed body's turn is not replayed from another one's record");
+        assertEquals("answer to what day is it?", resumed.text());
+        assertEquals(recorded, journal.lookupCommitted(RUN, EffectKeys.modelTurn(RUN, 0)).orElseThrow()
+                .resultPayload(), "the committed record is not overwritten");
+    }
+
+    // -- fixture --
+
+    private DurableRunContext firstDrive() {
+        journal.claimLease(RUN, "node-a", TTL);
+        return new DurableRunContext(RUN, journal, false, "node-a", USER);
+    }
+
+    /** The crashed run taken over by another node, in replay mode. */
+    private DurableRunContext resumeDrive() {
+        journal.releaseLease(RUN, "node-a");
+        journal.claimLease(RUN, "node-b", TTL);
+        return new DurableRunContext(RUN, journal, true, "node-b", USER);
+    }
+
+    private EffectStatus status(String key) {
+        return status(RUN, key);
+    }
+
+    private EffectStatus status(String runId, String key) {
+        return journal.fold(runId).stream()
+                .filter(e -> e.kind() == EffectKind.MODEL_TURN && e.idempotencyKey().equals(key))
+                .map(org.atmosphere.ai.resume.EffectRecord::status)
+                .findFirst().orElseThrow(() -> new AssertionError("no model turn " + key));
+    }
+
+    /** Runs one model turn of the run {@code context} drives, on {@code mode}'s path. */
+    private Sink turn(Mode mode, DurableRunContext context, String message, AgentRuntime runtime,
+                      List<AiGuardrail> guardrails) {
+        var sink = new Sink(context);
+        if (mode == Mode.ENDPOINT) {
+            var resource = mock(AtmosphereResource.class);
+            when(resource.uuid()).thenReturn("connection-" + System.identityHashCode(sink));
+            when(resource.getRequest()).thenReturn(mock(AtmosphereRequest.class));
+            var session = new AiStreamingSession(sink, runtime, "sys", "model", List.of(), resource, null,
+                    null, guardrails, List.of(), AiMetrics.NOOP, null);
+            session.putInjectable(DurableRunContext.class, context);
+            if (runtime instanceof ScriptedRuntime scripted) {
+                scripted.endpointSession.set(session);
+            }
+            session.stream(message);
+        } else {
+            var pipeline = new AiPipeline(runtime, "sys", "model", null, null, guardrails, List.of(),
+                    AiMetrics.NOOP);
+            try {
+                pipeline.execute("client-1", message, sink);
+            } catch (RuntimeException expected) {
+                // The pipeline rethrows what failed its turn, after ending the session.
+            }
+        }
+        return sink;
+    }
+
+    private static ScriptedRuntime cancellingEndpointRuntime() {
+        var runtime = new ScriptedRuntime(null);
+        runtime.script = (context, session) -> {
+            session.send("It is 3");
+            // An operator cancels the turn while its model call runs; the
+            // runtime then completes the session, as runtime bridges do.
+            runtime.endpointSession.get().cancelInflight(RunCancelledException.Reason.OPERATOR);
+            session.complete();
+        };
+        return runtime;
+    }
+
+    private static AgentRuntime cancellingPipelineRuntime() {
+        return new ScriptedRuntime(null) {
+            @Override
+            public ExecutionHandle executeWithHandle(AgentExecutionContext context, StreamingSession session) {
+                calls.incrementAndGet();
+                session.send("It is 3");
+                // The caller cancels: its thread is interrupted while the call is
+                // in flight, and the call completes the session as it unwinds.
+                Thread.currentThread().interrupt();
+                return new ExecutionHandle.Settable(session::complete);
+            }
+        };
+    }
+
+    /** A runtime other than BuiltIn running a script, counting its calls. */
+    static class ScriptedRuntime implements AgentRuntime {
+        final AtomicInteger calls = new AtomicInteger();
+        final AtomicReference<AiStreamingSession> endpointSession = new AtomicReference<>();
+        volatile BiConsumer<AgentExecutionContext, StreamingSession> script;
+
+        ScriptedRuntime(BiConsumer<AgentExecutionContext, StreamingSession> script) {
+            this.script = script;
+        }
+
+        @Override
+        public String name() {
+            return "scripted";
+        }
+
+        @Override
+        public boolean isAvailable() {
+            return true;
+        }
+
+        @Override
+        public int priority() {
+            return 0;
+        }
+
+        @Override
+        public void configure(AiConfig.LlmSettings settings) {
+        }
+
+        @Override
+        public java.util.Set<AiCapability> capabilities() {
+            return java.util.Set.of(AiCapability.TEXT_STREAMING);
+        }
+
+        @Override
+        public void execute(AgentExecutionContext context, StreamingSession session) {
+            calls.incrementAndGet();
+            script.accept(context, session);
+        }
+    }
+
+    /** A response guardrail blocking text with a secret once armed; records what it inspects. */
+    static final class SecretGuardrail implements AiGuardrail {
+        final List<String> inspected = new CopyOnWriteArrayList<>();
+        volatile boolean armed;
+
+        @Override
+        public GuardrailResult inspectResponse(AiRequest originatingRequest, String accumulatedResponse) {
+            inspected.add(accumulatedResponse);
+            return armed && accumulatedResponse.contains("SECRET")
+                    ? GuardrailResult.block("a secret") : GuardrailResult.pass();
+        }
+    }
+
+    /** The client's session: what it was sent, and the run's durable scope it carries. */
+    static final class Sink implements StreamingSession {
+        private final DurableRunContext context;
+        private final StringBuffer text = new StringBuffer();
+        final List<String> terminals = new CopyOnWriteArrayList<>();
+        private volatile boolean errored;
+
+        Sink(DurableRunContext context) {
+            this.context = context;
+        }
+
+        String text() {
+            return text.toString();
+        }
+
+        @Override
+        public Map<Class<?>, Object> injectables() {
+            return Map.of(DurableRunContext.class, context);
+        }
+
+        @Override
+        public Optional<String> runId() {
+            return Optional.of(context.runId());
+        }
+
+        @Override
+        public String sessionId() {
+            return "sink-" + System.identityHashCode(this);
+        }
+
+        @Override
+        public void send(String chunk) {
+            text.append(chunk);
+        }
+
+        @Override
+        public void sendMetadata(String key, Object value) {
+        }
+
+        @Override
+        public void progress(String message) {
+        }
+
+        @Override
+        public void complete() {
+            terminals.add("complete");
+        }
+
+        @Override
+        public void complete(String summary) {
+            terminals.add("complete");
+        }
+
+        @Override
+        public void error(Throwable t) {
+            errored = true;
+            terminals.add("error:" + t.getMessage());
+        }
+
+        @Override
+        public boolean isClosed() {
+            return !terminals.isEmpty();
+        }
+
+        @Override
+        public boolean hasErrored() {
+            return errored;
+        }
+    }
+}
