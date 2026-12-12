@@ -17,6 +17,7 @@ package org.atmosphere.coordinator.fleet;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -80,28 +81,75 @@ public final class InterceptingAgentFleet implements AgentFleet {
         return delegate.call(agentName, skill, args);
     }
 
+    /**
+     * Runs the interceptor chain on each call, then hands the admitted (or
+     * rewritten) calls to the wrapped fleet's {@code parallel} in one fan-out.
+     * A denied call is a failed result and is not dispatched. The map follows
+     * the order of the calls as given and is keyed like
+     * {@link DefaultAgentFleet#parallel(AgentCall...)}: the agent name, then
+     * {@code name#2}, {@code name#3}, ... for a repeated agent, denied calls
+     * included.
+     */
     @Override
     public Map<String, AgentResult> parallel(AgentCall... calls) {
-        var effective = new ArrayList<AgentCall>(calls.length);
-        var synthetic = new LinkedHashMap<String, AgentResult>();
-        for (var call : calls) {
-            var decision = runChain(call);
-            switch (decision) {
-                case FleetInterceptor.Decision.Proceed ignored -> effective.add(call);
-                case FleetInterceptor.Decision.Rewrite rewrite -> effective.add(rewrite.modifiedCall());
-                case FleetInterceptor.Decision.Deny deny -> synthetic.put(call.agentName(),
+        var keys = resultKeys(calls);
+        var denied = new HashMap<String, AgentResult>();
+        var admittedKeys = new ArrayList<String>(calls.length);
+        var admitted = new ArrayList<AgentCall>(calls.length);
+        for (int i = 0; i < calls.length; i++) {
+            var call = calls[i];
+            switch (runChain(call)) {
+                case FleetInterceptor.Decision.Proceed ignored -> {
+                    admittedKeys.add(keys.get(i));
+                    admitted.add(call);
+                }
+                case FleetInterceptor.Decision.Rewrite rewrite -> {
+                    admittedKeys.add(keys.get(i));
+                    admitted.add(rewrite.modifiedCall());
+                }
+                case FleetInterceptor.Decision.Deny deny -> denied.put(keys.get(i),
                         AgentResult.failure(call.agentName(), call.skill(),
                                 "fleet-interceptor denied: " + deny.reason(),
                                 Duration.ZERO));
             }
         }
-        if (effective.isEmpty()) {
-            return Map.copyOf(synthetic);
+        var byKey = new HashMap<String, AgentResult>();
+        if (!admitted.isEmpty()) {
+            var admittedCalls = admitted.toArray(AgentCall[]::new);
+            // The wrapped fleet keys its results over the admitted calls only,
+            // so map each of its keys back to the key of the call as given.
+            var delegateKeys = resultKeys(admittedCalls);
+            var delegateResults = delegate.parallel(admittedCalls);
+            for (int i = 0; i < admittedCalls.length; i++) {
+                var result = delegateResults.get(delegateKeys.get(i));
+                if (result == null) {
+                    result = AgentResult.failure(admittedCalls[i].agentName(),
+                            admittedCalls[i].skill(),
+                            "Wrapped fleet returned no result for '" + delegateKeys.get(i) + "'",
+                            Duration.ZERO);
+                }
+                byKey.put(admittedKeys.get(i), result);
+            }
         }
-        var delegateResults = delegate.parallel(effective.toArray(AgentCall[]::new));
-        var merged = new LinkedHashMap<String, AgentResult>(synthetic);
-        merged.putAll(delegateResults);
-        return Map.copyOf(merged);
+        var ordered = new LinkedHashMap<String, AgentResult>();
+        for (var key : keys) {
+            ordered.put(key, denied.containsKey(key) ? denied.get(key) : byKey.get(key));
+        }
+        return ordered;
+    }
+
+    /**
+     * The result-map keys of {@link DefaultAgentFleet#parallel(AgentCall...)}
+     * for these calls, in call order.
+     */
+    private static List<String> resultKeys(AgentCall... calls) {
+        var keys = new ArrayList<String>(calls.length);
+        var nameCount = new HashMap<String, Integer>();
+        for (var call : calls) {
+            var count = nameCount.merge(call.agentName(), 1, Integer::sum);
+            keys.add(count == 1 ? call.agentName() : call.agentName() + "#" + count);
+        }
+        return keys;
     }
 
     /**
@@ -115,12 +163,7 @@ public final class InterceptingAgentFleet implements AgentFleet {
      */
     @Override
     public Map<String, AgentExecution> parallelCancellable(AgentCall... calls) {
-        var keys = new ArrayList<String>(calls.length);
-        var nameCount = new java.util.HashMap<String, Integer>();
-        for (var call : calls) {
-            var count = nameCount.merge(call.agentName(), 1, Integer::sum);
-            keys.add(count == 1 ? call.agentName() : call.agentName() + "#" + count);
-        }
+        var keys = resultKeys(calls);
         var denied = new LinkedHashMap<String, AgentExecution>();
         var admittedKeys = new ArrayList<String>(calls.length);
         var admitted = new ArrayList<AgentCall>(calls.length);
@@ -151,7 +194,7 @@ public final class InterceptingAgentFleet implements AgentFleet {
             throw new IllegalStateException("Wrapped fleet returned " + started.size()
                     + " handle(s) for " + admitted.size() + " call(s)");
         }
-        var byKey = new java.util.HashMap<String, AgentExecution>();
+        var byKey = new HashMap<String, AgentExecution>();
         var handles = started.values().iterator();
         for (var key : admittedKeys) {
             byKey.put(key, handles.next());
@@ -199,9 +242,12 @@ public final class InterceptingAgentFleet implements AgentFleet {
 
     @Override
     public AgentResult route(AgentResult result, java.util.function.Consumer<RoutingSpec> spec) {
-        // The route DSL runs in terms of AgentCall execution on `this` — so
-        // interceptors apply naturally when the routing body calls fleet.agent(...).
-        return delegate.route(result, spec);
+        // Evaluate the routes on this fleet, not the delegate's: a route's
+        // action calls fleet.agent(...), and only this fleet's proxies run the
+        // interceptor chain before the dispatch.
+        var routing = new RoutingSpec();
+        spec.accept(routing);
+        return routing.evaluate(result, this).result();
     }
 
     @Override

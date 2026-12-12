@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -161,12 +162,70 @@ class InterceptingAgentFleetTest {
                         : FleetInterceptor.Decision.proceed());
 
         var results = fleet.parallel(
-                new AgentCall("research", "web_search", Map.of("flag", "ok")),
-                new AgentCall("research", "web_search", Map.of("flag", "blocked"))
+                new AgentCall("research", "web_search", Map.of("flag", "blocked")),
+                new AgentCall("research", "web_search", Map.of("flag", "ok"))
         );
-        // Same agent used twice — only one entry by name (last write wins),
-        // but the deny is observable through the "research" text.
-        assertTrue(results.containsKey("research"));
+        // Keyed like DefaultAgentFleet.parallel: the repeated agent gets
+        // "research#2", so the denied call and the dispatched one both survive.
+        assertEquals(List.of("research", "research#2"), List.copyOf(results.keySet()));
+        assertFalse(results.get("research").success());
+        assertTrue(results.get("research").text().contains("blocked by flag"));
+        assertTrue(results.get("research#2").success());
+        verify(transport, times(1)).send(any(), any(), any());
+    }
+
+    @Test
+    void parallelKeepsCallOrderWhenAnEarlierCallIsDispatchedAndALaterOneDenied() {
+        var writerTransport = mock(AgentTransport.class);
+        when(writerTransport.isAvailable()).thenReturn(true);
+        when(writerTransport.send(any(), any(), any())).thenReturn(
+                new AgentResult("writer", "draft", "drafted", Map.of(),
+                        Duration.ofMillis(5), true));
+        var researchTransport = mock(AgentTransport.class);
+        when(researchTransport.isAvailable()).thenReturn(true);
+        var proxies = new LinkedHashMap<String, AgentProxy>();
+        proxies.put("writer", new DefaultAgentProxy("writer", "1.0.0", 1, true, writerTransport));
+        proxies.put("research",
+                new DefaultAgentProxy("research", "1.0.0", 1, true, researchTransport));
+        var fleet = new DefaultAgentFleet(proxies)
+                .withInterceptor(call -> "research".equals(call.agentName())
+                        ? FleetInterceptor.Decision.deny("research is off")
+                        : FleetInterceptor.Decision.proceed());
+
+        var results = fleet.parallel(
+                new AgentCall("writer", "draft", Map.of()),
+                new AgentCall("research", "web_search", Map.of()),
+                new AgentCall("writer", "draft", Map.of()));
+
+        assertEquals(List.of("writer", "research", "writer#2"), List.copyOf(results.keySet()),
+                "results follow the order of the calls as given");
+        assertTrue(results.get("writer").success());
+        assertFalse(results.get("research").success());
+        assertTrue(results.get("writer#2").success());
+        verify(researchTransport, never()).send(any(), any(), any());
+        verify(writerTransport, times(2)).send(any(), any(), any());
+    }
+
+    @Test
+    void routeDispatchRunsTheInterceptorChain() {
+        var transport = mock(AgentTransport.class);
+        var seen = new AtomicInteger();
+        var fleet = buildFleet(transport)
+                .withInterceptor(call -> {
+                    seen.incrementAndGet();
+                    return FleetInterceptor.Decision.deny("routes are governed too");
+                });
+        var input = new AgentResult("triage", "classify", "weather", Map.of(),
+                Duration.ZERO, true);
+
+        var routed = fleet.route(input, route -> route
+                .when(r -> r.text().contains("weather"),
+                        new AgentCall("research", "web_search", Map.of("q", "forecast"))));
+
+        assertEquals(1, seen.get(), "the routed dispatch must go through the interceptor");
+        assertFalse(routed.success());
+        assertTrue(routed.text().contains("routes are governed too"));
+        verify(transport, never()).send(any(), any(), any());
     }
 
     @Test
