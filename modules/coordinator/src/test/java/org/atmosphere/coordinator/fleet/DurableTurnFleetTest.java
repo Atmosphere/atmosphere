@@ -669,10 +669,15 @@ class DurableTurnFleetTest {
 
     @Test
     void aStepRenewsTheRunsLease() {
-        var context = firstDrive("alice");
+        var clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
+        journal = new InMemoryEffectJournal(100, 100, clock);
+        var context = firstDrive("alice"); // the lease is held until minute 5
         var turn = fleetOf(new Agents(), "a").forTurn(sessionOf(context, new ArrayList<>()));
+        clock.advance(Duration.ofMinutes(4));
         turn.agent("a").call("s", Map.of());
-        assertFalse(journal.claimLease(RUN, "node-z", Duration.ofMinutes(1)), "the step took the lease");
+
+        clock.advance(Duration.ofMinutes(2)); // past the first claim, within the renewal
+        assertFalse(journal.claimLease(RUN, "node-z", Duration.ofMinutes(1)), "the step extended the lease");
     }
 
     @Test

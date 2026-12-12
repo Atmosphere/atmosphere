@@ -122,7 +122,7 @@ class CoordinatorBodyRedriveTest {
 
     @Test
     void theAgentCallCommittedBeforeTheCrashIsNotMadeAgainOnResume() throws Exception {
-        var firstAgents = new Agents();
+        var firstAgents = new Agents("node-a");
         var handler = crashedNode.deploy(firstAgents);
         assertTrue(handler.dispatchPrompt(crashedNode.connection("alice"), "AI fitness apps"));
         var runId = PlanEndpoint.awaitCrash();
@@ -132,7 +132,7 @@ class CoordinatorBodyRedriveTest {
         // Past the crashed node's lease.
         Thread.sleep(20);
 
-        var resumedAgents = new Agents();
+        var resumedAgents = new Agents("node-b");
         var resumedHandler = takingOver.deploy(resumedAgents);
         takingOver.reconnect(resumedHandler, "reconnected-1", "alice", runId);
 
@@ -143,22 +143,27 @@ class CoordinatorBodyRedriveTest {
         assertTrue(again.replayMode(), "its session carries the run's replay-mode scope");
         assertEquals(List.of("writer-agent"), resumedAgents.calls,
                 "the committed research call is replayed, only the writer is called");
-        assertEquals("report on research-agent answered 'AI fitness apps'", PlanEndpoint.written.get(0),
-                "the writer got the research result recorded by the first drive");
+        assertEquals("report on research-agent answered 'AI fitness apps' on node-a", PlanEndpoint.written.get(0),
+                "the writer got the research result recorded by the first drive, not one made on node-b");
         awaitThat(() -> journal.fold(runId).stream().filter(r -> r.kind() == EffectKind.AGENT_CALL
                 && r.status() == EffectStatus.COMMITTED).count() == 2, "the writer's call is committed too");
     }
 
-    /** Agents answering from their arguments, recording each dispatch. */
+    /** Agents answering from their arguments and the node they run on, recording each dispatch. */
     static final class Agents implements AgentTransport {
         final List<String> calls = new CopyOnWriteArrayList<>();
+        private final String node;
+
+        Agents(String node) {
+            this.node = node;
+        }
 
         @Override
         public AgentResult send(String agentName, String skill, Map<String, Object> args) {
             calls.add(agentName);
             var text = agentName.equals("writer-agent")
                     ? "report on " + args.get("research")
-                    : agentName + " answered '" + args.get("q") + "'";
+                    : agentName + " answered '" + args.get("q") + "' on " + node;
             return new AgentResult(agentName, skill, text, Map.of(), Duration.ZERO, true);
         }
 
