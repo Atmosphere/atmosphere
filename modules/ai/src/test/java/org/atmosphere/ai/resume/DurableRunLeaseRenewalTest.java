@@ -37,6 +37,7 @@ import java.util.function.BooleanSupplier;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -135,6 +136,41 @@ class DurableRunLeaseRenewalTest {
         var renewals = journal.renewals.get();
         assertFalse(tickerResume.ticks.get(0).getAsBoolean());
         assertEquals(renewals, journal.renewals.get());
+    }
+
+    @Test
+    void anAdminResumeWhoseEndpointCannotBeResolvedGivesTheLeaseBack() {
+        drive(nodeA);
+        clock.advance(TTL.plusSeconds(1)); // node-a died
+        var tickerB = new ManualTicker();
+        var spineB = spine("node-b", tickerB, true);
+        var resumer = new DurableRunResumer(spineB, path -> {
+            throw new IllegalStateException("endpoint registry unavailable");
+        });
+
+        assertThrows(IllegalStateException.class, () -> resumer.resumeAsAdmin(RUN, new RunSession()));
+
+        assertEquals(1, tickerB.ticks.size());
+        assertEquals(1, tickerB.stops.get(), "the resume's renewal stops");
+        assertEquals(0, journal.terminals.get(), "the run is not finished");
+        assertTrue(journal.claimLease(RUN, "node-c", TTL), "and its lease is free again");
+    }
+
+    @Test
+    void anAdminResumeWhoseToolsCannotBeListedGivesTheLeaseBack() {
+        drive(nodeA);
+        clock.advance(TTL.plusSeconds(1));
+        var tickerB = new ManualTicker();
+        var spineB = spine("node-b", tickerB, true);
+        var resumer = new DurableRunResumer(spineB, path -> Optional.of(
+                new ResumableEndpointRegistry.EndpointContext(null, () -> {
+                    throw new IllegalStateException("tool provider failed");
+                })));
+
+        assertThrows(IllegalStateException.class, () -> resumer.resumeAsAdmin(RUN, new RunSession()));
+
+        assertEquals(1, tickerB.stops.get());
+        assertTrue(journal.claimLease(RUN, "node-c", TTL));
     }
 
     @Test
