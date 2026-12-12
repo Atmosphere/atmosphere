@@ -92,6 +92,7 @@ export class FetchEventSource {
     if (this.readyState === FetchEventSource.CLOSED) return;
 
     this._abortController = new AbortController();
+    const { signal } = this._abortController;
     const headers: Record<string, string> = {
       'Accept': 'text/event-stream',
       'Cache-Control': 'no-cache',
@@ -105,9 +106,17 @@ export class FetchEventSource {
         method: 'GET',
         headers,
         credentials: this.withCredentials ? 'include' : 'same-origin',
-        signal: this._abortController.signal,
+        signal,
       });
 
+      // close() may run after fetch resolves but before this continuation.
+      if (signal.aborted) return;
+      // EventSource uses HTTP 204 to tell the client to stop reconnecting.
+      if (response.status === 204) {
+        this.close();
+        this._dispatch('error', new Event('error'));
+        return;
+      }
       if (!response.ok) {
         this._dispatchError();
         return;
@@ -115,6 +124,7 @@ export class FetchEventSource {
 
       this.readyState = FetchEventSource.OPEN;
       this._dispatch('open', new Event('open'));
+      if (signal.aborted) return;
 
       if (response.body && typeof response.body.getReader === 'function') {
         await this._readStream(response.body);
@@ -134,7 +144,7 @@ export class FetchEventSource {
     let buffer = '';
 
     try {
-      while (true) {
+      while (this.readyState !== FetchEventSource.CLOSED) {
         const { done, value } = await reader.read();
         if (done) break;
         if (this.readyState === FetchEventSource.CLOSED) break;
@@ -185,6 +195,7 @@ export class FetchEventSource {
     const remainder = blocks.pop() ?? '';
 
     for (const block of blocks) {
+      if (this.readyState === FetchEventSource.CLOSED) break;
       if (!block.trim()) continue;
       this._parseEvent(block);
     }
@@ -257,6 +268,7 @@ export class FetchEventSource {
   }
 
   private _dispatchError(): void {
+    if (this._abortController === null) return;
     this.readyState = FetchEventSource.CLOSED;
     this._dispatch('error', new Event('error'));
     this._scheduleReconnect();
