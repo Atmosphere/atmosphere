@@ -55,6 +55,7 @@ public final class DurableRunContext {
     private final Duration leaseTtl;
     private final Map<String, AtomicInteger> occurrences = new ConcurrentHashMap<>();
     private volatile boolean leaseLost;
+    private volatile boolean ended;
 
     /** The lease time of a scope built without one: the default of {@link DurableRunConfig}. */
     public static final Duration DEFAULT_LEASE_TTL = DurableRunConfig.disabled().leaseTtl();
@@ -186,6 +187,22 @@ public final class DurableRunContext {
         }
         leaseLost = true;
         return false;
+    }
+
+    /**
+     * Mark this drive ended: the spine finished it or gave its lease back
+     * ({@link DurableRunSpine#completeDrive}, {@link DurableRunSpine#releaseDrive}).
+     * A step that ends after that (an asynchronous branch the body did not wait
+     * for to be recorded) finds the run released, and possibly removed; that is
+     * the drive's own end, not a takeover.
+     */
+    public void markEnded() {
+        ended = true;
+    }
+
+    /** Whether the spine ended this drive ({@link #markEnded()}). */
+    public boolean ended() {
+        return ended;
     }
 
     /**

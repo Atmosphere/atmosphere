@@ -15,9 +15,14 @@
  */
 package org.atmosphere.coordinator.fleet;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.atmosphere.ai.AiEvent;
 import org.atmosphere.ai.StreamingSession;
+import org.atmosphere.ai.resume.DurableRunConfig;
 import org.atmosphere.ai.resume.DurableRunContext;
+import org.atmosphere.ai.resume.DurableRunSpine;
 import org.atmosphere.ai.resume.EffectKeys;
 import org.atmosphere.ai.resume.EffectKind;
 import org.atmosphere.ai.resume.EffectRecord;
@@ -29,6 +34,7 @@ import org.atmosphere.coordinator.transport.AgentTransport;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -489,6 +495,43 @@ class DurableTurnFleetTest {
         assertEquals("node-b:c:1", DurableTurnFleet.decode(committed.get(0).resultPayload()).text(),
                 "the record is the result node-b's turn saw and built on");
         assertEquals("node-b:c:1", seenByB.get().text());
+    }
+
+    @Test
+    void aStepThatEndsAfterItsDriveEndedIsNotRecordedAndIsNoWarning() throws Exception {
+        var spine = new DurableRunSpine(journal, new DurableRunConfig(true, Duration.ofMinutes(5), false), "node-a");
+        var context = spine.beginDrive(RUN, "alice", null).orElseThrow();
+        var agents = new Agents();
+        var started = new CountDownLatch(1);
+        var held = new CountDownLatch(1);
+        toRelease.add(held);
+        agents.started.put("a", started);
+        agents.blocked.put("a", held);
+        var turn = fleetOf(agents, "a").forTurn(sessionOf(context, new ArrayList<>()));
+        var pending = turn.agent("a").callAsync("s", Map.of());
+        assertTrue(started.await(10, TimeUnit.SECONDS));
+
+        var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(DurableTurnFleet.class);
+        var level = logger.getLevel();
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.DEBUG);
+        try {
+            // The body returned without waiting for the call to be recorded: its drive completes first.
+            spine.completeDrive(context, true);
+            held.countDown();
+            assertTrue(pending.get(10, TimeUnit.SECONDS).success());
+            awaitThat(() -> appender.list.stream().anyMatch(e -> e.getLevel() == Level.DEBUG
+                    && e.getFormattedMessage().contains("ended after its drive ended")),
+                    "the late end is noted at DEBUG");
+            assertTrue(appender.list.stream().noneMatch(e -> e.getLevel().isGreaterOrEqual(Level.WARN)),
+                    "a run that completed is no lost lease: " + appender.list);
+        } finally {
+            logger.detachAppender(appender);
+            logger.setLevel(level);
+        }
+        assertTrue(journal.fold(RUN).isEmpty(), "the finished run is not recreated");
     }
 
     /** A clock the test moves by hand, so lease expiry is deterministic. */

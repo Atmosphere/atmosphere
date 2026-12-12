@@ -479,6 +479,11 @@ final class DurableTurnFleet implements AgentFleet {
             }
             journal.commit(runId, step.key(), payload);
         } catch (RuntimeException e) {
+            if (context.ended()) {
+                logger.debug("Durable run {}: agent '{}' skill '{}' ended after its drive ended; not recorded",
+                        runId, step.agentName(), step.skill(), e);
+                return;
+            }
             // The call stands; only its record is lost, so a resume runs it again.
             logger.warn("Durable run {}: the end of agent '{}' skill '{}' could not be recorded ({}); "
                     + "a resume will call it again", runId, step.agentName(), step.skill(), e.toString());
@@ -508,6 +513,12 @@ final class DurableTurnFleet implements AgentFleet {
         if (context.renewLease(context.leaseTtl())) {
             return true;
         }
+        if (context.ended()) {
+            // The body ended its drive before this step ended: the run is released, not taken over.
+            logger.debug("Durable run {}: agent '{}' skill '{}' ended after its drive ended; not recorded",
+                    context.runId(), step.agentName(), step.skill());
+            return false;
+        }
         logger.warn("Durable run {}: this drive lost the run's lease while agent '{}' skill '{}' ran; "
                 + "its end is not recorded, the node holding the run records it",
                 context.runId(), step.agentName(), step.skill());
@@ -520,6 +531,13 @@ final class DurableTurnFleet implements AgentFleet {
      * completed it with a successful result ({@code outer.complete(r) &&
      * r.success()}), so a handle cancelled first (a superseded gather branch)
      * is never committed. A cancel of the handle reaches the dispatched call.
+     *
+     * <p>The handle completes before the step is recorded, on the thread that
+     * ended the call, since whoever completes it first owns the step. Unlike
+     * {@link DurableAgentProxy#call}, which records first and then returns, a
+     * caller can see the result of {@code callAsync} or a fan-out branch while
+     * it is not yet committed: a body that ends right after joining it may end
+     * its drive first, and the step is then not recorded (logged at DEBUG).</p>
      */
     AgentExecution settleOnEnd(Step step, AgentExecution execution) {
         return switch (execution) {

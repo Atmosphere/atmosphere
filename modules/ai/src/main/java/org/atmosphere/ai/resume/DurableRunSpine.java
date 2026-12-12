@@ -161,6 +161,7 @@ public final class DurableRunSpine {
      */
     public void completeDrive(DurableRunContext context, boolean success) {
         Objects.requireNonNull(context, "context");
+        context.markEnded();
         var runId = context.runId();
         try {
             journal.markTerminal(runId, success ? EffectStatus.COMMITTED : EffectStatus.FAILED);
@@ -187,6 +188,7 @@ public final class DurableRunSpine {
      */
     public void releaseDrive(DurableRunContext context) {
         Objects.requireNonNull(context, "context");
+        context.markEnded();
         journal.releaseLease(context.runId(), context.owner());
         logger.debug("Durable run {}: lease released, run left resumable", context.runId());
     }
