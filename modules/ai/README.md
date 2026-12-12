@@ -525,9 +525,9 @@ the application's shutdown removes it. Each application in a JVM has its own rel
 ## Durable Agent Runs (deterministic replay)
 
 A Temporal/DBOS-style effect journal records what a run *did* so it can be
-re-driven deterministically after a crash — committed LLM rounds and tool calls
-replay from the journal (zero provider HTTP, side effects run at most once);
-only the uncommitted tail executes live.
+re-driven deterministically after a crash — committed model turns, LLM rounds and
+tool calls replay from the journal (zero provider HTTP, side effects run at most
+once); only the uncommitted tail executes live.
 
 **Off by default** — turning it on is an explicit opt-in (Correctness Invariant
 #6). Spring Boot:
@@ -563,16 +563,78 @@ the `@Prompt` body dispatches. From there:
   kept under) before the body runs, on every runtime. A multi-modal prompt, or
   one over 1 MiB of UTF-8, is not recorded, nor is a prompt the journal rejects
   at its per-run cap (logged at WARN); such a run has no prompt to resume from;
+- each model turn (`MODEL_TURN`: one `session.stream(...)` of the `@Prompt` body,
+  whichever runtime answers it) is recorded at the runtime dispatch, see *Model
+  turns* below;
 - the cross-runtime tool memo in `ToolExecutionHelper.executeWithApproval` records
   every tool call (so **all** runtimes get crash-safe, replayed tool execution);
-- the BuiltIn `OpenAiCompatibleClient` records each LLM round (deep round replay
-  is BuiltIn-spine only — framework runtimes get tool replay, and their rounds
-  re-run live on resume);
+- the BuiltIn `OpenAiCompatibleClient` records each LLM round of a turn, keyed by
+  the turn's ordinal in the run and its round (the first turn's rounds keep the
+  keys they had before turns were counted, so journals written then still
+  replay). This replays the rounds of a turn that never committed, a crash in the
+  middle of its tool loop; on other runtimes such a turn runs again live, its
+  committed tool calls replayed;
 - the run principal is bound into each tool effect's digest, so a re-drive under a
   different principal re-executes live rather than inheriting another principal's
   recorded — possibly human-approved — tool outcome (Invariant #6);
 - a `@Coordinator`'s fleet records each call it delegates to an agent
   (`AGENT_CALL`, `atmosphere-coordinator`), see below.
+
+**Model turns.** `AiStreamingSession` (the `@AiEndpoint`, `@Agent` and
+`@Coordinator` path) wraps the session the runtime writes a turn on in a recorder
+(`ModelTurnRecorder`): every frame the runtime streams (text, events, metadata,
+confidence, tool-call deltas, progress, the terminal `complete`) is recorded in
+order, and the turn is committed (`ModelTurnMemo`) only when the runtime returned,
+the session did not error and the turn was not cancelled; any other end marks it
+failed, so a resume never replays a partial turn. When a resumed `@Prompt` body
+streams a turn its run committed, for the same model, message and principal, the
+recorded frames are written on the turn's decorated session, as a response-cache
+hit is, and the runtime is not called: the guardrails, output decorators,
+memory, metrics and lineage layers of the turn see the replayed frames as they
+saw the live ones. Token usage is not recorded, so a replayed turn reports and
+charges none.
+
+- Each turn that reaches the runtime dispatch takes the next ordinal of its run,
+  before the response cache is consulted, so the same turns count on a first
+  drive and on a resume. A committed turn recorded for another model, message or
+  principal (a body whose turns changed between drives) is not replayed: the
+  turn runs live, is not recorded, and its record is kept, logged at WARN.
+- A replayed turn runs none of its tool calls, approvals or agent calls, so the
+  record keeps how far the turn moved the run's step cursors and a replay moves
+  them the same way: a later live call of the same tool with the same arguments
+  is its next occurrence and runs.
+- Not recorded, so run live again on resume: a turn larger than 1 MiB encoded
+  (`ModelTurnMemo.MAX_TURN_BYTES`), a turn past the run's 16 MiB of model-turn
+  records (`MAX_RUN_BYTES`; a resumed drive counts what the run committed
+  before), a turn with binary content, an approval request, a handoff, an error
+  event, a frame that does not decode back to the same value (an object of
+  another type than JSON maps, lists, strings, numbers and booleans in a metadata
+  value, tool result or event, or a `long` that decodes as an `int`), and any
+  turn the journal rejects at its per-run cap or whose drive no longer holds the
+  run's lease. The rejection, and a lease lost before the turn starts, are
+  logged at WARN; the size limits and the other refusals at DEBUG.
+- **The raw model output is stored at rest.** The record is taken before the
+  guardrails and output filters (a response guardrail that blocks text, a
+  redaction filter) see it, so a turn a guardrail let through but a filter
+  redacted on the wire is in the journal unredacted. The replay goes back
+  through the guardrails and decorators, so a client never receives through it
+  what they would have kept from it (a guardrail added after the crash applies
+  to the replay). It is recorded only under the durable-runs opt-in. The bundled
+  SQLite effect journal stores every payload (prompt seeds, LLM rounds, tool
+  results, model turns) in clear: the checkpoint store's `CheckpointCipher` does
+  not apply to the effect journal. Protect the journal file as you protect the
+  conversation memory, or supply an `EffectJournal` that encrypts.
+- The turns are recorded on `AiPipeline` too, with the same steps, when the
+  session it is given carries a run's durable scope. None of the bundled
+  pipeline callers (A2A, AG-UI, channels, batch jobs, the OpenAI-compatible
+  endpoint, in-process agents) hands it such a session today, so in a deployed
+  application model turns are recorded on the `AiStreamingSession` path only.
+- A turn commits when its model call ends, before the `@Prompt` body returns:
+  for a body making one model call, a committed turn is replayed when the node
+  dies after that call and before the run's end, or when a finished run that
+  kept its history is re-driven (below). A body making several model calls, or
+  a coordinator's delegations around them, keeps every turn committed before
+  the crash.
 
 **Coordinator agent calls.** The `AgentFleet` a `@Prompt` turn of a durable run
 receives (`AgentFleet.forTurn`) is wrapped outermost by a durable layer, above
@@ -663,11 +725,12 @@ What a resume runs depends on what was recorded and how it was reached:
   request's `conversationId`, and the agent filesystem and plans its tools keep)
   with the conversation memory read and written under the first drive's key.
   This covers a run that crashed before its
-  first model call. On runtimes other than BuiltIn the model calls run again live
-  (only BuiltIn records its LLM rounds), so the model may ask for other tools than
-  the first drive did: a tool call with the same tool and arguments as a
-  committed one replays its recorded result, any other runs. When both seeds
-  exist the body is preferred to the BuiltIn request seed. The re-driven reply
+  first model call. A model turn the first drive committed is replayed on every
+  runtime; one it did not commit runs again (on BuiltIn its committed LLM rounds
+  replay, on other runtimes the model is called again live, so it may ask for
+  other tools than the first drive did: a tool call with the same tool and
+  arguments as a committed one replays its recorded result, any other runs).
+  When both seeds exist the body is preferred to the BuiltIn request seed. The re-driven reply
   goes to the reconnecting client only, also on a `broadcastReply` endpoint.
 - **Reconnect or admin, BuiltIn `RUN_INPUT` seed only** (or a body re-drive that
   declined): the runtime is re-driven from the recorded request, as before.
@@ -689,9 +752,19 @@ session's end) or the re-driver fails.
 The journal does not tell a run that crashed from one that ended and kept its
 history (a failed run, or any run with `retain-on-success=true`): once the run
 registry has forgotten such a run (after its TTL, or a restart), a reconnect
-carrying its id resumes it, and its body runs again and writes its turn to
-memory again. A run whose first attempt ended in an error already wrote its user
-turn to memory, so a resume of it writes that turn a second time.
+carrying its id resumes it, and its body runs again. Its committed model turns
+are replayed, so the model is not called again for them, nor are their tools
+or agent calls (`ModelTurnRedriveTest`); what is not closed:
+
+- the body itself runs again, so what it does outside model turns, tool calls
+  and fleet calls runs again;
+- each replayed turn passes through the memory-capturing layer like a live one,
+  so its user and assistant messages are written to the conversation memory a
+  second time, and the client that reconnected receives the replayed answer;
+- a failed run committed none of its failed turns: they run again live, and a
+  run whose first attempt ended in an error already wrote its user turn to
+  memory, so a resume of it writes that turn a second time;
+- a turn the journal did not record (see *Model turns*) runs again live.
 
 **A run id the client mints.** A page reloaded before the server's `X-Atmosphere-Run-Id`
 frame reached it — or before the server even received the prompt — has no id to
@@ -745,9 +818,19 @@ Quarkus integrations no longer install into them.
 > **Framework parity:** Spring Boot 4 and 3 (autoconfig + bundled SQLite, with the
 > approval-expiry backstop beside it on both) and Quarkus 3 and 4
 > (`AtmosphereDurableRunsProducer` registered by a `@BuildStep`, built on
-> `StartupEvent` and installed on the application once its servlet is up) ship enablement. The cross-runtime *runtime* matrix (tool memo
+> `StartupEvent` and installed on the application once its servlet is up) ship enablement. The cross-runtime *runtime* matrix (model-turn and tool memo
 > across all runtimes, BuiltIn round replay) is framework-agnostic and shared by
 > both.
+
+**What an application records** is logged once at INFO when it has started and
+its durable runs are on (`DurableRuns`): the journal, whether it is
+crash-durable, and the steps of each deployed endpoint, as the endpoint wired
+them, for example
+`Durable runs on (journal sqlite, crash-durable): steps recorded per endpoint {/chat=[RUN_INPUT, PROMPT_INPUT, LLM_ROUND, TOOL_CALL, APPROVAL, MODEL_TURN], /fleet=[PROMPT_INPUT, TOOL_CALL, APPROVAL, AGENT_CALL, MODEL_TURN]}`.
+`LLM_ROUND` and `RUN_INPUT` are listed for an endpoint on the BuiltIn runtime
+only, `AGENT_CALL` for one whose `@Prompt` method receives a coordinator's
+`AgentFleet`. An endpoint deployed after that line is logged on its own line.
+Nothing is logged while durable runs are off.
 
 ## Session Tape & Replay
 
