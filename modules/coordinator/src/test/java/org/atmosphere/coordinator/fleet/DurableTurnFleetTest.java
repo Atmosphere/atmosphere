@@ -517,12 +517,22 @@ class DurableTurnFleetTest {
     }
 
     @Test
-    void aResumedGatherItsReplayedBranchesDoNotSatisfyDispatchesTheOthers() {
+    void aResumedGatherItsReplayedBranchesDoNotSatisfyDispatchesTheOthers() throws Exception {
         var first = new Agents();
         first.failing = "b";
+        // b fails only once a is committed: a failed branch ends Gather.all() and supersedes the
+        // branches still running, so a b that fails first would leave a uncommitted.
+        var releaseB = new CountDownLatch(1);
+        first.blocked.put("b", releaseB);
         var turn = fleetOf(first, "a", "b").forTurn(sessionOf(firstDrive("alice"), new ArrayList<>()));
-        assertFalse(turn.parallel(Gather.all(), turn.call("a", "s", Map.of()), turn.call("b", "s", Map.of()))
-                .satisfied());
+        var outcome = new java.util.concurrent.atomic.AtomicReference<Gathered>();
+        var gather = Thread.startVirtualThread(() -> outcome.set(turn.parallel(Gather.all(),
+                turn.call("a", "s", Map.of()), turn.call("b", "s", Map.of()))));
+        var aKey = EffectKeys.step(RUN, EffectKind.AGENT_CALL, "a\0s\0{}", 0);
+        awaitThat(() -> journal.lookupCommitted(RUN, aKey).isPresent(), "a committed");
+        releaseB.countDown();
+        assertTrue(gather.join(Duration.ofSeconds(10)));
+        assertFalse(outcome.get().satisfied());
 
         var again = new Agents();
         var resumed = fleetOf(again, "a", "b").forTurn(sessionOf(resume("alice"), new ArrayList<>()));
