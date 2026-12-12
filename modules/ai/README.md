@@ -832,14 +832,19 @@ Quarkus integrations no longer install into them.
 > across all runtimes, BuiltIn round replay) is framework-agnostic and shared by
 > both.
 
-**What an application records** is logged once at INFO when it has started and
+**What an application can record** is logged once at INFO when it has started and
 its durable runs are on (`DurableRuns`): the journal, whether it is
-crash-durable, and the steps of each deployed endpoint, as the endpoint wired
-them, for example
-`Durable runs on (journal sqlite, crash-durable): steps recorded per endpoint {/chat=[RUN_INPUT, PROMPT_INPUT, LLM_ROUND, TOOL_CALL, APPROVAL, MODEL_TURN], /fleet=[PROMPT_INPUT, TOOL_CALL, APPROVAL, AGENT_CALL, MODEL_TURN]}`.
+crash-durable, and the steps each deployed endpoint can record, as the endpoint
+wired them, for example
+`Durable runs on (journal sqlite, crash-durable): steps each endpoint can record {/chat=[RUN_INPUT, PROMPT_INPUT, LLM_ROUND, TOOL_CALL, APPROVAL, MODEL_TURN], /fleet=[PROMPT_INPUT, TOOL_CALL, APPROVAL, AGENT_CALL, MODEL_TURN]}`.
 `LLM_ROUND` and `RUN_INPUT` are listed for an endpoint on the BuiltIn runtime
-only, `AGENT_CALL` for one whose `@Prompt` method receives a coordinator's
-`AgentFleet`. An endpoint deployed after that line is logged on its own line.
+only (recorded when its calls go through the OpenAI-compatible client),
+`AGENT_CALL` for one whose `@Prompt` method receives a coordinator's
+`AgentFleet`. `TOOL_CALL` and `APPROVAL` are listed for every endpoint: its
+tools come from a registry that can change while it runs, or from an
+interceptor, and an approval is recorded only for a tool that requires one. A
+listed step is one the endpoint's runs can record, not one they did. An endpoint
+deployed after that line is logged on its own line.
 Nothing is logged while durable runs are off.
 
 ## Session Tape & Replay

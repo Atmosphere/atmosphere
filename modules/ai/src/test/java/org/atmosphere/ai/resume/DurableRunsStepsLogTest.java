@@ -40,8 +40,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * An application logs, once it started, the steps its durable runs record, per
- * endpoint, as its endpoints wired them (Correctness Invariant #5): LLM rounds
+ * An application logs, once it started, the steps its durable runs can record,
+ * per endpoint, as its endpoints wired them (Correctness Invariant #5): LLM rounds
  * only on a BuiltIn endpoint, agent calls only where the {@code @Prompt}
  * method receives a turn-scoped injectable that records them, and nothing when
  * durable runs are off.
@@ -81,6 +81,8 @@ class DurableRunsStepsLogTest {
         assertEquals(1, lines.size(), "logged once: " + lines);
         var line = lines.get(0);
         assertTrue(line.contains("journal in-memory, in-memory, not crash-durable"), line);
+        assertTrue(line.contains("steps each endpoint can record {"),
+                "the steps listed are those an endpoint can record, not those it did: " + line);
         assertTrue(line.contains("/builtin=[RUN_INPUT, PROMPT_INPUT, LLM_ROUND, TOOL_CALL, APPROVAL, MODEL_TURN]"),
                 line);
         assertTrue(line.contains("/stub=[PROMPT_INPUT, TOOL_CALL, APPROVAL, MODEL_TURN]"), line);
@@ -101,7 +103,7 @@ class DurableRunsStepsLogTest {
 
         var late = appender.list.stream().map(ILoggingEvent::getFormattedMessage)
                 .filter(m -> m.startsWith("Durable runs: endpoint")).toList();
-        assertEquals(List.of("Durable runs: endpoint /late records [PROMPT_INPUT, TOOL_CALL, APPROVAL, MODEL_TURN]"),
+        assertEquals(List.of("Durable runs: endpoint /late can record [PROMPT_INPUT, TOOL_CALL, APPROVAL, MODEL_TURN]"),
                 late);
         assertEquals(1, lines().size(), "the startup line is not repeated");
     }

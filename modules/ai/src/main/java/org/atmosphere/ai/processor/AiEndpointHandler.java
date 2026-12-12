@@ -1023,12 +1023,14 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     }
 
     /**
-     * The steps a durable run of this endpoint records: its {@code @Prompt}
-     * input and model turns, and the tool calls and approvals of any runtime;
-     * the LLM rounds and request seed only on the BuiltIn runtime, whose
-     * client records them; and what a turn-scoped injectable its
-     * {@code @Prompt} method receives records (a coordinator's fleet: its
-     * agent calls).
+     * The steps a durable run of this endpoint can record: its {@code @Prompt}
+     * input and model turns; the tool calls and approvals of any runtime, as
+     * tools reach a turn from a registry that changes while the endpoint runs
+     * or from an interceptor, and an approval only for a tool that requires
+     * one; the LLM rounds and request seed only on the BuiltIn runtime, when
+     * its calls go through the OpenAI-compatible client, which records them;
+     * and what a turn-scoped injectable its {@code @Prompt}
+     * method receives records (a coordinator's fleet: its agent calls).
      */
     private java.util.Set<org.atmosphere.ai.resume.EffectKind> durableSteps() {
         var steps = java.util.EnumSet.of(org.atmosphere.ai.resume.EffectKind.PROMPT_INPUT,
