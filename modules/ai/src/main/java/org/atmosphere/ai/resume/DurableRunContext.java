@@ -56,6 +56,7 @@ public final class DurableRunContext {
     private final Duration leaseTtl;
     private final Map<String, AtomicInteger> occurrences = new ConcurrentHashMap<>();
     private final AtomicLong modelTurnBytes = new AtomicLong();
+    private Map<String, String> modelTurnDigests;
     private volatile int modelTurn;
     private volatile boolean leaseLost;
     private volatile boolean ended;
@@ -364,6 +365,35 @@ public final class DurableRunContext {
     /** The bytes of model-turn records this run holds, as far as this scope knows. */
     public long modelTurnBytes() {
         return modelTurnBytes.get();
+    }
+
+    /**
+     * The request digest the {@link EffectKind#MODEL_TURN} record under
+     * {@code key} was appended with, committed or not, or {@code null} when the
+     * run holds none. The run's model-turn records are read from the journal
+     * once per scope, on the first call; the ones this scope appends are
+     * noted ({@link #noteModelTurn}), the drive holding the run's lease.
+     *
+     * @throws RuntimeException when the journal cannot be read
+     */
+    public synchronized String modelTurnDigest(String key) {
+        if (modelTurnDigests == null) {
+            var digests = new java.util.HashMap<String, String>();
+            for (var effect : journal.fold(runId)) {
+                if (effect.kind() == EffectKind.MODEL_TURN) {
+                    digests.put(effect.idempotencyKey(), effect.requestDigest());
+                }
+            }
+            modelTurnDigests = digests;
+        }
+        return modelTurnDigests.get(key);
+    }
+
+    /** Note the {@link EffectKind#MODEL_TURN} record this scope appended under {@code key}. */
+    public synchronized void noteModelTurn(String key, String requestDigest) {
+        if (modelTurnDigests != null) {
+            modelTurnDigests.putIfAbsent(key, requestDigest);
+        }
     }
 
     /** Seed the model-turn byte count of a resumed run with what it committed before. */

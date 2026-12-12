@@ -138,8 +138,8 @@ public final class ModelTurnMemo {
      * The session the runtime writes the turn on: {@code target} wrapped in a
      * {@link ModelTurnRecorder} with the turn recorded pending, or
      * {@code target} itself when the turn is not recorded (the journal rejects
-     * it, the drive lost its lease, or {@link #replay()} found a record for
-     * another request).
+     * it, the drive lost its lease, or the run holds a record of the turn,
+     * committed or not, for another request).
      */
     public StreamingSession record(StreamingSession target) {
         if (!recordable || pending) {
@@ -152,7 +152,17 @@ public final class ModelTurnMemo {
                         + "and is not recorded", runId, ordinal);
                 return target;
             }
+            // A record of this turn the run holds already, committed or not,
+            // keeps the request it was appended for: a turn of another request
+            // committed under it would be replayed for that request.
+            var recorded = context.modelTurnDigest(key);
+            if (recorded != null && !recorded.equals(digest)) {
+                logger.warn("Durable run {}: model turn {} was recorded for another request; it runs live "
+                        + "and is not recorded", runId, ordinal);
+                return target;
+            }
             context.journal().appendPending(runId, EffectKind.MODEL_TURN, key, digest);
+            context.noteModelTurn(key, digest);
         } catch (RejectedExecutionException e) {
             logger.warn("Durable run {}: the journal rejected model turn {} ({}); it runs live and is not "
                     + "recorded", runId, ordinal, e.getMessage());

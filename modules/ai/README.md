@@ -596,9 +596,12 @@ charges none.
 
 - Each turn that reaches the runtime dispatch takes the next ordinal of its run,
   before the response cache is consulted, so the same turns count on a first
-  drive and on a resume. A committed turn recorded for another model, message or
-  principal (a body whose turns changed between drives) is not replayed: the
-  turn runs live, is not recorded, and its record is kept, logged at WARN.
+  drive and on a resume. A turn the run recorded for another model, message or
+  principal (a body whose turns changed between drives), committed, pending
+  after a crash or failed, is not replayed and its record is not reused: the
+  turn runs live, is not recorded, and the record is kept, logged at WARN, so
+  that turn of the run runs live on every later drive. A drive reads the run's
+  model-turn records once, at the first turn it records.
 - A replayed turn runs none of its tool calls, approvals or agent calls, so the
   record keeps how far the turn moved the run's step cursors and a replay moves
   them the same way: a later live call of the same tool with the same arguments

@@ -95,6 +95,59 @@ class ModelTurnSqliteJournalTest {
         }
     }
 
+    /**
+     * A turn whose drive failed keeps, in SQLite too, the request it was
+     * recorded for: a resume after a restart that sends another message runs
+     * live without committing that answer under the failed record, so a later
+     * drive sending the first message is not answered with it.
+     */
+    @Test
+    void aFailedTurnReDrivenWithAnotherMessageIsNotCommittedUnderTheFirstRequest() {
+        var path = tempDir.resolve("runs.db");
+        var config = new DurableRunConfig(true, Duration.ofMinutes(5), true);
+        var runtime = new EchoRuntime(1);
+        var key = EffectKeys.modelTurn(RUN, 0);
+
+        try (var journal = new SqliteEffectJournal(path)) {
+            var spine = new DurableRunSpine(journal, config, "node-a");
+            var first = spine.beginDrive(RUN, USER, "/chat").orElseThrow();
+            spine.recordPromptInput(first, new EffectRecord.PromptSeed("hi", "m", "c", USER, "/chat", null, null));
+            try {
+                pipeline(runtime).execute("client-1", "what time is it?", new ScopedSink(first));
+            } catch (RuntimeException expected) {
+                // The pipeline rethrows what failed its turn.
+            }
+            assertEquals(EffectStatus.FAILED, modelTurn(journal, key).status());
+            journal.releaseLease(RUN, "node-a");
+        }
+
+        try (var reopened = new SqliteEffectJournal(path)) {
+            var spine = new DurableRunSpine(reopened, config, "node-b");
+            var resumed = assertInstanceOf(DurableRunSpine.ResumeOutcome.Resume.class,
+                    spine.beginResume(RUN, USER)).context();
+            var other = new ScopedSink(resumed);
+            pipeline(runtime).execute("client-1", "what day is it?", other);
+            assertEquals("answer to what day is it?", other.text.toString());
+            var record = modelTurn(reopened, key);
+            assertEquals(EffectStatus.FAILED, record.status(),
+                    "the answer to another message is not committed under the failed turn's record");
+            assertEquals(EffectKeys.sha256Hex("model", "what time is it?", USER), record.requestDigest());
+
+            reopened.releaseLease(RUN, "node-b");
+            var again = new ScopedSink(assertInstanceOf(DurableRunSpine.ResumeOutcome.Resume.class,
+                    new DurableRunSpine(reopened, config, "node-c").beginResume(RUN, USER)).context());
+            pipeline(runtime).execute("client-1", "what time is it?", again);
+            assertEquals(3, runtime.calls.get(), "the first message is not answered from another one's record");
+            assertEquals("answer to what time is it?", again.text.toString());
+        }
+    }
+
+    private static EffectRecord modelTurn(SqliteEffectJournal journal, String key) {
+        return journal.fold(RUN).stream()
+                .filter(e -> e.kind() == EffectKind.MODEL_TURN && e.idempotencyKey().equals(key))
+                .findFirst().orElseThrow();
+    }
+
     private static AiPipeline pipeline(AgentRuntime runtime) {
         return new AiPipeline(runtime, "sys", "model", null, null, List.of(), List.of(), AiMetrics.NOOP);
     }
@@ -135,6 +188,46 @@ class ModelTurnSqliteJournalTest {
             for (int i = 0; i < times; i++) {
                 session.send(chunk);
             }
+            session.complete();
+        }
+    }
+
+    /** Answers with the message it is sent, after failing its first {@code failures} calls. */
+    private static final class EchoRuntime implements AgentRuntime {
+        private final AtomicInteger failures;
+        final AtomicInteger calls = new AtomicInteger();
+
+        EchoRuntime(int failures) {
+            this.failures = new AtomicInteger(failures);
+        }
+
+        @Override
+        public String name() {
+            return "echo";
+        }
+
+        @Override
+        public boolean isAvailable() {
+            return true;
+        }
+
+        @Override
+        public int priority() {
+            return 0;
+        }
+
+        @Override
+        public void configure(AiConfig.LlmSettings settings) {
+        }
+
+        @Override
+        public void execute(AgentExecutionContext context, StreamingSession session) {
+            calls.incrementAndGet();
+            if (failures.getAndDecrement() > 0) {
+                session.error(new IllegalStateException("provider down"));
+                return;
+            }
+            session.send("answer to " + context.message());
             session.complete();
         }
     }

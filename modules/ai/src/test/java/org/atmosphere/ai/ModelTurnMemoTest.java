@@ -270,6 +270,55 @@ class ModelTurnMemoTest {
                 .resultPayload(), "the committed record is not overwritten");
     }
 
+    /**
+     * A turn whose first drive failed keeps its record under the request it
+     * was appended for: a resume sending another message runs live and does
+     * not commit its answer under that record, so a later drive sending the
+     * first message is not answered with it.
+     */
+    @ParameterizedTest
+    @EnumSource(Mode.class)
+    void aFailedTurnReDrivenWithAnotherMessageIsNotCommittedUnderTheFirstRequest(Mode mode) {
+        var failing = new AtomicInteger(1);
+        var runtime = new ScriptedRuntime((context, session) -> {
+            if (failing.getAndDecrement() > 0) {
+                session.error(new IllegalStateException("provider down"));
+                return;
+            }
+            session.send("answer to " + context.message());
+            session.complete();
+        });
+        turn(mode, firstDrive(), "what time is it?", runtime, List.of());
+        assertEquals(EffectStatus.FAILED, status(EffectKeys.modelTurn(RUN, 0)));
+
+        var other = turn(mode, resumeDrive(), "what day is it?", runtime, List.of());
+        assertEquals("answer to what day is it?", other.text());
+        assertEquals(EffectStatus.FAILED, status(EffectKeys.modelTurn(RUN, 0)),
+                "the answer to another message is not committed under the failed turn's record");
+
+        var again = turn(mode, resumeDrive(), "what time is it?", runtime, List.of());
+        assertEquals(3, runtime.calls.get(), "the first message is not answered from another one's record");
+        assertEquals("answer to what time is it?", again.text());
+    }
+
+    /** The same for a turn a crash left pending under another request. */
+    @ParameterizedTest
+    @EnumSource(Mode.class)
+    void aPendingTurnReDrivenWithAnotherMessageIsNotCommittedUnderTheFirstRequest(Mode mode) {
+        var key = EffectKeys.modelTurn(RUN, 0);
+        journal.appendPending(RUN, EffectKind.MODEL_TURN, key, EffectKeys.sha256Hex("model", "what time is it?", USER));
+        var runtime = new ScriptedRuntime((context, session) -> {
+            session.send("answer to " + context.message());
+            session.complete();
+        });
+
+        var other = turn(mode, resumeDrive(), "what day is it?", runtime, List.of());
+
+        assertEquals("answer to what day is it?", other.text());
+        assertEquals(EffectStatus.PENDING, status(key), "nothing is committed under the crashed turn's record");
+        assertTrue(journal.lookupCommitted(RUN, key).isEmpty());
+    }
+
     // -- fixture --
 
     private DurableRunContext firstDrive() {
