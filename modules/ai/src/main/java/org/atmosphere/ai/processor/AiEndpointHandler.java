@@ -1018,8 +1018,35 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                     () -> toolRegistry != null
                             ? java.util.List.copyOf(toolRegistry.allTools())
                             : java.util.List.of(),
-                    bodyRedriver);
+                    bodyRedriver, durableSteps());
         }
+    }
+
+    /**
+     * The steps a durable run of this endpoint records: its {@code @Prompt}
+     * input and model turns, and the tool calls and approvals of any runtime;
+     * the LLM rounds and request seed only on the BuiltIn runtime, whose
+     * client records them; and what a turn-scoped injectable its
+     * {@code @Prompt} method receives records (a coordinator's fleet: its
+     * agent calls).
+     */
+    private java.util.Set<org.atmosphere.ai.resume.EffectKind> durableSteps() {
+        var steps = java.util.EnumSet.of(org.atmosphere.ai.resume.EffectKind.PROMPT_INPUT,
+                org.atmosphere.ai.resume.EffectKind.MODEL_TURN,
+                org.atmosphere.ai.resume.EffectKind.TOOL_CALL,
+                org.atmosphere.ai.resume.EffectKind.APPROVAL);
+        if (runtime instanceof org.atmosphere.ai.llm.BuiltInAgentRuntime) {
+            steps.add(org.atmosphere.ai.resume.EffectKind.LLM_ROUND);
+            steps.add(org.atmosphere.ai.resume.EffectKind.RUN_INPUT);
+        }
+        if (promptMethod != null) {
+            for (var type : promptMethod.getParameterTypes()) {
+                if (injectables.get(type) instanceof org.atmosphere.ai.TurnScoped scoped) {
+                    steps.addAll(scoped.durableSteps());
+                }
+            }
+        }
+        return steps;
     }
 
     /**

@@ -229,6 +229,13 @@ class DurableTurnFleetTest {
     }
 
     @Test
+    void aFleetReportsTheAgentCallsItsDurableTurnsRecord() {
+        // What the application's startup log lists for an endpoint whose @Prompt receives the fleet.
+        assertEquals(java.util.Set.of(EffectKind.AGENT_CALL),
+                fleetOf(new Agents(), "a").durableSteps());
+    }
+
+    @Test
     void aReplayedCallKeepsItsResultAndMetadataAndIsReportedAsReplayed() {
         var first = new Agents();
         var turn = fleetOf(first, "a").forTurn(sessionOf(firstDrive("alice"), new ArrayList<>()));

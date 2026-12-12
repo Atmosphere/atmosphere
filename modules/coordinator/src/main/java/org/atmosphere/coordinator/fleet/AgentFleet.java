@@ -486,6 +486,16 @@ public interface AgentFleet extends org.atmosphere.ai.TurnScoped {
     }
 
     /**
+     * The fleet a durable turn receives ({@link #forTurn}) records each call
+     * it delegates as an {@link org.atmosphere.ai.resume.EffectKind#AGENT_CALL}
+     * step.
+     */
+    @Override
+    default java.util.Set<org.atmosphere.ai.resume.EffectKind> durableSteps() {
+        return java.util.Set.of(org.atmosphere.ai.resume.EffectKind.AGENT_CALL);
+    }
+
+    /**
      * Wrap this fleet with a {@link FleetInterceptor} that evaluates every
      * dispatch before it leaves the coordinator. Multiple interceptors
      * compose through chained calls — the most recently added runs last,

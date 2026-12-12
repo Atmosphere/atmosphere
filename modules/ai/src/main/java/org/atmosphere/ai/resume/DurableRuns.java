@@ -19,11 +19,17 @@ import org.atmosphere.ai.AgentRuntime;
 import org.atmosphere.ai.ApplicationProperties;
 import org.atmosphere.ai.tool.ToolDefinition;
 import org.atmosphere.cpr.AtmosphereConfig;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -48,12 +54,17 @@ import java.util.function.Supplier;
  */
 public final class DurableRuns {
 
+    private static final Logger logger = LoggerFactory.getLogger(DurableRuns.class);
+
     /** The configuration property that holds an application's durable-run state. */
     static final String PROPERTY = DurableRuns.class.getName();
 
     private final AtomicReference<DurableRunSpine> spine = new AtomicReference<>();
     private final ConcurrentHashMap<String, ResumableEndpointRegistry.EndpointContext> endpoints =
             new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Set<EffectKind>> endpointSteps = new ConcurrentHashMap<>();
+    private final AtomicBoolean started = new AtomicBoolean();
+    private final AtomicBoolean reported = new AtomicBoolean();
 
     private DurableRuns() {
     }
@@ -74,6 +85,9 @@ public final class DurableRuns {
             // The application's shutdown drops its spine and endpoints, not only
             // the published reference: a handler still holding it finds nothing.
             config.shutdownHook(created::clear);
+            // Once the application started (its endpoints deployed), it logs
+            // the steps its durable runs record (Correctness Invariant #5).
+            config.startupHook(framework -> created.started());
             return created;
         }, DurableRuns::clear).orElseGet(DurableRuns::new);
     }
@@ -90,6 +104,7 @@ public final class DurableRuns {
     /** Install the application's spine (the Spring or Quarkus durable-runs wiring). */
     public void install(DurableRunSpine installed) {
         spine.set(Objects.requireNonNull(installed, "spine"));
+        reportSteps();
     }
 
     /**
@@ -120,9 +135,37 @@ public final class DurableRuns {
      */
     public void registerEndpoint(String endpointPath, AgentRuntime runtime,
                                  Supplier<List<ToolDefinition>> tools, PromptRedriver redriver) {
+        registerEndpoint(endpointPath, runtime, tools, redriver, Set.of());
+    }
+
+    /**
+     * {@link #registerEndpoint(String, AgentRuntime, Supplier, PromptRedriver)}
+     * for an endpoint whose durable runs record {@code steps}: what the
+     * application's startup log reports for it.
+     *
+     * @param steps the step kinds the endpoint's runs record
+     */
+    public void registerEndpoint(String endpointPath, AgentRuntime runtime,
+                                 Supplier<List<ToolDefinition>> tools, PromptRedriver redriver,
+                                 Set<EffectKind> steps) {
         if (endpointPath != null && runtime != null && tools != null) {
             endpoints.put(endpointPath, new ResumableEndpointRegistry.EndpointContext(runtime, tools, redriver));
+            var recorded = steps == null || steps.isEmpty()
+                    ? EnumSet.noneOf(EffectKind.class) : EnumSet.copyOf(steps);
+            endpointSteps.put(endpointPath, recorded);
+            if (reported.get() && spine().enabled()) {
+                // Deployed after the application started: reported on its own.
+                logger.info("Durable runs: endpoint {} records {}", endpointPath, recorded);
+            }
         }
+    }
+
+    /**
+     * The step kinds the durable runs of each endpoint of this application
+     * record, by endpoint path, as their endpoints registered them.
+     */
+    public java.util.Map<String, Set<EffectKind>> steps() {
+        return java.util.Map.copyOf(endpointSteps);
     }
 
     /**
@@ -131,7 +174,13 @@ public final class DurableRuns {
      */
     public void removeEndpoint(String endpointPath, AgentRuntime runtime) {
         if (endpointPath != null) {
-            endpoints.computeIfPresent(endpointPath, (path, context) -> context.runtime() == runtime ? null : context);
+            endpoints.computeIfPresent(endpointPath, (path, context) -> {
+                if (context.runtime() != runtime) {
+                    return context;
+                }
+                endpointSteps.remove(path);
+                return null;
+            });
         }
     }
 
@@ -156,5 +205,30 @@ public final class DurableRuns {
     private void clear() {
         spine.set(null);
         endpoints.clear();
+        endpointSteps.clear();
+    }
+
+    /** The application started: its endpoints are deployed. */
+    private void started() {
+        started.set(true);
+        reportSteps();
+    }
+
+    /**
+     * Log, once, the steps this application's durable runs record: when it
+     * has started and its spine drives runs durably, whichever comes last
+     * (Spring installs the spine before the application starts, Quarkus
+     * after). Nothing is logged while durable runs are off.
+     */
+    private void reportSteps() {
+        var current = spine();
+        if (!started.get() || !current.enabled() || !reported.compareAndSet(false, true)) {
+            return;
+        }
+        var journal = current.journal();
+        var byEndpoint = new TreeMap<String, Set<EffectKind>>(endpointSteps);
+        logger.info("Durable runs on (journal {}, {}): {}", journal.name(),
+                journal.durable() ? "crash-durable" : "in-memory, not crash-durable",
+                byEndpoint.isEmpty() ? "no durable endpoint deployed" : "steps recorded per endpoint " + byEndpoint);
     }
 }
