@@ -449,7 +449,9 @@ final class DurableTurnFleet implements AgentFleet {
 
     /**
      * Records the end of a dispatched step whose result is the one its caller
-     * sees: committed when successful, marked failed otherwise.
+     * sees: committed when successful, marked failed otherwise. Nothing is
+     * recorded once this drive no longer holds the run's lease: the node that
+     * took the run over owns its record, and may be running the same step.
      */
     void settle(Step step, AgentResult result) {
         if (step.key() == null || step.replayed() != null) {
@@ -458,6 +460,9 @@ final class DurableTurnFleet implements AgentFleet {
         var runId = context.runId();
         var journal = context.journal();
         try {
+            if (!holdsLease(step)) {
+                return;
+            }
             if (result == null || !result.success()) {
                 journal.markFailed(runId, step.key(), result == null ? "no result" : String.valueOf(result.text()));
                 return;
@@ -486,10 +491,27 @@ final class DurableTurnFleet implements AgentFleet {
             return;
         }
         try {
-            context.journal().markFailed(context.runId(), step.key(), reason);
+            if (holdsLease(step)) {
+                context.journal().markFailed(context.runId(), step.key(), reason);
+            }
         } catch (RuntimeException e) {
             logger.debug("Durable run {}: abandoned step not marked failed", context.runId(), e);
         }
+    }
+
+    /**
+     * Whether this drive still holds the run's lease, renewed for the step's
+     * end; logged at WARN when it does not. A successful renewal holds the
+     * lease for the run's lease time, longer than the record that follows.
+     */
+    private boolean holdsLease(Step step) {
+        if (context.renewLease(context.leaseTtl())) {
+            return true;
+        }
+        logger.warn("Durable run {}: this drive lost the run's lease while agent '{}' skill '{}' ran; "
+                + "its end is not recorded, the node holding the run records it",
+                context.runId(), step.agentName(), step.skill());
+        return false;
     }
 
     /**

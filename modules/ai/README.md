@@ -601,10 +601,15 @@ that run, not to a step already committed.
 - A step recorded for another principal, or for different inputs at the same
   ordinal (a nondeterministic body), runs live, logged at WARN, and its record is
   left as it is; a commit never overwrites a committed step.
-- Each new step renews the run's lease (`DurableRunContext.renewLease`). A turn
-  whose lease another node took runs its calls live and records nothing, logged at
-  WARN; so does a call the journal rejects at its per-run cap or whose arguments
-  are not JSON.
+- Each new step, and the end of each step, renews the run's lease
+  (`DurableRunContext.renewLease`, which extends only a lease the drive still
+  holds and never takes back a free one). A turn whose lease another node took,
+  even one that has since released it or finished the run, runs its calls live and
+  records nothing, logged at WARN; so does a call the journal rejects at its
+  per-run cap or whose arguments are not JSON. A call in flight when its drive
+  loses the lease records neither its result nor its failure: the node that took
+  the run over makes the call again and records the result its own turn sees. The
+  agent is then called twice; only the record is single-writer.
 - Live on every drive: `AgentProxy.stream`, the evaluators (`evaluate`, and so the
   verdicts `refineUntil` acts on: a different verdict on resume changes the next
   attempt's arguments, which then runs live), the `FirstWhere` condition and the

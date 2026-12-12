@@ -79,13 +79,22 @@ class DurableTurnFleetTest {
         toRelease.forEach(CountDownLatch::countDown);
     }
 
-    /** Agents answering {@code "<agent>:<n>"} for their n-th call, recording each dispatch. */
+    /** Agents answering {@code "<prefix><agent>:<n>"} for their n-th call, recording each dispatch. */
     private static final class Agents implements AgentTransport {
+        final String prefix;
         final List<String> calls = new CopyOnWriteArrayList<>();
         final Map<String, AtomicInteger> counts = new ConcurrentHashMap<>();
         final Map<String, CountDownLatch> blocked = new ConcurrentHashMap<>();
         final Map<String, CountDownLatch> started = new ConcurrentHashMap<>();
         volatile String failing;
+
+        Agents() {
+            this("");
+        }
+
+        Agents(String prefix) {
+            this.prefix = prefix;
+        }
 
         @Override
         public AgentResult send(String agentName, String skill, Map<String, Object> args) {
@@ -106,7 +115,8 @@ class DurableTurnFleetTest {
             if (agentName.equals(failing)) {
                 return AgentResult.failure(agentName, skill, "boom", Duration.ZERO);
             }
-            return new AgentResult(agentName, skill, agentName + ":" + n, Map.of("n", n), Duration.ZERO, true);
+            return new AgentResult(agentName, skill, prefix + agentName + ":" + n, Map.of("n", n),
+                    Duration.ZERO, true);
         }
 
         @Override
@@ -435,6 +445,50 @@ class DurableTurnFleetTest {
         assertEquals(List.of("a", "b"), agents.calls);
         assertTrue(journal.fold(RUN).isEmpty(), "the finished run is not recreated by node-a's step");
         assertTrue(journal.claimLease(RUN, "node-c", Duration.ofMinutes(5)), "node-a took no lease on it");
+    }
+
+    @Test
+    void aDriveThatLostItsLeaseDuringACallDoesNotRecordItsEnd() throws Exception {
+        var clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
+        journal = new InMemoryEffectJournal(100, 100, clock);
+        var onA = new Agents("node-a:");
+        var aStarted = new CountDownLatch(1);
+        var aHeld = new CountDownLatch(1);
+        toRelease.add(aHeld);
+        onA.started.put("c", aStarted);
+        onA.blocked.put("c", aHeld);
+        var turnA = fleetOf(onA, "c").forTurn(sessionOf(firstDrive("alice"), new ArrayList<>()));
+        var callA = Thread.startVirtualThread(() -> turnA.agent("c").call("s", Map.of()));
+        assertTrue(aStarted.await(10, TimeUnit.SECONDS), "node-a dispatched c");
+
+        // node-a's lease lapses during the call; node-b takes the run over and calls c too.
+        clock.advance(Duration.ofMinutes(6));
+        assertTrue(journal.claimLease(RUN, "node-b", Duration.ofMinutes(5)));
+        var onB = new Agents("node-b:");
+        var bStarted = new CountDownLatch(1);
+        var bHeld = new CountDownLatch(1);
+        toRelease.add(bHeld);
+        onB.started.put("c", bStarted);
+        onB.blocked.put("c", bHeld);
+        var contextB = new DurableRunContext(RUN, journal, true, "node-b", "alice", null, null,
+                Duration.ofMinutes(5));
+        var turnB = fleetOf(onB, "c").forTurn(sessionOf(contextB, new ArrayList<>()));
+        var seenByB = new java.util.concurrent.atomic.AtomicReference<AgentResult>();
+        var callB = Thread.startVirtualThread(() -> seenByB.set(turnB.agent("c").call("s", Map.of())));
+        assertTrue(bStarted.await(10, TimeUnit.SECONDS), "node-b dispatched c");
+
+        // node-a's call ends first: it no longer holds the run, so it records nothing.
+        aHeld.countDown();
+        assertTrue(callA.join(Duration.ofSeconds(10)));
+        assertTrue(agentSteps(EffectStatus.COMMITTED).isEmpty(), "node-a did not commit c");
+
+        bHeld.countDown();
+        assertTrue(callB.join(Duration.ofSeconds(10)));
+        var committed = agentSteps(EffectStatus.COMMITTED);
+        assertEquals(1, committed.size());
+        assertEquals("node-b:c:1", DurableTurnFleet.decode(committed.get(0).resultPayload()).text(),
+                "the record is the result node-b's turn saw and built on");
+        assertEquals("node-b:c:1", seenByB.get().text());
     }
 
     /** A clock the test moves by hand, so lease expiry is deterministic. */
