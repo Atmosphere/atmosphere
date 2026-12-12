@@ -167,6 +167,79 @@ class DurableRunLeaseRenewalTest {
     }
 
     @Test
+    void theSpineHostsBuildRenewsALiveDrivesLeaseOnItsOwn() throws Exception {
+        var renewed = new CountDownLatch(2);
+        var watched = new CountingJournal(new InMemoryEffectJournal()) {
+            @Override
+            public boolean renewLease(String runId, String owner, Duration ttl) {
+                renewed.countDown();
+                return super.renewLease(runId, owner, ttl);
+            }
+        };
+        // The constructor the Spring and Quarkus hosts use.
+        var spine = new DurableRunSpine(watched, new DurableRunConfig(true, Duration.ofMillis(30), true), "node-a");
+        var context = spine.beginDrive(RUN, USER, "/chat").orElseThrow();
+
+        assertTrue(renewed.await(10, TimeUnit.SECONDS), "the drive's lease is renewed with no step running");
+        spine.completeDrive(context, true);
+        assertFalse(context.renewingLease());
+    }
+
+    @Test
+    void aRenewalTheJournalFailsIsRetriedAtTheNextTick() {
+        var failing = new AtomicInteger(1);
+        var flaky = new CountingJournal(new InMemoryEffectJournal(100, 100, clock)) {
+            @Override
+            public boolean renewLease(String runId, String owner, Duration ttl) {
+                if (failing.getAndDecrement() > 0) {
+                    throw new IllegalStateException("journal unreachable");
+                }
+                return super.renewLease(runId, owner, ttl);
+            }
+        };
+        var ticker = new ManualTicker();
+        var spine = new DurableRunSpine(flaky, new DurableRunConfig(true, TTL, true), "node-a", null, ticker);
+        spine.beginDrive(RUN, USER, "/chat").orElseThrow();
+
+        assertTrue(ticker.ticks.get(0).getAsBoolean(), "a failed renewal keeps the ticker going");
+        clock.advance(TTL.dividedBy(2));
+        assertTrue(ticker.ticks.get(0).getAsBoolean(), "and the next tick renews");
+        clock.advance(TTL.dividedBy(2).plusSeconds(1));
+        assertFalse(flaky.claimLease(RUN, "node-b", TTL), "the lease was renewed");
+    }
+
+    @Test
+    void aJournalThatKeepsFailingEndsTheRenewal() {
+        var down = new CountingJournal(new InMemoryEffectJournal(100, 100, clock)) {
+            @Override
+            public boolean renewLease(String runId, String owner, Duration ttl) {
+                throw new IllegalStateException("journal closed");
+            }
+        };
+        var ticker = new ManualTicker();
+        var spine = new DurableRunSpine(down, new DurableRunConfig(true, TTL, true), "node-a", null, ticker);
+        spine.beginDrive(RUN, USER, "/chat").orElseThrow();
+
+        for (var i = 1; i < DurableRunContext.MAX_FAILED_RENEWALS; i++) {
+            assertTrue(ticker.ticks.get(0).getAsBoolean());
+        }
+        assertFalse(ticker.ticks.get(0).getAsBoolean(), "the ticker gives up, a closed journal is not polled forever");
+    }
+
+    @Test
+    void completingADriveTwiceFinishesItOnce() {
+        var context = drive(nodeA);
+        nodeA.completeDrive(context, false);
+        var later = nodeA.beginDrive(RUN, USER, "/chat").orElseThrow();
+
+        nodeA.completeDrive(context, false);
+
+        assertEquals(1, journal.terminals.get(), "the second call does nothing");
+        assertFalse(journal.claimLease(RUN, "node-c", TTL), "nor releases the lease of a later drive");
+        nodeA.completeDrive(later, false);
+    }
+
+    @Test
     void aDriveThatLostItsLeaseDoesNotFinishTheRunAnotherNodeHolds() {
         var successful = spine("node-a", new ManualTicker(), false);
         var context = drive(successful);
@@ -248,7 +321,7 @@ class DurableRunLeaseRenewalTest {
     }
 
     /** Counts the lease renewals and the terminal operations reaching a journal. */
-    private static final class CountingJournal implements EffectJournal {
+    private static class CountingJournal implements EffectJournal {
         final AtomicInteger renewals = new AtomicInteger();
         final AtomicInteger terminals = new AtomicInteger();
         final AtomicInteger removals = new AtomicInteger();

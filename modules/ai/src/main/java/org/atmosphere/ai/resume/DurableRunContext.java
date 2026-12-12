@@ -68,6 +68,14 @@ public final class DurableRunContext {
     private volatile boolean ended;
     private final ReentrantLock renewalLock = new ReentrantLock();
     private Runnable stopRenewal;
+    private int failedRenewals;
+
+    /**
+     * The renewals in a row that may fail before the drive's ticker gives up:
+     * a lease time's worth of ticks, after which the lease may have lapsed and
+     * a journal that cannot be reached (a closed one) is not polled forever.
+     */
+    static final int MAX_FAILED_RENEWALS = 3;
 
     /** The lease time of a scope built without one: the default of {@link DurableRunConfig}. */
     public static final Duration DEFAULT_LEASE_TTL = DurableRunConfig.disabled().leaseTtl();
@@ -229,8 +237,9 @@ public final class DurableRunContext {
      * One tick of the drive's lease renewal: renew the lease unless the drive
      * ended. Never runs once {@link #markEnded()} returned.
      *
-     * @return whether the ticker goes on: {@code false} once the drive ended or
-     *         lost its run
+     * @return whether the ticker goes on: {@code false} once the drive ended,
+     *         lost its run, or failed to reach the journal
+     *         {@link #MAX_FAILED_RENEWALS} times in a row
      */
     boolean renewOnTick() {
         renewalLock.lock();
@@ -238,10 +247,17 @@ public final class DurableRunContext {
             if (ended) {
                 return false;
             }
-            return renewLease(leaseTtl);
+            var held = renewLease(leaseTtl);
+            failedRenewals = 0;
+            return held;
         } catch (RuntimeException e) {
             // A journal that cannot be reached now may be again at the next tick,
             // before the lease expires.
+            if (++failedRenewals >= MAX_FAILED_RENEWALS) {
+                logger.warn("Durable run {}: could not renew its lease {} times in a row; "
+                        + "no longer renewing it: {}", runId, failedRenewals, e.toString(), e);
+                return false;
+            }
             logger.warn("Durable run {}: could not renew its lease: {}", runId, e.toString(), e);
             return true;
         } finally {

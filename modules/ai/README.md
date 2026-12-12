@@ -685,7 +685,8 @@ that run, not to a step already committed.
   thread per drive renews the lease every third of `leaseTtl`, so a drive
   blocked in one step (a long tool or agent call, an approval wait) is not
   taken over by a resume. The renewal stops when the drive ends
-  (`completeDrive`, `releaseDrive`) or once it finds the run lost. A drive
+  (`completeDrive`, `releaseDrive`), once it finds the run lost, or after
+  three renewals in a row the journal failed. A drive
   that lost the lease neither marks the run terminal, nor removes it, nor
   releases a lease when it ends: the run is the new owner's. A turn whose lease another node took,
   even one that has since released it or finished the run, runs its calls live and
