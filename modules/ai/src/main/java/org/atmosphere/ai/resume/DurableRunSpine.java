@@ -65,8 +65,11 @@ import java.util.function.BooleanSupplier;
  * so a finished run never strands a lease that would block a later re-drive.
  * The host that created the spine {@linkplain #close() closes} it when its
  * application shuts down, which stops the renewal of every drive still live.
- * A drive that lost its lease (another owner took the run over) neither
- * finishes the run nor releases a lease: the run is the new owner's.
+ * A drive that has seen its lease lost (another owner took the run over)
+ * neither finishes the run nor releases a lease: the run is the new owner's.
+ * The lease owner is the node's, not the drive's, so a drive that has not seen
+ * the loss cannot tell its node's later drive of the run from itself (see
+ * {@link #completeDrive}).
  *
  * @since 4.0
  */
@@ -193,11 +196,15 @@ public final class DurableRunSpine {
      * on the renewal that checks the drive still holds the lease is not taken
      * for a lost lease: the run is still marked terminal.
      *
-     * <p>A drive that lost the run's lease — another owner took the run over
-     * while this one was blocked — touches nothing: the run is not marked
-     * terminal nor removed, and no lease is released, since the lease of the
-     * run (possibly claimed again under this process's owner by another drive)
-     * is not this drive's.</p>
+     * <p>A drive that has seen its lease lost — a renewal (a step's, its
+     * ticker's, or the one this call makes) found another owner holding the
+     * run — touches nothing: the run is not marked terminal nor removed, and
+     * no lease is released. The check is by owner, and the owner is this
+     * node's, shared by its drives: when the run's lease went to another node
+     * and came back to this node's later drive of the run before any renewal
+     * of this drive ran (at most a third of the lease time apart), this drive
+     * sees the lease as its own and finishes the run, and releases the lease
+     * of that later drive.</p>
      *
      * @param context the scope returned by {@link #beginDrive}
      * @param success {@code true} when the run completed normally

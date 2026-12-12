@@ -376,7 +376,7 @@ class DurableRunLeaseRenewalTest {
     }
 
     @Test
-    void aDriveThatLostItsLeaseDoesNotReleaseTheLeaseOfALaterDriveOnTheSameNode() {
+    void aDriveThatSawItsLeaseLostDoesNotReleaseTheLeaseOfALaterDriveOnTheSameNode() {
         var stale = drive(nodeA);
         clock.advance(TTL.plusSeconds(1));
         var tickerB = new ManualTicker();
@@ -419,6 +419,25 @@ class DurableRunLeaseRenewalTest {
         assertFalse(journal.claimLease(RUN, "node-d", TTL), "the later drive keeps its lease");
         spineB.completeDrive(later, false);
         assertTrue(journal.claimLease(RUN, "node-d", TTL));
+    }
+
+    @Test
+    void aDriveThatNeverSawItsLeaseLostCannotTellALaterDriveOnItsNodeFromItself() {
+        // The documented limit: the lease owner is the node's, not the drive's.
+        var stale = drive(nodeA);
+        clock.advance(TTL.plusSeconds(1));
+        var spineB = spine("node-b", new ManualTicker(), true);
+        var resumed = assertInstanceOf(DurableRunSpine.ResumeOutcome.Resume.class,
+                spineB.beginResume(RUN, USER)).context();
+        spineB.releaseDrive(resumed);
+        var later = nodeA.beginDrive(RUN, USER, "/chat").orElseThrow();
+        // No renewal of the stale drive ran meanwhile (its ticker did not fire).
+
+        nodeA.completeDrive(stale, false);
+
+        assertEquals(1, journal.terminals.get(), "the stale drive finishes the run as its own");
+        assertTrue(journal.claimLease(RUN, "node-c", TTL), "and releases the later drive's lease");
+        nodeA.completeDrive(later, false);
     }
 
     @Test

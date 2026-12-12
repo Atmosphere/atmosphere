@@ -696,9 +696,15 @@ that run, not to a step already committed.
   blocked in one step (a long tool or agent call, an approval wait) is not
   taken over by a resume. The renewal stops when the drive ends
   (`completeDrive`, `releaseDrive`), once it finds the run lost, or after
-  three renewals in a row the journal failed. A drive
-  that lost the lease neither marks the run terminal, nor removes it, nor
-  releases a lease when it ends: the run is the new owner's. A turn whose lease another node took,
+  three renewals in a row the journal failed, and when the host closes the
+  spine at its application's shutdown (`DurableRunSpine.close()`). A drive
+  that has seen its lease lost neither marks the run terminal, nor removes it,
+  nor releases a lease when it ends (`completeDrive`, `releaseDrive`): the run
+  is the new owner's. The lease owner is the node's, not the drive's: when the
+  lease went to another node and came back to a later drive of the run on the
+  same node before any renewal of the earlier drive ran (at most a third of
+  `leaseTtl` apart), the earlier drive takes that lease for its own and finishes
+  and releases the run when it ends. A turn whose lease another node took,
   even one that has since released it or finished the run, runs its calls live and
   records nothing, logged at WARN; so does a call the journal rejects at its
   per-run cap or whose arguments are not JSON. A call in flight when its drive
