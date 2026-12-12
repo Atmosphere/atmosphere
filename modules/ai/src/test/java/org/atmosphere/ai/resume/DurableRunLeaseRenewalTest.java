@@ -289,6 +289,30 @@ class DurableRunLeaseRenewalTest {
     }
 
     @Test
+    void aResumeThatLostItsLeaseDoesNotReleaseTheLeaseOfALaterDriveOnItsNode() {
+        drive(nodeA);
+        clock.advance(TTL.plusSeconds(1)); // node-a died
+        var tickerB = new ManualTicker();
+        var spineB = spine("node-b", tickerB, true);
+        var stale = assertInstanceOf(DurableRunSpine.ResumeOutcome.Resume.class,
+                spineB.beginResume(RUN, USER)).context();
+        clock.advance(TTL.plusSeconds(1)); // the resume blocked with no renewal
+        var spineC = spine("node-c", new ManualTicker(), true);
+        var takenOver = assertInstanceOf(DurableRunSpine.ResumeOutcome.Resume.class,
+                spineC.beginResume(RUN, USER)).context();
+        assertFalse(tickerB.ticks.get(0).getAsBoolean(), "the stale resume's renewal finds the run lost");
+        spineC.releaseDrive(takenOver);
+        // Another drive on node-b takes the run again, under the same owner.
+        var later = spineB.beginDrive(RUN, USER, "/chat").orElseThrow();
+
+        spineB.releaseDrive(stale);
+
+        assertFalse(journal.claimLease(RUN, "node-d", TTL), "the later drive keeps its lease");
+        spineB.completeDrive(later, false);
+        assertTrue(journal.claimLease(RUN, "node-d", TTL));
+    }
+
+    @Test
     void aDriveHoldingItsLeaseStillFinishesTheRun() {
         var successful = spine("node-a", new ManualTicker(), false);
         var context = drive(successful);

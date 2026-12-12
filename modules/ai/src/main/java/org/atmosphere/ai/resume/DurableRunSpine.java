@@ -252,13 +252,18 @@ public final class DurableRunSpine {
      * finishing the run: nothing was re-driven (no consumer could invoke its
      * {@code @Prompt} body here), so the run is not marked terminal and keeps
      * its history, and its owner can resume it later. The drive's lease
-     * renewal stops.
+     * renewal stops. A drive that has seen its lease lost to another owner
+     * releases nothing: the lease is that owner's, or a later drive's.
      *
      * @param context the scope returned by {@link #beginResume}
      */
     public void releaseDrive(DurableRunContext context) {
         Objects.requireNonNull(context, "context");
         if (!context.markEnded()) {
+            return;
+        }
+        if (!stillHolds(context)) {
+            logger.debug("Durable run {}: this drive lost the run's lease; nothing to release", context.runId());
             return;
         }
         journal.releaseLease(context.runId(), context.owner());
