@@ -607,7 +607,10 @@ that run, not to a step already committed.
   run's lease and the step is not committed already.
 - Each new step, and the end of each step, renews the run's lease
   (`DurableRunContext.renewLease`, which extends only a lease the drive still
-  holds and never takes back a free one). A turn whose lease another node took,
+  holds and never takes back a free one; the in-memory and SQLite journals
+  implement `EffectJournal.renewLease` as an atomic test-and-extend, while a
+  custom journal that does not override it falls back to `claimLease`, which
+  takes a free lease back). A turn whose lease another node took,
   even one that has since released it or finished the run, runs its calls live and
   records nothing, logged at WARN; so does a call the journal rejects at its
   per-run cap or whose arguments are not JSON. A call in flight when its drive
