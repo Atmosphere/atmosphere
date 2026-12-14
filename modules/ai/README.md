@@ -541,10 +541,46 @@ atmosphere.durable-runs.lease-ttl=5m
 atmosphere.durable-runs.retain-on-success=false # keep history of OK runs (audit)
 atmosphere.durable-runs.max-runs=10000
 atmosphere.durable-runs.max-effects-per-run=2000
+# Unset by default (payloads stored in clear, with a startup WARN). To encrypt the
+# sqlite journal's payloads at rest, supply base64 of a 32-byte AES-256 key at launch:
+#atmosphere.durable-runs.encryption-key=${RUNS_JOURNAL_KEY}
 ```
 
 Quarkus uses the same keys under the `quarkus.atmosphere.durable-runs.*` prefix
 (`quarkus.atmosphere.durable-runs.enabled=true`, `…journal=sqlite`, etc.).
+`quarkus.atmosphere.durable-runs.encryption-key` is a run-time key, unlike the
+other durable-runs keys, which are fixed at build time: supply it at launch (an
+environment variable or a secret source), not in `application.properties`.
+
+**Encryption at rest.** With `encryption-key` set, the bundled SQLite journal
+encrypts its `result_payload` column with AES-256-GCM (`AesGcmCheckpointCipher`
+from `atmosphere-checkpoint`). That column holds every committed payload
+(prompt and run seeds, LLM rounds, tool results, raw model turns, memory-write
+markers, agent-call results) and the reason recorded for a failed effect. The
+following are not encrypted:
+
+- in the journal: run ids, sequence numbers, effect kinds, statuses,
+  timestamps, idempotency keys and request digests (SHA-256 hashes of the
+  inputs), and the lease and run-status tables;
+- the approval-expiry timer file beside it (`<path>.timers`), which holds run
+  ids, effect keys, tool names and deadlines;
+- the other SQLite stores: the key and a `CheckpointCipher` bean configure the
+  durable-runs effect journal only, not the resume run journal
+  (`atmosphere.ai.resume.durable.*`), the session tape, or the checkpoint store
+  the Quarkus extension builds.
+
+On Spring Boot, a `CheckpointCipher` bean takes precedence over the key (the
+`@Primary` one if there are several; several without a primary fail startup),
+and a WARN says so when the key is also set. The Quarkus extensions configure the cipher
+from the key only. A malformed key fails startup. The key does not apply to an
+application-supplied `EffectJournal` bean or to the in-memory journal, and a WARN
+says so. Rows written in clear before the key was set still read, but they are
+not re-encrypted. A payload that does not decrypt (wrong key, tampered data)
+fails the read instead of being replayed. A journal file opened once with a
+key records that, and opening it again with no key fails startup (it does not
+fall back to the in-memory journal) rather than replay ciphertext. The
+journal's `encryptsAtRest()` reports the posture. Keep the key durable across
+restarts: a lost key makes the recorded history unreadable.
 
 The bundled crash-durable journal is the SQLite store in `atmosphere-checkpoint`
 (an optional dependency); `journal=sqlite` also needs the `org.xerial:sqlite-jdbc`
@@ -639,10 +675,11 @@ charges none.
   through the guardrails and decorators, so a client never receives through it
   what they would have kept from it (a guardrail added after the crash applies
   to the replay). It is recorded only under the durable-runs opt-in. The bundled
-  SQLite effect journal stores every payload (prompt seeds, LLM rounds, tool
-  results, model turns) in clear: the checkpoint store's `CheckpointCipher` does
-  not apply to the effect journal. Protect the journal file as you protect the
-  conversation memory, or supply an `EffectJournal` that encrypts.
+  SQLite effect journal encrypts every payload (prompt seeds, LLM rounds, tool
+  results, model turns) with `AesGcmCheckpointCipher` when
+  `durable-runs.encryption-key` is set (see *Encryption at rest* above). Without
+  the key it stores them in clear and logs a startup WARN. In that case, protect
+  the journal file as you protect the conversation memory.
 - The turns are recorded on `AiPipeline` too, with the same steps, when the
   session it is given carries a run's durable scope. None of the bundled
   pipeline callers (A2A, AG-UI, channels, batch jobs, the OpenAI-compatible
@@ -842,6 +879,11 @@ again. Reading a whole run on such a node (`EffectJournal.fold`, which that
 framework itself does not call) fails on a step of a kind it does not know: the
 SQLite journal reads each step's kind back by name. Upgrade every node that
 shares a journal.
+
+A node on a version before the journal's encryption support reads an encrypted
+payload as the ciphertext string (`enc:v1:…`) and does not fail: it replays a
+recorded tool result or LLM round as that string. Turn `encryption-key` on only
+once every node that shares the journal runs a version that supports it.
 
 ### Not an `AiCapability` flag
 

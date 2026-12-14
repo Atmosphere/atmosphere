@@ -176,6 +176,155 @@ class DurableRunSpineAutoConfigurationTest {
                         .isSameAs(supplied));
     }
 
+    @Test
+    void encryptionKeyPropertyEncryptsTheSqliteJournalPayloads(@TempDir Path tmp) {
+        var db = tmp.resolve("sealed.db");
+        var key = new byte[32];
+        new java.security.SecureRandom().nextBytes(key);
+        contextRunner
+                .withPropertyValues(
+                        "atmosphere.durable-runs.enabled=true",
+                        "atmosphere.durable-runs.journal=sqlite",
+                        "atmosphere.durable-runs.path=" + db,
+                        "atmosphere.durable-runs.encryption-key="
+                                + java.util.Base64.getEncoder().encodeToString(key))
+                .run(context -> {
+                    var journal = spineOf(context).journal();
+                    assertThat(journal).isInstanceOf(org.atmosphere.checkpoint.SqliteEffectJournal.class);
+                    assertThat(((org.atmosphere.checkpoint.SqliteEffectJournal) journal).encryptsAtRest())
+                            .as("the key property installs the AES-GCM cipher")
+                            .isTrue();
+                    journal.appendPending("run-sealed", org.atmosphere.ai.resume.EffectKind.TOOL_CALL,
+                            "k", "digest");
+                    journal.commit("run-sealed", "k", "secret-tool-result");
+                    assertThat(storedPayload(db, "run-sealed", "k"))
+                            .startsWith(org.atmosphere.checkpoint.AesGcmCheckpointCipher.PREFIX)
+                            .doesNotContain("secret-tool-result");
+                    assertThat(journal.lookupCommitted("run-sealed", "k").orElseThrow().resultPayload())
+                            .isEqualTo("secret-tool-result");
+                });
+    }
+
+    @Test
+    void withoutAKeyTheSqliteJournalStoresPayloadsInClear(@TempDir Path tmp) {
+        contextRunner
+                .withPropertyValues(
+                        "atmosphere.durable-runs.enabled=true",
+                        "atmosphere.durable-runs.journal=sqlite",
+                        "atmosphere.durable-runs.path=" + tmp.resolve("plain.db"))
+                .run(context -> assertThat(((org.atmosphere.checkpoint.SqliteEffectJournal)
+                        spineOf(context).journal()).encryptsAtRest())
+                        .as("no key and no cipher bean: the journal reports it is not encrypted")
+                        .isFalse());
+    }
+
+    @Test
+    void aCheckpointCipherBeanEncryptsTheSqliteJournal(@TempDir Path tmp) {
+        var db = tmp.resolve("bean.db");
+        var key = new byte[32];
+        new java.security.SecureRandom().nextBytes(key);
+        var cipher = new org.atmosphere.checkpoint.AesGcmCheckpointCipher(key);
+        contextRunner
+                .withBean(org.atmosphere.checkpoint.CheckpointCipher.class, () -> cipher)
+                .withPropertyValues(
+                        "atmosphere.durable-runs.enabled=true",
+                        "atmosphere.durable-runs.journal=sqlite",
+                        "atmosphere.durable-runs.path=" + db)
+                .run(context -> {
+                    var journal = spineOf(context).journal();
+                    journal.appendPending("run-bean", org.atmosphere.ai.resume.EffectKind.TOOL_CALL, "k", "d");
+                    journal.commit("run-bean", "k", "bean-sealed");
+                    var stored = storedPayload(db, "run-bean", "k");
+                    assertThat(stored).doesNotContain("bean-sealed");
+                    assertThat(cipher.decrypt(stored))
+                            .as("the payload was encrypted with the application's cipher bean")
+                            .isEqualTo("bean-sealed");
+                });
+    }
+
+    @Test
+    void twoCheckpointCipherBeansWithoutAPrimaryFailStartup(@TempDir Path tmp) {
+        var key = new byte[32];
+        new java.security.SecureRandom().nextBytes(key);
+        contextRunner
+                .withBean("firstCipher", org.atmosphere.checkpoint.CheckpointCipher.class,
+                        () -> new org.atmosphere.checkpoint.AesGcmCheckpointCipher(key))
+                .withBean("secondCipher", org.atmosphere.checkpoint.CheckpointCipher.class,
+                        () -> new org.atmosphere.checkpoint.AesGcmCheckpointCipher(key))
+                .withPropertyValues(
+                        "atmosphere.durable-runs.enabled=true",
+                        "atmosphere.durable-runs.journal=sqlite",
+                        "atmosphere.durable-runs.path=" + tmp.resolve("ambiguous.db"))
+                .run(context -> assertThat(context.getStartupFailure())
+                        .as("an ambiguous cipher must not fall through to the key or to plaintext")
+                        .isNotNull());
+    }
+
+    @Test
+    void aMalformedEncryptionKeyFailsStartupWithoutEchoingIt(@TempDir Path tmp) {
+        var malformed = "dG9vLXNob3J0LWtleQ==";
+        contextRunner
+                .withPropertyValues(
+                        "atmosphere.durable-runs.enabled=true",
+                        "atmosphere.durable-runs.journal=sqlite",
+                        "atmosphere.durable-runs.path=" + tmp.resolve("bad.db"),
+                        "atmosphere.durable-runs.encryption-key=" + malformed)
+                .run(context -> {
+                    assertThat(context.getStartupFailure())
+                            .as("a malformed key must not degrade to a plaintext or in-memory journal")
+                            .isNotNull();
+                    var messages = new StringBuilder();
+                    for (Throwable t = context.getStartupFailure(); t != null; t = t.getCause()) {
+                        messages.append(t.getMessage()).append('\n');
+                    }
+                    assertThat(messages.toString())
+                            .contains("atmosphere.durable-runs.encryption-key")
+                            .doesNotContain(malformed);
+                });
+    }
+
+    @Test
+    void anEncryptedJournalFileWithoutAKeyFailsStartupRatherThanFallingBack(@TempDir Path tmp) {
+        var db = tmp.resolve("was-sealed.db");
+        var key = new byte[32];
+        new java.security.SecureRandom().nextBytes(key);
+        try (var sealed = new org.atmosphere.checkpoint.SqliteEffectJournal(db, 10, 10,
+                new org.atmosphere.checkpoint.AesGcmCheckpointCipher(key))) {
+            sealed.appendPending("run-sealed", org.atmosphere.ai.resume.EffectKind.TOOL_CALL, "k", "d");
+            sealed.commit("run-sealed", "k", "secret");
+        }
+        contextRunner
+                .withPropertyValues(
+                        "atmosphere.durable-runs.enabled=true",
+                        "atmosphere.durable-runs.journal=sqlite",
+                        "atmosphere.durable-runs.path=" + db)
+                .run(context -> {
+                    assertThat(context.getStartupFailure())
+                            .as("an encrypted journal opened with no key must not degrade to the "
+                                    + "in-memory journal, which would drop its recorded runs")
+                            .isNotNull();
+                    var causes = new java.util.ArrayList<Class<?>>();
+                    for (Throwable t = context.getStartupFailure(); t != null; t = t.getCause()) {
+                        causes.add(t.getClass());
+                    }
+                    assertThat(causes).contains(
+                            org.atmosphere.checkpoint.SqliteEffectJournal.CipherRequiredException.class);
+                });
+    }
+
+    private static String storedPayload(Path db, String runId, String key) throws java.sql.SQLException {
+        try (var conn = java.sql.DriverManager.getConnection("jdbc:sqlite:" + db.toAbsolutePath());
+             var ps = conn.prepareStatement("SELECT result_payload FROM effect_journal "
+                     + "WHERE run_id = ? AND idempotency_key = ?")) {
+            ps.setString(1, runId);
+            ps.setString(2, key);
+            try (var rs = ps.executeQuery()) {
+                assertThat(rs.next()).as("the row is on disk").isTrue();
+                return rs.getString(1);
+            }
+        }
+    }
+
     private static final class CountingExecutor implements ToolExecutor {
         @Override
         public Object execute(Map<String, Object> arguments) {

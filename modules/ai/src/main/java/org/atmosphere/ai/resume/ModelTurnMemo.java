@@ -48,7 +48,9 @@ import java.util.concurrent.RejectedExecutionException;
  * </ol>
  *
  * <p>What is recorded is the runtime's raw output, before guardrails and
- * output filters: it is stored at rest in the run's journal.</p>
+ * output filters: it is stored at rest in the run's journal. The bundled
+ * SQLite journal encrypts it when a cipher is installed
+ * ({@code durable-runs.encryption-key}) and stores it in clear otherwise.</p>
  *
  * @since 4.0
  */

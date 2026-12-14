@@ -176,6 +176,62 @@ and swallowed; they never abort the store operation.
 - **Sealed events**: `CheckpointEvent` is sealed so exhaustive pattern
   matches are safe.
 
+## Encryption at Rest (`CheckpointCipher`)
+
+`SqliteCheckpointStore` and `SqliteEffectJournal` (the durable-runs effect
+journal) each take an optional `CheckpointCipher`. The default,
+`CheckpointCipher.NONE`, stores values in clear, and each store logs a startup
+WARN saying so. `AesGcmCheckpointCipher` (AES-256-GCM, a fresh random IV per
+value, stored as `enc:v1:<base64>`) takes a 32-byte key, raw or base64
+(`AesGcmCheckpointCipher.fromBase64(...)`):
+
+```java
+var cipher = AesGcmCheckpointCipher.fromBase64(System.getenv("RUNS_KEY"));
+var store = new SqliteCheckpointStore(Path.of("checkpoints.db"), 10_000, cipher);
+var journal = new SqliteEffectJournal(Path.of("runs.db"), 10_000, 2_000, cipher);
+```
+
+- **What is encrypted.** The checkpoint store encrypts `state_json` and
+  `metadata_json`. The effect journal encrypts `result_payload`: committed
+  payloads (prompt and run seeds, LLM rounds, tool results, raw model turns,
+  memory-write markers, agent-call results) and the reason `markFailed` records.
+- **What is not.** Ids, coordination ids, agent names, state types and
+  timestamps in the checkpoint store. In the effect journal: run ids,
+  sequence numbers, effect kinds, statuses, timestamps, idempotency keys and
+  request digests (SHA-256 hashes of the effect inputs, not encrypted), and
+  the `run_lease` and `run_meta` tables. The approval-expiry timer file
+  (`<journal path>.timers`, `SqliteDurableTimerStore`) is not encrypted either.
+  It holds run ids, effect keys, tool names and deadlines.
+- **Legacy rows.** A value without the `enc:v1:` prefix passes through
+  decryption, so rows written before a cipher was installed still read. They
+  are not re-encrypted. A legacy plaintext value that itself starts with
+  `enc:v1:` (a tool result or model output with that text) cannot be told
+  apart from ciphertext: once a cipher is installed, its read fails as a
+  wrong key would.
+- **Wrong or missing key.** A value that does not decrypt fails the read with
+  an `IllegalStateException`. It is never returned as data. Opening the effect
+  journal with a cipher records that in the file (an `effect_journal_meta`
+  row); opening that file again with no cipher fails at construction with
+  `SqliteEffectJournal.CipherRequiredException` rather than return ciphertext
+  as payloads. A journal with no cipher that opened the file before another
+  process marked it fails the read of an `enc:v1:` value the same way. With no
+  cipher and no such record, every stored value reads back unchanged,
+  including one that starts with `enc:v1:`. The Spring Boot starters and the
+  Quarkus extensions let that refusal fail startup instead of falling back to
+  the in-memory journal.
+- **Runtime truth.** `encryptsAtRest()` on either store reports whether a real
+  cipher is installed.
+- **Hosts.** The Spring Boot starters read the journal key from
+  `atmosphere.durable-runs.encryption-key`, and a `CheckpointCipher` bean takes
+  precedence over it. The Quarkus extensions read it from
+  `quarkus.atmosphere.durable-runs.encryption-key`, a run-time key. A malformed
+  key fails startup. The hosts install a cipher on the effect journal only: the
+  `SqliteCheckpointStore` the Quarkus extension builds, `SqliteRunJournal` and
+  `SqliteTapeStore` stay in clear.
+- **Mixed versions.** A node on a release before the journal's encryption
+  support returns an encrypted payload as its `enc:v1:` string instead of
+  failing. Enable the key only once every node sharing the journal is upgraded.
+
 ## Schema Versioning (`SchemaMigrations`)
 
 Every JDBC-backed store in Atmosphere stamps its schema version, so a

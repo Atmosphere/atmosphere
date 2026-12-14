@@ -57,6 +57,33 @@ import java.util.concurrent.locks.ReentrantLock;
  *       conditional UPSERT so a rolling redeploy cannot double-drive a run.</li>
  * </ul>
  *
+ * <h2>Encryption at rest</h2>
+ *
+ * A {@link CheckpointCipher} installed at construction (for example an
+ * {@link AesGcmCheckpointCipher}) encrypts the {@code result_payload} column —
+ * the committed effect payloads (prompt and run seeds, LLM rounds, tool
+ * results, model turns, memory-write markers, agent-call results) and the
+ * reason {@link #markFailed} records — on write, and decrypts it on every read.
+ * The other columns stay in clear: run ids, sequence numbers, effect kinds,
+ * statuses, timestamps, idempotency keys and request digests (both SHA-256
+ * hashes of the effect inputs), and the {@code run_meta} (run status, creation
+ * time) and {@code run_lease} (owner, expiry) tables.
+ * A row written without a cipher still reads once one is installed (the
+ * cipher passes a value without its envelope prefix through), but it is not
+ * re-encrypted; a legacy plaintext value that itself starts with the
+ * {@link AesGcmCheckpointCipher#PREFIX envelope prefix} cannot be told apart
+ * from ciphertext and fails its read. A value that does not decrypt (wrong
+ * key, tampered data) fails the read with an {@link IllegalStateException}; it
+ * is never returned as a payload. Opening with a cipher records that in the
+ * file ({@code effect_journal_meta}); opening such a file again with no cipher
+ * fails at construction with a {@link CipherRequiredException} rather than
+ * replay ciphertext, and so does a read, by a journal with no cipher, of a
+ * value with the envelope prefix once another process sharing the file has
+ * marked it. With no cipher and no such record, every stored value reads back
+ * unchanged. The default,
+ * {@link CheckpointCipher#NONE}, stores payloads in clear and logs a startup
+ * WARN; {@link #encryptsAtRest()} reports the posture.
+ *
  * <h2>Ownership (Correctness Invariant #1)</h2>
  *
  * The journal opens and owns its own {@link Connection}; {@link #close()} closes
@@ -82,15 +109,42 @@ public final class SqliteEffectJournal implements EffectJournal, AutoCloseable {
 
     private static final String RUN_META_RUNNING = "RUNNING";
 
+    /** Marker row recording that the file's payloads are encrypted. */
+    private static final String PAYLOAD_CIPHER_KEY = "payload_cipher";
+    private static final String PAYLOAD_CIPHER_ENCRYPTED = "encrypted";
+
     private final Connection connection;
     private final int maxRuns;
     private final int maxEffectsPerRun;
     private final Clock clock;
+    private final CheckpointCipher cipher;
+
     private final ReentrantLock lock = new ReentrantLock();
+
+    /**
+     * Thrown when the journal file holds encrypted payloads but no cipher is
+     * installed: at construction, or on a read when another process installed
+     * a cipher on the same file after this one opened it. A host must let it
+     * fail startup rather than fall back to another journal, since falling
+     * back would silently drop the recorded runs.
+     */
+    public static final class CipherRequiredException extends IllegalStateException {
+        CipherRequiredException(String message) {
+            super(message);
+        }
+    }
 
     /** Open at the given file with default bounds and the system clock. */
     public SqliteEffectJournal(Path dbPath) {
         this(dbPath, DEFAULT_MAX_RUNS, DEFAULT_MAX_EFFECTS_PER_RUN, Clock.systemUTC());
+    }
+
+    /**
+     * Open at the given file with default bounds, the system clock and an
+     * encryption-at-rest {@link CheckpointCipher} applied to the payload column.
+     */
+    public SqliteEffectJournal(Path dbPath, CheckpointCipher cipher) {
+        this(dbPath, DEFAULT_MAX_RUNS, DEFAULT_MAX_EFFECTS_PER_RUN, Clock.systemUTC(), cipher);
     }
 
     /** Open at the given file with explicit bounds and the system clock. */
@@ -98,8 +152,28 @@ public final class SqliteEffectJournal implements EffectJournal, AutoCloseable {
         this(dbPath, maxRuns, maxEffectsPerRun, Clock.systemUTC());
     }
 
+    /**
+     * Open at the given file with explicit bounds, the system clock and an
+     * encryption-at-rest {@link CheckpointCipher} applied to the payload column
+     * — see {@link AesGcmCheckpointCipher}. Pass {@link CheckpointCipher#NONE}
+     * for the plaintext default.
+     */
+    public SqliteEffectJournal(Path dbPath, int maxRuns, int maxEffectsPerRun, CheckpointCipher cipher) {
+        this(dbPath, maxRuns, maxEffectsPerRun, Clock.systemUTC(), cipher);
+    }
+
     /** Test/diagnostic constructor with an injectable clock for lease-expiry control. */
     public SqliteEffectJournal(Path dbPath, int maxRuns, int maxEffectsPerRun, Clock clock) {
+        this(dbPath, maxRuns, maxEffectsPerRun, clock, CheckpointCipher.NONE);
+    }
+
+    /**
+     * Test/diagnostic constructor with an injectable clock and an
+     * encryption-at-rest {@link CheckpointCipher} ({@code null} means
+     * {@link CheckpointCipher#NONE}).
+     */
+    public SqliteEffectJournal(Path dbPath, int maxRuns, int maxEffectsPerRun, Clock clock,
+                               CheckpointCipher cipher) {
         if (maxRuns <= 0) {
             throw new IllegalArgumentException("maxRuns must be > 0, got " + maxRuns);
         }
@@ -109,8 +183,10 @@ public final class SqliteEffectJournal implements EffectJournal, AutoCloseable {
         this.maxRuns = maxRuns;
         this.maxEffectsPerRun = maxEffectsPerRun;
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.cipher = cipher != null ? cipher : CheckpointCipher.NONE;
+        var jdbcUrl = toJdbcUrl(dbPath);
         try {
-            this.connection = DriverManager.getConnection(toJdbcUrl(dbPath));
+            this.connection = DriverManager.getConnection(jdbcUrl);
             try {
                 connection.setAutoCommit(true);
                 createSchema();
@@ -127,6 +203,15 @@ public final class SqliteEffectJournal implements EffectJournal, AutoCloseable {
             }
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to open SQLite effect journal: " + dbPath, e);
+        }
+        if (this.cipher == CheckpointCipher.NONE) {
+            logger.warn("SqliteEffectJournal persists effect payloads as PLAINTEXT at rest in {} — "
+                    + "prompt and run seeds, LLM rounds, tool results and raw model output (taken "
+                    + "before guardrails and output filters) land unmasked in that file, readable by "
+                    + "anything with filesystem access. Fix: new SqliteEffectJournal(path, maxRuns, "
+                    + "maxEffectsPerRun, new AesGcmCheckpointCipher(key)). The posture is also readable "
+                    + "at runtime via SqliteEffectJournal.encryptsAtRest(), so it can be asserted "
+                    + "rather than trusted to this log line.", jdbcUrl);
         }
     }
 
@@ -175,6 +260,72 @@ public final class SqliteEffectJournal implements EffectJournal, AutoCloseable {
                         + "ON run_meta(status, created_at)");
             }
         }));
+        checkPayloadCipherMarker();
+    }
+
+    /**
+     * Records in the file that its payloads are encrypted, and refuses to open
+     * an encrypted file with no cipher. The posture lives in the file rather
+     * than being guessed from a value's prefix: with no cipher the payload
+     * column holds uncontrolled text (tool results, model output), which may
+     * itself start with the cipher's envelope prefix and must read back as is.
+     * The marker table is additive and outside the versioned schema, so a
+     * build that predates it still opens the file.
+     */
+    private void checkPayloadCipherMarker() throws SQLException {
+        try (var stmt = connection.createStatement()) {
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS effect_journal_meta (
+                    meta_key TEXT PRIMARY KEY,
+                    meta_value TEXT NOT NULL
+                )""");
+        }
+        if (cipher != CheckpointCipher.NONE) {
+            try (var ps = connection.prepareStatement("INSERT OR IGNORE INTO effect_journal_meta "
+                    + "(meta_key, meta_value) VALUES (?, ?)")) {
+                ps.setString(1, PAYLOAD_CIPHER_KEY);
+                ps.setString(2, PAYLOAD_CIPHER_ENCRYPTED);
+                ps.executeUpdate();
+            }
+            return;
+        }
+        try (var ps = connection.prepareStatement(
+                "SELECT meta_value FROM effect_journal_meta WHERE meta_key = ?")) {
+            ps.setString(1, PAYLOAD_CIPHER_KEY);
+            try (var rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    throw new CipherRequiredException("SQLite effect journal was opened with a cipher "
+                            + "before and holds encrypted payloads, but no cipher is installed: "
+                            + "refusing to open it rather than replay ciphertext as payloads. Open it "
+                            + "with the key it was written with.");
+                }
+            }
+        }
+    }
+
+    /**
+     * Decrypts a stored payload. With no cipher, a value that starts with the
+     * envelope prefix is data unless the file was marked encrypted after this
+     * journal opened it (another process sharing the file installed a cipher):
+     * then it fails the read rather than replay ciphertext as a payload.
+     */
+    private String decryptPayload(String stored) throws SQLException {
+        if (cipher == CheckpointCipher.NONE && stored != null
+                && stored.startsWith(AesGcmCheckpointCipher.PREFIX) && markedEncrypted()) {
+            throw new CipherRequiredException("Effect journal payload is encrypted but no cipher is "
+                    + "installed: open the journal with the key it was written with");
+        }
+        return cipher.decrypt(stored);
+    }
+
+    private boolean markedEncrypted() throws SQLException {
+        try (var ps = connection.prepareStatement(
+                "SELECT 1 FROM effect_journal_meta WHERE meta_key = ?")) {
+            ps.setString(1, PAYLOAD_CIPHER_KEY);
+            try (var rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
     }
 
     @Override
@@ -248,7 +399,7 @@ public final class SqliteEffectJournal implements EffectJournal, AutoCloseable {
                     + "SET status = ?, result_payload = ? "
                     + "WHERE run_id = ? AND idempotency_key = ? AND status != ?")) {
                 ps.setString(1, EffectStatus.FAILED.name());
-                ps.setString(2, reason);
+                ps.setString(2, cipher.encrypt(reason));
                 ps.setString(3, runId);
                 ps.setString(4, idempotencyKey);
                 ps.setString(5, EffectStatus.COMMITTED.name());
@@ -262,6 +413,12 @@ public final class SqliteEffectJournal implements EffectJournal, AutoCloseable {
         } catch (SQLException e) {
             // Same rationale: a journal error here must not replace the real cause.
             logger.warn("Failed to mark effect FAILED for run {} (key {})", runId, idempotencyKey, e);
+        } catch (RuntimeException e) {
+            // The cipher failed to encrypt the reason (encrypt runs before the
+            // update, so the row is untouched): same rationale, and the reason
+            // is never stored in clear instead.
+            logger.warn("Failed to encrypt the failure reason for run {} (key {}); effect not marked FAILED",
+                    runId, idempotencyKey, e);
         } finally {
             lock.unlock();
         }
@@ -428,6 +585,16 @@ public final class SqliteEffectJournal implements EffectJournal, AutoCloseable {
         return maxEffectsPerRun;
     }
 
+    /**
+     * Runtime truth: the payload column is encrypted only when a real cipher
+     * was installed. Reported rather than logged-and-forgotten, so an info
+     * surface or a test can show the actual posture instead of trusting a
+     * startup line.
+     */
+    public boolean encryptsAtRest() {
+        return cipher != CheckpointCipher.NONE;
+    }
+
     /** Visible for tests / admin: number of runs currently retained. */
     public int runCount() {
         lock.lock();
@@ -501,7 +668,7 @@ public final class SqliteEffectJournal implements EffectJournal, AutoCloseable {
         try (var ps = connection.prepareStatement("UPDATE effect_journal "
                 + "SET status = ?, result_payload = ? WHERE run_id = ? AND idempotency_key = ?")) {
             ps.setString(1, status.name());
-            ps.setString(2, payload);
+            ps.setString(2, cipher.encrypt(payload));
             ps.setString(3, runId);
             ps.setString(4, idempotencyKey);
             return ps.executeUpdate();
@@ -558,7 +725,7 @@ public final class SqliteEffectJournal implements EffectJournal, AutoCloseable {
                 rs.getString("idempotency_key"),
                 EffectStatus.valueOf(rs.getString("status")),
                 rs.getString("request_digest"),
-                rs.getString("result_payload"),
+                decryptPayload(rs.getString("result_payload")),
                 Instant.parse(rs.getString("recorded_at")));
     }
 }

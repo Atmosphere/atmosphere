@@ -50,6 +50,15 @@ import java.util.UUID;
  * {@code atmosphere-checkpoint} module is present, else the in-memory journal
  * with a NOT-crash-durable warning (Correctness Invariant #5).</p>
  *
+ * <p>The bundled SQLite journal encrypts its payloads at rest with an
+ * {@code AesGcmCheckpointCipher} built from
+ * {@code quarkus.atmosphere.durable-runs.encryption-key}, a run-time key (see
+ * {@link AtmosphereRuntimeConfig}); unset, the payloads are stored in clear and
+ * the journal logs a startup WARN. A malformed key fails startup rather than
+ * fall back to a plaintext or in-memory journal. Unlike the Spring starter, a
+ * {@code CheckpointCipher} CDI bean is not looked up: the key is the only
+ * way to configure the bundled journal's cipher here.</p>
+ *
  * <p>{@link #onShutdown(ShutdownEvent)} removes the spine and closes a journal
  * this bean created (but never a user-supplied bean) so a Quarkus dev-mode live
  * reload does not leak the previous journal — symmetric to
@@ -62,8 +71,17 @@ public class AtmosphereDurableRunsProducer {
     private static final Logger logger =
             LoggerFactory.getLogger(AtmosphereDurableRunsProducer.class);
 
+    /** The journal's refusal to open an encrypted file with no cipher. */
+    private static final String CIPHER_REQUIRED_EXCEPTION =
+            "org.atmosphere.checkpoint.SqliteEffectJournal$CipherRequiredException";
+
     @Inject
     AtmosphereConfig config;
+
+    // The journal encryption key: a secret, so read at run time, never
+    // recorded at build time with the rest of the durable-runs keys.
+    @Inject
+    AtmosphereRuntimeConfig runtimeConfig;
 
     // Instance<> is always satisfiable, so an absent EffectJournal bean does not
     // make this producer's injection unresolvable; isResolvable() == exactly one.
@@ -120,6 +138,10 @@ public class AtmosphereDurableRunsProducer {
         EffectJournal journal;
         if (journalInstance.isResolvable()) {
             journal = journalInstance.get();
+            if (encryptionKey() != null) {
+                logger.warn("quarkus.atmosphere.durable-runs.encryption-key is set but the application "
+                        + "supplies its own EffectJournal bean, which this key does not configure");
+            }
         } else {
             journal = resolveBundledJournal();
             ownedJournal = journal;
@@ -157,11 +179,21 @@ public class AtmosphereDurableRunsProducer {
         if (wantsSqlite && sqlitePresent) {
             var path = durable.path().replace(
                     "${java.io.tmpdir}", System.getProperty("java.io.tmpdir"));
+            // A malformed key fails startup here, outside the fallback below:
+            // it must never degrade to an in-memory or plaintext journal.
+            var encryptionKey = encryptionKey();
+            requireWellFormedEncryptionKey(encryptionKey);
             try {
-                var journal = createSqliteJournal(path, maxRuns, maxEffects);
+                var journal = createSqliteJournal(path, maxRuns, maxEffects, encryptionKey);
                 sqliteJournalPath = path;
                 return journal;
             } catch (RuntimeException e) {
+                if (CIPHER_REQUIRED_EXCEPTION.equals(e.getClass().getName())) {
+                    // The file holds encrypted payloads and no key is configured:
+                    // falling back would drop its recorded runs. Compared by name
+                    // so this class names no checkpoint type.
+                    throw e;
+                }
                 logger.error("Failed to open the SQLite effect journal at {} — falling back to the "
                         + "in-memory journal (NOT crash-durable)", path, e);
                 return new InMemoryEffectJournal(maxRuns, maxEffects);
@@ -172,7 +204,42 @@ public class AtmosphereDurableRunsProducer {
                     + "is not on the classpath — using the in-memory journal (NOT crash-durable). Add the "
                     + "atmosphere-checkpoint dependency for crash survival.");
         }
+        if (encryptionKey() != null) {
+            logger.warn("quarkus.atmosphere.durable-runs.encryption-key is set but the journal is in-memory; "
+                    + "the key applies to the bundled SQLite journal only");
+        }
         return new InMemoryEffectJournal(maxRuns, maxEffects);
+    }
+
+    /** The configured journal key, or {@code null} when unset or blank. */
+    private String encryptionKey() {
+        return runtimeConfig.durableRuns().encryptionKey()
+                .filter(key -> !key.isBlank())
+                .map(String::trim)
+                .orElse(null);
+    }
+
+    /**
+     * Rejects a key that is not base64 of 32 bytes. The message never carries
+     * the value.
+     */
+    private static void requireWellFormedEncryptionKey(String encryptionKey) {
+        if (encryptionKey == null) {
+            return;
+        }
+        byte[] decoded;
+        try {
+            decoded = java.util.Base64.getDecoder().decode(encryptionKey);
+        } catch (IllegalArgumentException e) {
+            // The decoder's message quotes the offending character of the key,
+            // so it is not attached as the cause.
+            throw new IllegalStateException(
+                    "quarkus.atmosphere.durable-runs.encryption-key is not valid base64");
+        }
+        if (decoded.length != 32) {
+            throw new IllegalStateException("quarkus.atmosphere.durable-runs.encryption-key must decode to "
+                    + "32 bytes (an AES-256 key); it decodes to " + decoded.length);
+        }
     }
 
     /**
@@ -198,20 +265,34 @@ public class AtmosphereDurableRunsProducer {
      * <p>In a native image that <em>does</em> bundle checkpoint, the application must
      * register {@code SqliteEffectJournal} (constructor) and {@code org.sqlite.JDBC}
      * for reflection; absent that the call falls back to the in-memory journal,
-     * logged by the caller.</p>
+     * logged by the caller. With an encryption key it must also register
+     * {@code org.atmosphere.checkpoint.AesGcmCheckpointCipher} (its
+     * {@code fromBase64} method) and {@code org.atmosphere.checkpoint.CheckpointCipher};
+     * without a key the journal is built through the constructor it always was.</p>
      */
-    private static EffectJournal createSqliteJournal(String path, int maxRuns, int maxEffects) {
+    private static EffectJournal createSqliteJournal(String path, int maxRuns, int maxEffects,
+                                                     String encryptionKey) {
         try {
             var journalClass = loadClass("org.atmosphere.checkpoint.SqliteEffectJournal");
             // Quarkus' isolated runtime classloader does not ServiceLoader-discover
             // the SQLite JDBC driver; initialise it via the journal's own classloader
             // (which carries the transitive sqlite-jdbc) so DriverManager finds it.
             initClass("org.sqlite.JDBC", journalClass.getClassLoader());
-            var constructor = journalClass.getConstructor(java.nio.file.Path.class, int.class, int.class);
-            return (EffectJournal) constructor.newInstance(java.nio.file.Path.of(path), maxRuns, maxEffects);
+            if (encryptionKey == null) {
+                var constructor = journalClass.getConstructor(java.nio.file.Path.class, int.class, int.class);
+                return (EffectJournal) constructor.newInstance(java.nio.file.Path.of(path), maxRuns, maxEffects);
+            }
+            var cipherInterface = loadClass("org.atmosphere.checkpoint.CheckpointCipher");
+            var cipherClass = loadClass("org.atmosphere.checkpoint.AesGcmCheckpointCipher");
+            var cipher = cipherClass.getMethod("fromBase64", String.class).invoke(null, encryptionKey);
+            var constructor = journalClass.getConstructor(
+                    java.nio.file.Path.class, int.class, int.class, cipherInterface);
+            return (EffectJournal) constructor.newInstance(
+                    java.nio.file.Path.of(path), maxRuns, maxEffects, cipher);
         } catch (java.lang.reflect.InvocationTargetException e) {
             // Surface the journal's own failure (e.g. unwritable path) so the
-            // caller's RuntimeException handler falls back to the in-memory journal.
+            // caller's RuntimeException handler falls back to the in-memory journal,
+            // or rethrows the journal's refusal of an encrypted file with no key.
             if (e.getCause() instanceof RuntimeException re) {
                 throw re;
             }

@@ -1673,6 +1673,17 @@ public class AtmosphereProperties {
         /** Hard per-run effect cap; exceeding it fails the run rather than dropping effects. */
         private int maxEffectsPerRun = 2_000;
 
+        /**
+         * Base64-encoded 32-byte AES-256 key that encrypts the payloads of the bundled
+         * {@code sqlite} journal at rest (AES-GCM; the result payload and failure reason
+         * column only, not run ids, keys, digests or leases). Unset (the default): payloads
+         * are stored in clear and the journal logs a startup WARN. A {@code CheckpointCipher}
+         * bean takes precedence (the {@code @Primary} one if there are several; several
+         * without a primary fail startup), with a WARN that the key is unused. A malformed
+         * key fails startup. Rows written in clear before the key was set still read.
+         */
+        private String encryptionKey;
+
         public boolean isEnabled() {
             return enabled;
         }
@@ -1727,6 +1738,14 @@ public class AtmosphereProperties {
 
         public void setMaxEffectsPerRun(int maxEffectsPerRun) {
             this.maxEffectsPerRun = maxEffectsPerRun;
+        }
+
+        public String getEncryptionKey() {
+            return encryptionKey;
+        }
+
+        public void setEncryptionKey(String encryptionKey) {
+            this.encryptionKey = encryptionKey;
         }
     }
 

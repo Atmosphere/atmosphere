@@ -1214,7 +1214,11 @@ public class AtmosphereAiAutoConfiguration {
      * resolved as: a user-supplied {@link org.atmosphere.ai.resume.EffectJournal}
      * bean, else the bundled crash-durable SQLite store when the optional
      * {@code atmosphere-checkpoint} module is present, else the in-memory journal
-     * with a NOT-crash-durable warning (Correctness Invariant #5). The spine is
+     * with a NOT-crash-durable warning (Correctness Invariant #5). The bundled
+     * SQLite journal encrypts its payloads with a user {@code CheckpointCipher}
+     * bean, else with {@code atmosphere.durable-runs.encryption-key}, else stores
+     * them in clear with a startup WARN; a malformed key, or several cipher beans
+     * without a primary, fail startup. The spine is
      * uninstalled and a journal this installer created is closed on shutdown
      * (Ownership, Correctness Invariant #1).
      */
@@ -1225,8 +1229,10 @@ public class AtmosphereAiAutoConfiguration {
             AtmosphereProperties properties,
             org.springframework.beans.factory.ObjectProvider<org.atmosphere.ai.resume.EffectJournal>
                     journalProvider,
-            AtmosphereFramework framework) {
-        return new DurableRunSpineInstaller(properties.getDurableRuns(), journalProvider, framework);
+            AtmosphereFramework framework,
+            org.springframework.beans.factory.BeanFactory beanFactory) {
+        return new DurableRunSpineInstaller(properties.getDurableRuns(), journalProvider, framework,
+                beanFactory);
     }
 
     /**
@@ -1285,14 +1291,19 @@ public class AtmosphereAiAutoConfiguration {
         // installer put there: shutdown removes that one only.
         private final AtmosphereFramework framework;
         private org.atmosphere.ai.resume.DurableRunSpine installedSpine;
+        // Where the bundled journal's factory looks up a user CheckpointCipher
+        // bean; typed as BeanFactory so this class never names a checkpoint type.
+        private final org.springframework.beans.factory.BeanFactory beanFactory;
 
         DurableRunSpineInstaller(AtmosphereProperties.DurableRunsProperties config,
                                  org.springframework.beans.factory.ObjectProvider<
                                          org.atmosphere.ai.resume.EffectJournal> journalProvider,
-                                 AtmosphereFramework framework) {
+                                 AtmosphereFramework framework,
+                                 org.springframework.beans.factory.BeanFactory beanFactory) {
             this.config = config;
             this.journalProvider = journalProvider;
             this.framework = framework;
+            this.beanFactory = beanFactory;
         }
 
         @Override
@@ -1301,6 +1312,10 @@ public class AtmosphereAiAutoConfiguration {
             org.atmosphere.ai.resume.EffectJournal journal;
             if (userJournal != null) {
                 journal = userJournal;
+                if (hasEncryptionKey()) {
+                    logger.warn("atmosphere.durable-runs.encryption-key is set but the application supplies "
+                            + "its own EffectJournal bean, which this key does not configure");
+                }
             } else {
                 journal = resolveBundledJournal();
                 ownedJournal = journal;
@@ -1345,11 +1360,21 @@ public class AtmosphereAiAutoConfiguration {
             if (wantsSqlite && sqlitePresent) {
                 var path = config.getPath().replace(
                         "${java.io.tmpdir}", System.getProperty("java.io.tmpdir"));
+                // A malformed key, an ambiguous or failing CheckpointCipher bean
+                // fail startup here, outside the fallback below: they must never
+                // degrade to an in-memory or plaintext journal.
+                requireWellFormedEncryptionKey();
+                var cipher = SqliteEffectJournalFactory.resolveCipher(config.getEncryptionKey(), beanFactory);
                 try {
-                    var journal = SqliteEffectJournalFactory.create(path, maxRuns, maxEffects);
+                    var journal = SqliteEffectJournalFactory.create(path, maxRuns, maxEffects, cipher);
                     sqliteJournalPath = path;
                     return journal;
                 } catch (RuntimeException e) {
+                    if (SqliteEffectJournalFactory.isCipherRequired(e)) {
+                        // The file holds encrypted payloads and no cipher is
+                        // configured: falling back would drop its recorded runs.
+                        throw e;
+                    }
                     logger.error("Failed to open the SQLite effect journal at {} — falling back to the "
                             + "in-memory journal (NOT crash-durable)", path, e);
                     return new org.atmosphere.ai.resume.InMemoryEffectJournal(maxRuns, maxEffects);
@@ -1360,7 +1385,39 @@ public class AtmosphereAiAutoConfiguration {
                         + "not on the classpath — using the in-memory journal (NOT crash-durable). Add the "
                         + "atmosphere-checkpoint dependency for crash survival.");
             }
+            if (hasEncryptionKey()) {
+                logger.warn("atmosphere.durable-runs.encryption-key is set but the journal is in-memory; "
+                        + "the key applies to the bundled SQLite journal only");
+            }
             return new org.atmosphere.ai.resume.InMemoryEffectJournal(maxRuns, maxEffects);
+        }
+
+        private boolean hasEncryptionKey() {
+            var key = config.getEncryptionKey();
+            return key != null && !key.isBlank();
+        }
+
+        /**
+         * Rejects a key that is not base64 of 32 bytes. The message never
+         * carries the value.
+         */
+        private void requireWellFormedEncryptionKey() {
+            if (!hasEncryptionKey()) {
+                return;
+            }
+            byte[] decoded;
+            try {
+                decoded = java.util.Base64.getDecoder().decode(config.getEncryptionKey().trim());
+            } catch (IllegalArgumentException e) {
+                // The decoder's message quotes the offending character of the
+                // key, so it is not attached as the cause.
+                throw new IllegalStateException(
+                        "atmosphere.durable-runs.encryption-key is not valid base64");
+            }
+            if (decoded.length != 32) {
+                throw new IllegalStateException("atmosphere.durable-runs.encryption-key must decode to "
+                        + "32 bytes (an AES-256 key); it decodes to " + decoded.length);
+            }
         }
 
         @Override
