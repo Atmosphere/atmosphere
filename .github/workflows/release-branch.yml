@@ -15,6 +15,8 @@ name: "Release: Maven Central (release branch)"
 # to main. When main_next_dev_version is set, the last job moves main past the
 # release: main's pom to that SNAPSHOT, the CLI and the docs to the release
 # version, and the release's CHANGELOG section into main's CHANGELOG.
+# advance_main_only runs that last job alone, for a release already tagged
+# and published whose move of main failed: nothing is built or published.
 #
 # Not published from here: atmosphere.js and create-atmosphere-app. npm Trusted
 # Publishing accepts release-4x.yml only, and a patch of the Java line leaves
@@ -46,6 +48,11 @@ on:
       skip_sweep_gate:
         description: 'Emergency only: publish although the sample sweep does not cover this commit. The GitHub release notes say so.'
         required: true
+        type: boolean
+        default: false
+      advance_main_only:
+        description: 'Only move main past release_version, already tagged and published (its move of main failed). Nothing is built or published.'
+        required: false
         type: boolean
         default: false
 
@@ -91,12 +98,27 @@ jobs:
           exit 1
         fi
 
+    - name: With advance_main_only, the release is already tagged
+      if: inputs.advance_main_only
+      env:
+        RELEASE_VERSION: ${{ inputs.release_version }}
+        MAIN_VERSION: ${{ inputs.main_next_dev_version }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        if [ -z "$MAIN_VERSION" ]; then
+          echo "::error::advance_main_only needs main_next_dev_version"; exit 1
+        fi
+        if ! git ls-remote --exit-code --tags "https://github.com/$GH_REPO.git" "refs/tags/atmosphere-$RELEASE_VERSION" > /dev/null; then
+          echo "::error::atmosphere-$RELEASE_VERSION is not tagged: release it first"; exit 1
+        fi
+
   # ─────────────────────────────────────────────
   # Validate inputs and run full test suite
   # ─────────────────────────────────────────────
   validate:
     name: Validate & Test
     needs: [branch]
+    if: ${{ !inputs.advance_main_only }}
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v7
@@ -196,6 +218,7 @@ jobs:
   release-gate-samples:
     name: Release Gate — Samples E2E
     needs: [branch]
+    if: ${{ !inputs.advance_main_only }}
     # Boots every runnable sample from its packaged artifact (java -jar, not
     # spring-boot:run) and runs its Playwright/smoke coverage — the layer
     # where the 2026-07 sweep found failures push-CI never saw. release-maven
@@ -790,8 +813,14 @@ jobs:
   # ─────────────────────────────────────────────
   advance-main:
     name: Move main past the release
-    needs: [release-maven, update-cli]
-    if: inputs.dry_run == false && inputs.main_next_dev_version != ''
+    needs: [branch, release-maven, update-cli]
+    # With advance_main_only every job between is skipped, so the job runs on
+    # the branch check alone; otherwise it waits for the release and the CLI.
+    if: >-
+      ${{ !cancelled() && inputs.dry_run == false && inputs.main_next_dev_version != ''
+          && needs.branch.result == 'success'
+          && (inputs.advance_main_only
+              || (needs.release-maven.result == 'success' && needs.update-cli.result == 'success')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -857,6 +886,11 @@ jobs:
 
     - name: Push main
       run: |
+        # The docs script also sets cli/homebrew/atmosphere.rb, which main keeps
+        # as it is (the tap carries the formula): set it and any plugin leftover
+        # aside, as release-4x.yml does, or the rebase below refuses.
+        git status --short
+        git stash --include-untracked || true
         for attempt in 1 2 3 4 5; do
           git fetch origin main
           if ! git rebase origin/main; then
