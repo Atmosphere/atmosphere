@@ -113,7 +113,12 @@ The **App Bridge** (JSON-RPC over `postMessage`) is **bidirectional**:
 
 For isolation the console renders apps through a **separate-origin sandbox proxy** when a
 distinct origin is available (`atmosphere.mcp-sandbox-origin`, or the `localhost`↔
-`127.0.0.1` sibling in dev), falling back to an opaque-origin sandboxed iframe otherwise.
+`127.0.0.1` sibling in dev). Otherwise it loads the same proxy from its own origin, sandboxed
+without `allow-same-origin` so the proxy runs in an opaque origin. Either way the app runs in a
+frame nested under the proxy, and the proxy's `frame-src 'none'` keeps that frame on the app:
+a link in the app cannot load another page into it, so no other page can reach the bridge. The
+same policy is inherited by the app, so an app cannot embed frames (its `frameDomains` are not
+honoured).
 
 ### Authorization (OAuth Resource Server)
 

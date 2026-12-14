@@ -304,7 +304,8 @@ public class AtmosphereProperties {
      *  origin, which MUST differ from the console's own origin. The configured
      *  origin MUST serve the console's {@code /atmosphere/console/sandbox.html}.
      *  When blank, the console derives a distinct dev origin (localhost ↔
-     *  127.0.0.1) and otherwise falls back to the opaque-origin direct sandbox. */
+     *  127.0.0.1) and otherwise loads the proxy from its own origin under an
+     *  opaque sandbox (no {@code allow-same-origin}). */
     private String mcpSandboxOrigin = "";
 
     public String getConsoleSubtitle() {

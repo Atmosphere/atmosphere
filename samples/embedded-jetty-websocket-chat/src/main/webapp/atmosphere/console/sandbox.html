@@ -2,6 +2,16 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <!-- The nested View frame may never navigate away from the srcdoc this proxy
+       gives it. A link click (or script) in the app would otherwise load an
+       external page into that frame, and the relay below cannot tell that page
+       from the app: the frame's WindowProxy, and so event.source, survives the
+       navigation, and the sandbox flags keep its origin "null" either way.
+       The browser checks a nested frame's navigations against its embedder's
+       frame-src, so 'none' here refuses every one; the srcdoc itself is not
+       fetched and still renders. The srcdoc inherits this policy, so an app
+       cannot frame anything either. -->
+  <meta http-equiv="Content-Security-Policy" content="frame-src 'none'">
   <title>MCP Apps Sandbox Proxy</title>
   <style>html,body{margin:0;height:100%;border:0;background:transparent}
     iframe{width:100%;height:100%;border:0;display:block}</style>
@@ -24,6 +34,12 @@
     3. Proxy renders the inner View iframe with the HTML + a derived CSP.
     4. Proxy relays every other message host<->view, EXCEPT `ui/...sandbox-*`.
   The proxy itself never originates requests (no synthesized ids).
+
+  The relay is bound to the document it rendered: the host's origin is pinned
+  from the first host message, and once the View frame loads anything after
+  its srcdoc the relay to and from that frame is shut for good (the frame-src
+  policy above already refuses the navigation; this keeps the bridge closed if
+  a browser lets one through).
 -->
 <script>
 (function () {
@@ -32,8 +48,12 @@
   if (!host || host === window) { return; }
 
   var view = null; // the inner View iframe element
+  var viewBridged = false; // the relay to/from `view` is open
+  var hostOrigin = null; // pinned from the first host message
 
-  function postToHost(message) { host.postMessage(message, '*'); }
+  // Until the host has spoken, its origin is unknown; only the ready
+  // notification (no data) goes out before that.
+  function postToHost(message) { host.postMessage(message, hostOrigin || '*'); }
 
   // Build a CSP string from the resource's declared domains, with restrictive
   // defaults. Inline script/style are allowed because MCP App HTML is inline by
@@ -43,7 +63,8 @@
     csp = csp || {};
     var connect = (csp.connectDomains || []);
     var resource = (csp.resourceDomains || []);
-    var frame = (csp.frameDomains || []);
+    // frameDomains is not honoured: the proxy's own frame-src 'none', which
+    // the srcdoc inherits, refuses nested frames whatever this policy lists.
     var base = (csp.baseUriDomains || []);
     function join(list) { return list.join(' '); }
     var directives = [
@@ -54,7 +75,7 @@
       "font-src 'self' data: " + join(resource),
       "media-src 'self' data: " + join(resource),
       "connect-src " + (connect.length ? join(connect) : "'none'"),
-      "frame-src " + (frame.length ? join(frame) : "'none'"),
+      "frame-src 'none'",
       "base-uri " + (base.length ? join(base) : "'self'")
     ];
     return directives.map(function (d) { return d.trim(); }).join('; ');
@@ -94,6 +115,7 @@
 
   function renderView(params) {
     if (view) { view.remove(); view = null; }
+    viewBridged = false;
     view = document.createElement('iframe');
     // Inner View: opaque origin (allow-scripts, NO allow-same-origin) unless the
     // host explicitly overrides the sandbox attribute.
@@ -101,8 +123,17 @@
     var allow = buildAllow(params.permissions);
     if (allow) { view.setAttribute('allow', allow); }
     view.setAttribute('title', 'MCP App');
-    view.srcdoc = withCsp(String(params.html || ''), params.csp);
-    document.body.appendChild(view);
+    var rendered = view;
+    var loads = 0;
+    // The first load is the srcdoc. Any later one is another document in the
+    // same frame: close the relay for this frame, both ways, permanently.
+    rendered.addEventListener('load', function () {
+      loads++;
+      if (loads > 1 && view === rendered) { viewBridged = false; }
+    });
+    rendered.srcdoc = withCsp(String(params.html || ''), params.csp);
+    viewBridged = true;
+    document.body.appendChild(rendered);
   }
 
   window.addEventListener('message', function (event) {
@@ -112,6 +143,11 @@
     // From the host (parent): consume sandbox-* control messages; relay the rest
     // to the inner View. The host never sends to the View before `initialized`.
     if (event.source === host) {
+      if (hostOrigin === null) {
+        hostOrigin = event.origin;
+      } else if (event.origin !== hostOrigin) {
+        return;
+      }
       if (d.method === 'ui/notifications/sandbox-resource-ready') {
         renderView(d.params || {});
         return;
@@ -119,12 +155,14 @@
       if (typeof d.method === 'string' && d.method.indexOf('ui/notifications/sandbox-') === 0) {
         return; // other reserved sandbox-* control messages: not forwarded
       }
-      if (view && view.contentWindow) { view.contentWindow.postMessage(d, '*'); }
+      // The View's origin is opaque ("null"), so it cannot be named as a
+      // target; the relay being open for this frame is what scopes the send.
+      if (viewBridged && view && view.contentWindow) { view.contentWindow.postMessage(d, '*'); }
       return;
     }
 
     // From the inner View: relay to the host, except reserved sandbox-* messages.
-    if (view && event.source === view.contentWindow) {
+    if (viewBridged && view && event.source === view.contentWindow) {
       if (typeof d.method === 'string' && d.method.indexOf('ui/notifications/sandbox-') === 0) {
         return;
       }

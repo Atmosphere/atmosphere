@@ -23,18 +23,30 @@ import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
 // opaque-origin iframe with a CSP and transparently relays every non-sandbox-*
 // message. The sandbox origin is the deployer-configured mcpSandboxOrigin, or in
 // dev the localhost↔127.0.0.1 sibling origin. When no distinct origin exists
-// (a single real domain with no config), the host falls back to rendering the
-// HTML directly in an opaque-origin sandboxed iframe (allow-scripts, no
-// allow-same-origin) — still isolated from the host, just without the proxy hop.
+// (a single real domain with no config), the host loads the same proxy from its
+// own origin but sandboxed with allow-scripts only, so the proxy runs in an
+// opaque origin and still cannot reach the console.
+//
+// Either way the app runs under the proxy, whose frame-src 'none' keeps the
+// app's frame on the document it was given: a link in the app cannot put an
+// external page there, where it would otherwise inherit this bridge (the
+// frame's WindowProxy, which the source check compares, survives navigation).
+// Messages are accepted only from the proxy frame AND its expected origin, and
+// sent to that origin when it can be named.
 
 const props = defineProps<{ endpoint: string; active: boolean; sandboxOrigin?: string }>()
 
 const frameEl = ref<HTMLIFrameElement | null>(null)
 const bridgeReady = ref(false)
 
-// Whether the current render goes through the separate-origin sandbox proxy.
-const useProxy = ref(false)
+// Where the sandbox proxy is loaded from, and whether that is a distinct origin
+// ('proxy' mode) or this console's own origin under an opaque sandbox ('direct').
 const proxySrc = ref('')
+const sandboxMode = ref<'proxy' | 'direct'>('direct')
+// The origin the proxy's messages carry, and the postMessage target for it:
+// the distinct sandbox origin, or "null"/'*' for the opaque same-origin proxy.
+let proxyOrigin = 'null'
+let proxyTarget = '*'
 
 interface AppTool {
   name: string
@@ -141,7 +153,6 @@ async function open(app: AppTool) {
   appTools.value = []
   appToolResult.value = ''
   appDeclaresTools = false
-  useProxy.value = false
   proxySrc.value = ''
   rejectAllAppRequests('app reloaded')
   try {
@@ -151,14 +162,20 @@ async function open(app: AppTool) {
       throw new Error('UI resource returned no HTML')
     }
     html.value = content.text
+    // sandbox.html lives next to the console document. The HTML is delivered
+    // later via postMessage, never injected into the host DOM.
     const origin = resolveSandboxOrigin()
+    const base = window.location.pathname.replace(/[^/]*$/, '')
     if (origin) {
-      // sandbox.html lives next to the console document, served from the
-      // distinct origin. The HTML is delivered later via postMessage, never
-      // injected into the host DOM.
-      const base = window.location.pathname.replace(/[^/]*$/, '')
       proxySrc.value = `${origin}${base}sandbox.html`
-      useProxy.value = true
+      sandboxMode.value = 'proxy'
+      proxyOrigin = origin
+      proxyTarget = origin
+    } else {
+      proxySrc.value = `${base}sandbox.html`
+      sandboxMode.value = 'direct'
+      proxyOrigin = 'null'
+      proxyTarget = '*'
     }
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
@@ -167,12 +184,16 @@ async function open(app: AppTool) {
 
 // ── App Bridge (SEP-1865): JSON-RPC over postMessage ─────────────────────
 
+function postToProxy(message: unknown) {
+  frameEl.value?.contentWindow?.postMessage(message, proxyTarget)
+}
+
 function reply(id: unknown, result: unknown) {
-  frameEl.value?.contentWindow?.postMessage({ jsonrpc: '2.0', id, result }, '*')
+  postToProxy({ jsonrpc: '2.0', id, result })
 }
 
 function replyError(id: unknown, code: number, message: string) {
-  frameEl.value?.contentWindow?.postMessage({ jsonrpc: '2.0', id, error: { code, message } }, '*')
+  postToProxy({ jsonrpc: '2.0', id, error: { code, message } })
 }
 
 // Host→App requests: the host is the JSON-RPC client and the app the server.
@@ -203,7 +224,7 @@ function sendToApp(method: string, params: Record<string, unknown>): Promise<any
       reject(new Error(`${method} → app did not respond`))
     }, 5000)
     appPending.set(id, { resolve, reject, timer })
-    win.postMessage({ jsonrpc: '2.0', id, method, params }, '*')
+    win.postMessage({ jsonrpc: '2.0', id, method, params }, proxyTarget)
   })
 }
 
@@ -235,10 +256,10 @@ async function callAppTool(tool: RegisteredTool) {
 }
 
 async function onBridgeMessage(event: MessageEvent) {
-  // Only accept messages from the app iframe we rendered — never a foreign
-  // window. The sandboxed iframe has an opaque ("null") origin, so the source
-  // check (not the origin) is the trustworthy guard.
+  // Only accept messages from the proxy frame we rendered, at the origin it was
+  // loaded from — never a foreign window, nor another document in that frame.
   if (!frameEl.value || event.source !== frameEl.value.contentWindow) return
+  if (event.origin !== proxyOrigin) return
   const msg = event.data
   if (!msg || msg.jsonrpc !== '2.0') return
 
@@ -261,9 +282,8 @@ async function onBridgeMessage(event: MessageEvent) {
     if (msg.method === 'ui/notifications/sandbox-proxy-ready') {
       // The separate-origin proxy is live: hand it the untrusted HTML to render
       // in its nested opaque-origin iframe. The HTML never enters the host DOM.
-      frameEl.value?.contentWindow?.postMessage(
+      postToProxy(
         { jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-ready', params: { html: html.value } },
-        '*',
       )
       return
     }
@@ -327,7 +347,7 @@ watch(() => props.active, (a) => { if (a) loadApps() }, { immediate: true })
            script in its OWN distinct origin; isolation comes from that origin
            differing from the host's, and from the nested opaque-origin View. -->
       <iframe
-        v-if="html && useProxy"
+        v-if="html && proxySrc && sandboxMode === 'proxy'"
         ref="frameEl"
         :src="proxySrc"
         sandbox="allow-scripts allow-same-origin"
@@ -336,10 +356,12 @@ watch(() => props.active, (a) => { if (a) loadApps() }, { immediate: true })
         data-sandbox-mode="proxy"
         title="MCP App"
       ></iframe>
+      <!-- No distinct origin: the same proxy from this origin, opaque-sandboxed
+           (no allow-same-origin), so it cannot reach the console. -->
       <iframe
-        v-else-if="html"
+        v-else-if="html && proxySrc"
         ref="frameEl"
-        :srcdoc="html"
+        :src="proxySrc"
         sandbox="allow-scripts"
         class="app-frame"
         data-testid="mcp-app-frame"
