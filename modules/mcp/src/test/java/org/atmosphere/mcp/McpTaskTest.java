@@ -22,6 +22,7 @@ import org.atmosphere.mcp.annotation.McpParam;
 import org.atmosphere.mcp.annotation.McpTool;
 import org.atmosphere.mcp.registry.McpRegistry;
 import org.atmosphere.mcp.runtime.McpProtocolHandler;
+import org.atmosphere.mcp.runtime.McpSession;
 import org.atmosphere.mcp.runtime.McpTask;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -77,6 +78,10 @@ public class McpTaskTest {
         handler = new McpProtocolHandler("test", "1.0", registry, mock(AtmosphereConfig.class));
         resource = mock(AtmosphereResource.class);
         var request = mock(AtmosphereRequest.class);
+        // Task-augmented calls need an initialized session to own the task.
+        var session = new McpSession();
+        session.markInitialized();
+        when(request.getAttribute(McpSession.ATTRIBUTE_KEY)).thenReturn(session);
         when(resource.getRequest()).thenReturn(request);
         when(resource.uuid()).thenReturn("test-tasks");
     }

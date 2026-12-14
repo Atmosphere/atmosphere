@@ -94,6 +94,19 @@ The relevant `@McpTool` attributes:
 | `readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint` | spec defaults (`false` / `true` / `false` / `true`) | Tool `annotations` in `tools/list`; emitted only when a tool departs from the defaults |
 | `outputType` | `void.class` | Record type advertised as `outputSchema`; results must be a JSON object with its required properties (sent as `structuredContent`), otherwise the call returns `isError` |
 
+**Task visibility.** A task is visible only to the client that created it, on both
+the session (`tools/call` with `params.task`, `tasks/list`, `tasks/get`,
+`tasks/result`, `tasks/cancel`) and the stateless (`tasks/get`, `tasks/update`,
+`tasks/cancel`) dialects. The client is its authenticated principal when the
+request carries one (the container's `getUserPrincipal()`, or the principal a
+`TokenValidator` accepted), so the same principal reaches its tasks from any
+session; otherwise it is the initialized MCP session (a WebSocket connection
+carries its own). A task of another client is answered exactly as an unknown
+task id, and `tasks/list` lists only the caller's tasks. On the session dialect a
+task-augmented `tools/call` or a `tasks/list` with neither a principal nor an
+initialized session is refused. A stateless request with neither creates a task
+that only its random task id reaches; such a task is never listed.
+
 > **Client scope (honest caveat):** this is the **server** track. The outbound
 > `atmosphere-mcp-client` wraps the official MCP Java SDK and cannot yet negotiate the
 > `2026-07-28` stateless model — that waits on upstream SDK support.
