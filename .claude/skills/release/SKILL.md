@@ -1,6 +1,6 @@
 ---
 name: release
-description: Cut an Atmosphere release end to end — the only path to release-4x.yml, and to release-branch.yml for a hotfix. Use whenever a release, a version cut, "ship it" or publishing to Maven Central/npm/Homebrew/SDKMAN is requested. Runs the preflight in order (open carnet, compatibility review, CI green on HEAD, sample sweep covering HEAD), triggers the workflow, verifies every distribution channel, labels the carnet, and cleans up. Stops at the first failed check.
+description: Cut an Atmosphere release end to end — the only path to release-4x.yml, and to release-branch.yml for a hotfix. A security fix (GHSA/CVE) is always a hotfix from the last release, shipped as soon as the fix is ready. Use whenever a release, a version cut, "ship it" or publishing to Maven Central/npm/Homebrew/SDKMAN is requested. Runs the preflight in order (open carnet, compatibility review, CI green on HEAD, sample sweep covering HEAD), triggers the workflow, verifies every distribution channel, labels the carnet, and cleans up. Stops at the first failed check.
 ---
 
 # Release
@@ -15,6 +15,10 @@ at the first one that fails.** A failed check is reported to the maintainer
 with the evidence. It is never worked around, and never answered with
 "CI is green, so it is probably fine": that reasoning shipped 4.0.75 without a
 sweep of its last three user-facing changes.
+
+**A security fix (GHSA, CVE) skips this checklist:** go straight to
+[Security fix](#security-fix-ghsa-cve-ship-it-now) below. It ships from the
+last release with nothing but the fix, as soon as the fix is ready.
 
 ## Step 1: Open carnet
 
@@ -105,6 +109,33 @@ iteration` commit before it.
   needs `--force`; check first that it is clean and has no unpushed commits.
 - Report to the maintainer: one row per channel with its evidence, anything
   that failed, and anything still open.
+
+## Security fix (GHSA, CVE): ship it now
+
+A confirmed vulnerability is released **as soon as its fix is ready**, as a
+hotfix of the **last release**, through `release-branch.yml`. Main's
+unreleased work never rides along, and nothing else is on the table:
+
+- **Base:** the last release. Reuse its `release/<line>` branch when it exists
+  (it already sits at the next SNAPSHOT), else branch from its tag. Never
+  release main for a security fix.
+- **Scope:** the carnet entry the fix closes, and nothing else. Do not list,
+  raise or ask about other open entries, main's backlog or exclusions: they
+  ship with main's next regular release.
+- **Gates that still apply:** the fix's own regression tests bite (fail
+  without the fix), the adversarial review of the fix, the compatibility review
+  of the fix's diff only, pre-push validation and CI green on the branch.
+- **Sweep gate:** the maintainer's standing call for a security hotfix is
+  `skip_sweep_gate` when the fix carries biting regression tests and the
+  branch's CI is green.
+- **Dry run:** only when `release-branch.yml` changed since its last real run.
+- **Public commits stay neutral** until the advisory is published: describe the
+  behavior, never "security", the advisory id, the CVE or the reporter.
+- **After Central serves it:** set the advisory's patched version, request the
+  CVE, publish the advisory, cherry-pick the fix onto main. A reply to the
+  reporter goes out only with the maintainer's OK.
+
+The general hotfix steps below apply, with these rules on top.
 
 ## Hotfix: a patch from a released tag
 
