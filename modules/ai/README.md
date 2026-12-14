@@ -2105,6 +2105,16 @@ public void onPrompt(String message, StreamingSession session, HumanDesk desk) {
   The application's shutdown withdraws what waits.
 - **A reloaded page** gets the card of a question still waiting back when it
   reattaches to the run, and none for one that has ended.
+- **Clients.** atmosphere.js reports the question through the streaming handler
+  `onHumanInput` (and still `onAiEvent`), answers with `handle.answer(requestId,
+  value)` (sent as JSON) or `handle.decline(requestId, reason?)`, and reports a
+  refused answer through `onHumanInputError`. The Atmosphere Console shows a card
+  with the question, its context, the time left and a text box. A non-`string`
+  answer is parsed as JSON before it is sent (for a schema that names no type,
+  text that is not JSON is sent as a JSON string), and a parse error or the
+  server's refusal shows on the card, which waits for another answer. Over the
+  gRPC, A2A and AG-UI transports, which carry no control frame, the card is
+  shown read-only.
 - **Durable runs.** With durable runs on, each ending but `Withdrawn` is recorded as a
   `HUMAN_INPUT` step (an expiry only for a question that was shown): its key folds
   in the run, the question key, the principal and its occurrence; its digest the
@@ -2124,11 +2134,68 @@ public void onPrompt(String message, StreamingSession session, HumanDesk desk) {
   otherwise, see *Encryption at rest* under *Durable Agent Runs*).
 - **Not covered.** A question is live only: it holds its turn's thread and the
   run's lease while it waits, and cannot outlive the turn's deadline (a run is not
-  parked and released while it waits). The model cannot ask (there is no tool for
-  it), questions on A2A, AG-UI and in-process pipeline turns are not recorded for
-  durable runs, A2A and AG-UI answers carry no principal, so they answer anonymous
+  parked and released while it waits). Questions on A2A, AG-UI and in-process
+  pipeline turns are not recorded for durable runs, A2A and AG-UI answers carry
+  no principal, so they answer anonymous
   pipeline questions only, answers sent on a channel are dropped, and an answer
   that reaches another node than the one whose turn asked is not delivered.
+
+### The model asks: `ask_human`
+
+`humanInput = true` on `@AiEndpoint`, `@Agent` or `@Coordinator` offers the model
+the built-in `ask_human` tool (`org.atmosphere.ai.human.AskHumanTool`), so the
+model asks the person a question in its own words:
+
+```java
+@AiEndpoint(path = "/ai/publisher", humanInput = true)
+public class Publisher { ... }
+```
+
+- **Arguments.** `question` (a string, required) and `key` (a short label,
+  optional). The answer type is `String`.
+- **What the model receives.** The answer as written. A decline reads as
+  `The person declined: <reason>` (or `The person declined to answer.`), and
+  silence until the deadline as `No answer before <deadline>`. A question the
+  turn has no time left to show (its deadline less two seconds already passed)
+  ends the call as failed, with `No answer before <deadline>: the turn had no
+  time left to ask the person.`
+- **Withdrawn.** A question withdrawn because its turn was cancelled ends the call
+  as any tool call of a cancelled turn ends: a `tool-error` and
+  `{"error":"The run was cancelled; the tool did not finish."}`. No answer is
+  made up.
+- **The same question, the same wire.** It is a `HumanDesk` question of the turn
+  that called the tool. It shows as `human-input-required`, is answered with
+  `/__approval/<requestId>/respond` or `.../deny` by the same people, and is held
+  to the same bounds and authorization as one a `@Prompt` body asks.
+- **How long it waits.** Live, bounded by its 5-minute timeout and the turn's
+  deadline less two seconds. It never parks the run. The generic tool execution
+  bound (`org.atmosphere.ai.toolExecutionTimeout`, 120 s by default) does not
+  apply to it.
+- **It works on every runtime.** It is an ordinary `ToolDefinition` run by
+  `ToolExecutionHelper`. On an endpoint turn it asks with the turn's
+  cancellation, deadline and principal. On an `@Agent` or `@Coordinator`
+  pipeline turn (A2A, AG-UI, in-process) it asks as the pipeline's caller, who
+  answers through `AiPipeline.tryResolveApproval`.
+- **Durable runs.** The call is recorded as the run's `TOOL_CALL`, and the
+  person's answer as a `HUMAN_INPUT` step inside it. A resume replays a recorded
+  call without asking. A withdrawn call, and one whose question the turn had no
+  time left to show, is marked failed, so a resume asks again. Each call's
+  question key is the label (or `ask_human`) followed by a digest of the call's
+  `TOOL_CALL` key, which counts the run's identical calls the same way on every
+  drive, replayed or not (off a durable run, a digest of the question's text).
+  So a call a resumed run makes after replaying recorded ones never receives
+  their answers, even when it asks the same question, and a call that was still
+  waiting when the node stopped is asked again under its original request id. A
+  model turn that called it is not memoized as a model turn, because the
+  question frame is never recorded.
+- **Where it is not offered or cannot be answered.**
+  - An endpoint's or agent's OpenAI-compatible and batch surfaces, and an
+    agent's or coordinator's channel surface, carry no answer, so there the tool
+    answers at once that nobody can be asked.
+  - An agent's or coordinator's MCP surface leaves it out, and a headless agent
+    does not register it.
+  - A tool the application already registered under the name `ask_human` is kept,
+    and a warning is logged.
 
 ## Decision models (typed choice / score / boolean)
 

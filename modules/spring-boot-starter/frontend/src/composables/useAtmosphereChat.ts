@@ -67,6 +67,64 @@ export function approvalOutcome(result: unknown): ToolCall['outcome'] {
   return status === 'timeout' ? 'timed-out' : status === 'cancelled' ? 'denied' : undefined
 }
 
+/**
+ * A question the server asks a person and waits for (`human-input-required`):
+ * a `@Prompt` body asked it through `HumanDesk`, or the model asked it with the
+ * built-in `ask_human` tool.
+ */
+export interface PendingHumanInput {
+  requestId: string
+  questionKey: string
+  prompt: string
+  /** The answer's JSON schema, parsed; `null` when the server sent none. */
+  jsonSchema: Record<string, unknown> | null
+  /** The schema's `type` (`string`, `object`, ...); '' when it names none. A `string` answer is sent as typed. */
+  answerType: string
+  context: Record<string, unknown>
+  expiresIn: number
+  requestedAt: number
+  /** The session that asked: its terminal frame ends the question. */
+  sessionId?: string
+  /** Why the last answer was not sent or was refused by the server; the question still waits. */
+  error?: string
+  /** The answer last sent, shown again when the server refuses it. */
+  lastAnswer?: string
+  /** Why this page cannot answer the question (its transport carries no control frame); its card is read-only. */
+  unanswerable?: string
+}
+
+/** A question id the server mints. */
+const HUMAN_INPUT_ID = /^hin_[A-Za-z0-9]+$/
+
+/** The question a `human-input-required` frame's data carries, or `null` when it has no usable id. */
+export function parseHumanInput(data: unknown, sessionId?: string): PendingHumanInput | null {
+  if (!data || typeof data !== 'object') return null
+  const d = data as Record<string, unknown>
+  if (typeof d.requestId !== 'string' || !HUMAN_INPUT_ID.test(d.requestId)) return null
+  let schema: unknown = d.jsonSchema
+  if (typeof schema === 'string') {
+    try {
+      schema = JSON.parse(schema)
+    } catch {
+      schema = null
+    }
+  }
+  const jsonSchema = schema && typeof schema === 'object' && !Array.isArray(schema)
+    ? schema as Record<string, unknown> : null
+  return {
+    requestId: d.requestId,
+    questionKey: typeof d.questionKey === 'string' ? d.questionKey : '',
+    prompt: typeof d.prompt === 'string' ? d.prompt : '',
+    jsonSchema,
+    answerType: typeof jsonSchema?.type === 'string' ? jsonSchema.type : '',
+    context: d.context && typeof d.context === 'object' && !Array.isArray(d.context)
+      ? d.context as Record<string, unknown> : {},
+    expiresIn: typeof d.expiresIn === 'number' ? d.expiresIn : 0,
+    requestedAt: Date.now(),
+    ...(sessionId ? { sessionId } : {}),
+  }
+}
+
 export interface SessionStats {
   totalStreamingTexts: number
   elapsedMs: number
@@ -80,6 +138,12 @@ export function useAtmosphereChat(endpoint: string = '/atmosphere/ai-chat',
                                   room?: string) {
   const messages = ref<ChatMessage[]>([])
   const toolCalls = ref<ToolCall[]>([])
+  // Questions the server waits for a person to answer, shown as cards until
+  // answered, declined or ended with the turn that asked.
+  const humanInputs = ref<PendingHumanInput[]>([])
+  // Answered cards, kept so a refusal of the answer (the server's own error
+  // frame) brings the card back with the reason. Bounded.
+  const sentHumanInputs = new Map<string, PendingHumanInput>()
   // This page's name in a broadcast room: the author of what it sends (and its
   // Room Protocol member id). A broadcast endpoint writes a message to every
   // subscriber, the sender included; the page already shows what it sent as
@@ -460,7 +524,54 @@ export function useAtmosphereChat(endpoint: string = '/atmosphere/ai-chat',
   let droppedMidAnswer = false
   let droppedSessionId: string | null = null
 
+  /**
+   * The server refused an answer to a question (`{"type":"error","code":...,
+   * "requestId":"hin_…","recoverable":true}`, a session of its own): the card
+   * shows why and stays, and the turn that asked goes on. Never an error of
+   * the turn.
+   */
+  function humanInputRefused(msg: Record<string, unknown>): boolean {
+    if (msg.type !== 'error' || msg.recoverable !== true || typeof msg.code !== 'string'
+        || typeof msg.requestId !== 'string' || !HUMAN_INPUT_ID.test(msg.requestId)) {
+      return false
+    }
+    const requestId = msg.requestId
+    const reason = typeof msg.data === 'string' && msg.data ? msg.data : msg.code
+    const card = humanInputs.value.find(c => c.requestId === requestId) ?? sentHumanInputs.get(requestId)
+    if (card) {
+      sentHumanInputs.delete(requestId)
+      showHumanInput({ ...card, error: reason })
+    }
+    return true
+  }
+
+  function showHumanInput(card: PendingHumanInput) {
+    const others = humanInputs.value.filter(c => c.requestId !== card.requestId)
+    humanInputs.value = [...others, card]
+  }
+
+  function rememberSentHumanInput(card: PendingHumanInput) {
+    sentHumanInputs.delete(card.requestId)
+    sentHumanInputs.set(card.requestId, card)
+    if (sentHumanInputs.size > MAX_TRACKED_TURNS) {
+      sentHumanInputs.delete(sentHumanInputs.keys().next().value as string)
+    }
+  }
+
+  /** The turn `msg` ends asked its questions for nothing more: their cards go. */
+  function endHumanInputsOf(msg: Record<string, unknown>) {
+    const sessionId = typeof msg.sessionId === 'string' ? msg.sessionId : null
+    if (!sessionId) return
+    if (humanInputs.value.some(c => c.sessionId === sessionId)) {
+      humanInputs.value = humanInputs.value.filter(c => c.sessionId !== sessionId)
+    }
+    for (const [id, card] of sentHumanInputs) {
+      if (card.sessionId === sessionId) sentHumanInputs.delete(id)
+    }
+  }
+
   function handleStreamingEvent(msg: Record<string, unknown>) {
+    if (humanInputRefused(msg)) return
     if (alreadyReceived(msg)) return
     if (droppedMidAnswer && typeof msg.sessionId === 'string') {
       droppedMidAnswer = false
@@ -486,6 +597,7 @@ export function useAtmosphereChat(endpoint: string = '/atmosphere/ai-chat',
     }
     if (type === 'complete' || type === 'error' || type === 'cancelled') {
       if (!inFlightPrompt()) restoredBubbleId = null
+      endHumanInputsOf(msg)
     }
 
     if (!type && typeof msg.message === 'string' && msg.message) {
@@ -809,6 +921,18 @@ export function useAtmosphereChat(endpoint: string = '/atmosphere/ai-chat',
             id, name: toolName || 'approval', args, done: false, approval, sessionId: sessionOf(msg),
           }]
         }
+        break
+      }
+      case 'human-input-required': {
+        // A question for the person, answered on its card (answerHumanInput /
+        // declineHumanInput). A reattached page gets the card of a question
+        // still waiting again: the same request id replaces it.
+        const card = parseHumanInput(msg.data, sessionOf(msg))
+        if (!card) break
+        sentHumanInputs.delete(card.requestId)
+        showHumanInput(transport?.canSendControl === false
+          ? { ...card, unanswerable: `This question cannot be answered over the ${transport.name} transport.` }
+          : card)
         break
       }
       case 'entity-start':
@@ -1168,6 +1292,48 @@ export function useAtmosphereChat(endpoint: string = '/atmosphere/ai-chat',
     transport.sendControl(`/__approval/${approvalId}/${approved ? 'approve' : 'deny'}`)
   }
 
+  /**
+   * Answer the question `requestId` with what the person typed: as typed for
+   * a `string` answer, else parsed as JSON (a parse error shows on the card and
+   * nothing is sent; for a schema that names no type, the text is sent as a
+   * JSON string). Nothing is sent over a transport with no control frame. Sent as a control frame, as an approval is; the card
+   * goes until the server refuses the answer or the turn ends.
+   */
+  function answerHumanInput(requestId: string, text: string): boolean {
+    const card = humanInputs.value.find(c => c.requestId === requestId)
+    if (!transport || !card || !HUMAN_INPUT_ID.test(requestId) || card.unanswerable
+        || transport.canSendControl === false) return false
+    let value: unknown = text
+    if (card.answerType !== 'string') {
+      try {
+        value = JSON.parse(text)
+      } catch (e) {
+        // A schema that names no type (an enum, a union, none at all): the
+        // text goes as a JSON string. A typed non-string answer must be JSON.
+        if (card.answerType !== '') {
+          showHumanInput({ ...card, error: `Not valid JSON: ${(e as Error).message}`, lastAnswer: text })
+          return false
+        }
+      }
+    }
+    humanInputs.value = humanInputs.value.filter(c => c.requestId !== requestId)
+    rememberSentHumanInput({ ...card, error: undefined, lastAnswer: text })
+    transport.sendControl(`/__approval/${requestId}/respond ${JSON.stringify(value)}`)
+    return true
+  }
+
+  /** Decline the question `requestId`, with the person's reason when they gave one. */
+  function declineHumanInput(requestId: string, reason?: string): boolean {
+    const card = humanInputs.value.find(c => c.requestId === requestId)
+    if (!transport || !card || !HUMAN_INPUT_ID.test(requestId) || card.unanswerable
+        || transport.canSendControl === false) return false
+    const why = reason?.replace(/\s+/g, ' ').trim()
+    humanInputs.value = humanInputs.value.filter(c => c.requestId !== requestId)
+    rememberSentHumanInput({ ...card, error: undefined })
+    transport.sendControl(why ? `/__approval/${requestId}/deny ${why}` : `/__approval/${requestId}/deny`)
+    return true
+  }
+
   function clearMessages() {
     // A reply still streaming belongs to the conversation being cleared —
     // without the discard flag its late deltas would resurrect an assistant
@@ -1179,6 +1345,8 @@ export function useAtmosphereChat(endpoint: string = '/atmosphere/ai-chat',
     }
     messages.value = []
     toolCalls.value = []
+    humanInputs.value = []
+    sentHumanInputs.clear()
     agentSteps.value = {}
     governanceFeedback.value = null
     stats.value = null
@@ -1215,6 +1383,9 @@ export function useAtmosphereChat(endpoint: string = '/atmosphere/ai-chat',
     send,
     clearMessages,
     respondToApproval,
+    humanInputs,
+    answerHumanInput,
+    declineHumanInput,
     stats,
     routing,
     governanceFeedback,

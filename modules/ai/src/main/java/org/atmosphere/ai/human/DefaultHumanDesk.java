@@ -80,10 +80,27 @@ final class DefaultHumanDesk implements HumanDesk {
 
         private final DefaultHumanDesk desk;
         private final StreamingSession session;
+        /** Where the question's card is emitted: the turn's session, or what a tool call writes to. */
+        private final StreamingSession emitTo;
 
         TurnDesk(DefaultHumanDesk desk, StreamingSession session) {
+            this(desk, session, session);
+        }
+
+        private TurnDesk(DefaultHumanDesk desk, StreamingSession session, StreamingSession emitTo) {
             this.desk = desk;
             this.session = session;
+            this.emitTo = emitTo;
+        }
+
+        /**
+         * This turn's desk emitting its question's card on {@code dispatch}, the
+         * session a tool call of the turn writes to: a recorder of the model turn
+         * wrapping the turn's session sees the question and does not memoize the
+         * turn. Cancellation, deadline, principal and durability stay the turn's.
+         */
+        TurnDesk via(StreamingSession dispatch) {
+            return dispatch == null || dispatch == emitTo ? this : new TurnDesk(desk, session, dispatch);
         }
 
         HumanInputs inputs() {
@@ -97,23 +114,38 @@ final class DefaultHumanDesk implements HumanDesk {
 
         @Override
         public <T> HumanAnswer<T> ask(HumanQuestion<T> question) {
+            return askTracked(question).answer();
+        }
+
+        /**
+         * How {@link #ask} ended, and whether that ending is one a durable run
+         * may record: not an expiry the turn had no time left to show.
+         *
+         * @param answer     the ending
+         * @param recordable {@code false} only for an {@code Expired} nobody saw
+         */
+        record Asked<T>(HumanAnswer<T> answer, boolean recordable) {
+        }
+
+        /** {@link #ask}, telling an expiry nobody saw from one that was shown. */
+        <T> Asked<T> askTracked(HumanQuestion<T> question) {
             Objects.requireNonNull(question, "question");
             var inputs = desk.inputs();
             if (inputs.isClosed()) {
-                return new HumanAnswer.Withdrawn<>(RunCancelledException.Reason.OPERATOR);
+                return new Asked<>(new HumanAnswer.Withdrawn<>(RunCancelledException.Reason.OPERATOR), true);
             }
             var cancelled = cancelReason();
             if (cancelled.isPresent()) {
-                return new HumanAnswer.Withdrawn<>(cancelled.get());
+                return new Asked<>(new HumanAnswer.Withdrawn<>(cancelled.get()), true);
             }
             if (Thread.currentThread().isInterrupted()) {
-                return new HumanAnswer.Withdrawn<>(RunCancelledException.Reason.CALLER);
+                return new Asked<>(new HumanAnswer.Withdrawn<>(RunCancelledException.Reason.CALLER), true);
             }
             var durable = DurableHumanInput.begin(session, question);
             if (durable != null) {
                 var replayed = durable.replay(question.answerType());
                 if (replayed.isPresent()) {
-                    return replayed.get();
+                    return new Asked<>(replayed.get(), true);
                 }
             }
             var requestId = durable != null ? durable.requestId() : HumanInputs.randomRequestId();
@@ -122,7 +154,7 @@ final class DefaultHumanDesk implements HumanDesk {
                 // No time left in the turn to ask: expired without asking. Not
                 // recorded: nobody saw the question, so a resume with time left
                 // asks it rather than replaying an expiry.
-                return new HumanAnswer.Expired<>(deadline);
+                return new Asked<>(new HumanAnswer.Expired<>(deadline), false);
             }
             if (durable != null) {
                 durable.record();
@@ -134,7 +166,7 @@ final class DefaultHumanDesk implements HumanDesk {
                 if (durable != null) {
                     durable.abandon("the application's human input registry is closed");
                 }
-                return new HumanAnswer.Withdrawn<>(RunCancelledException.Reason.OPERATOR);
+                return new Asked<>(new HumanAnswer.Withdrawn<>(RunCancelledException.Reason.OPERATOR), true);
             } catch (RuntimeException rejected) {
                 if (durable != null) {
                     durable.abandon("not asked: " + rejected.getMessage());
@@ -159,7 +191,7 @@ final class DefaultHumanDesk implements HumanDesk {
                     entry.withdraw(cancelled.get());
                 } else if (!entry.answer.isDone()) {
                     // Registered, then emitted: an answer to the card finds the question.
-                    session.emit(new AiEvent.HumanInputRequired(requestId, question.key(), question.prompt(),
+                    emitTo.emit(new AiEvent.HumanInputRequired(requestId, question.key(), question.prompt(),
                             AnswerCodec.jsonSchema(question.answerType()), question.context(),
                             expiresIn(deadline)));
                 }
@@ -177,7 +209,7 @@ final class DefaultHumanDesk implements HumanDesk {
             if (durable != null) {
                 durable.settle(answer);
             }
-            return answer;
+            return new Asked<>(answer, true);
         }
 
         private <T> HumanAnswer<T> await(HumanInputs.Pending<T> entry, Instant deadline) {

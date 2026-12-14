@@ -1041,6 +1041,11 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         if (memory != null) {
             steps.add(org.atmosphere.ai.resume.EffectKind.MEMORY_WRITE);
         }
+        if (toolRegistry != null
+                && toolRegistry.getTool(org.atmosphere.ai.human.AskHumanTool.TOOL_NAME).isPresent()) {
+            // The ask_human tool records the person's answer as a step of its own.
+            steps.add(org.atmosphere.ai.resume.EffectKind.HUMAN_INPUT);
+        }
         if (runtime instanceof org.atmosphere.ai.llm.BuiltInAgentRuntime) {
             steps.add(org.atmosphere.ai.resume.EffectKind.LLM_ROUND);
             steps.add(org.atmosphere.ai.resume.EffectKind.RUN_INPUT);
@@ -2132,6 +2137,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                             resource.uuid(), e.getMessage());
                 }
             }
+            // The built-in ask_human tool asks through this turn's desk.
+            org.atmosphere.ai.human.AskHumanTool.bindTurn(toolScope, session);
             session.setInjectables(toolScope);
         }
 

@@ -72,6 +72,10 @@ public class AiFeatureTestServer {
             framework.addAtmosphereHandler("/ai/intent", new IntentRoutingTestHandler());
             framework.getAtmosphereConfig().startupHook(started -> new AiEndpointProcessor()
                     .handle(started, annotated(IntentRoutingTestEndpoint.class)));
+            // A @Prompt body that asks the person a typed question through its
+            // HumanDesk, answered or declined on the same connection.
+            framework.getAtmosphereConfig().startupHook(started -> new AiEndpointProcessor()
+                    .handle(started, annotated(HumanInputTestEndpoint.class)));
             framework.addAtmosphereHandler("/ai/passivation",
                     new PassivationTestHandler());
             framework.addAtmosphereHandler("/ai/cache-coalescing", new CacheCoalescingTestHandler());

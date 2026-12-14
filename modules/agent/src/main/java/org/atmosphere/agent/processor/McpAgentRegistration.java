@@ -84,6 +84,10 @@ final class McpAgentRegistration {
 
             // Bridge @AiTool methods (from ToolRegistry) into MCP tools.
             for (var tool : toolRegistry.allTools()) {
+                if (org.atmosphere.ai.human.AskHumanTool.isBuiltIn(tool)) {
+                    // An MCP call has no turn to ask a person in.
+                    continue;
+                }
                 List<McpRegistry.ParamEntry> params = new ArrayList<>();
                 for (var p : tool.parameters()) {
                     params.add(new McpRegistry.ParamEntry(

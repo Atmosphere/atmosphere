@@ -128,6 +128,8 @@ export class GrpcChatTransport implements ChatTransport {
     this.sending = this.sending.then(() => this.unarySend(text, trackingId))
   }
 
+  readonly canSendControl = false
+
   sendControl(): void {
     // The Connect chat service has no control frames — documented no-op.
   }

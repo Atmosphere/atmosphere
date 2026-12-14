@@ -167,6 +167,11 @@ public class AgentProcessor implements Processor<Object> {
             var runtime = resolveRuntime(settings, aiEnvironment.runtimes().resolveAll());
             AiConversationMemory memory = resolveMemory(DEFAULT_MAX_HISTORY, framework);
             var toolRegistry = registerTools(instance);
+            // humanInput: the built-in ask_human tool, asking through the
+            // HumanDesk this agent's turns receive (published below).
+            if (annotation.humanInput()) {
+                org.atmosphere.ai.human.AskHumanTool.register(toolRegistry, "@Agent " + agentName);
+            }
 
             // MCP.md: connect the workspace's outbound MCP servers and register
             // their remote tools into this agent's registry so they flow to the
@@ -315,6 +320,14 @@ public class AgentProcessor implements Processor<Object> {
             // parameters identically on the A2A / AG-UI / channel paths
             // (Correctness Invariant #7, Mode Parity).
             pipeline.setToolInjectables(agentInjectables);
+            // No answer to a question reaches the OpenAI-compatible, batch and
+            // channel surfaces: they run on a pipeline whose tool scope has no
+            // HumanDesk, so ask_human answers there at once that nobody can be
+            // asked, as on an @AiEndpoint's (Mode Parity #7).
+            var pipelinePrompt = systemPrompt;
+            var answerlessPipeline = answerlessPipeline(annotation, pipeline, () -> buildPipeline(framework,
+                    skillFile, annotatedClass, agentName, annotation.description(), runtime, pipelinePrompt,
+                    settings.model(), memory, toolRegistry, metrics));
             // The @Prompt method gets the same injectables on A2A and AG-UI as
             // on the web path and in-process (Mode Parity #7).
             var promptInjectables = java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<Class<?>, Object>(agentInjectables));
@@ -339,7 +352,7 @@ public class AgentProcessor implements Processor<Object> {
                     }
                 }
             }
-            wireChannelBridge(agentName, commandRouter, instance, systemPrompt, pipeline,
+            wireChannelBridge(agentName, commandRouter, instance, systemPrompt, answerlessPipeline,
                     channels, protocols);
             // Opt-in OpenAI-compatible serving (atmosphere.ai.openai.enabled):
             // expose the agent's governed pipeline as a chat-completions
@@ -347,7 +360,7 @@ public class AgentProcessor implements Processor<Object> {
             // same admission chain as the A2A / AG-UI / channel surfaces
             // (Mode Parity #7). No-op while the endpoint is disabled.
             if (org.atmosphere.ai.openai.OpenAiServingRegistrar.registerAgent(
-                    framework, agentName, pipeline, memory,
+                    framework, agentName, answerlessPipeline, memory,
                     typedSurfaces.contains(ProtocolSurface.OPENAI) ? responseType : null)) {
                 protocols.add("openai");
             }
@@ -356,7 +369,7 @@ public class AgentProcessor implements Processor<Object> {
             // job surface, so every batch item rides the identical admission
             // chain (Mode Parity #7). No-op while the endpoint is disabled.
             if (org.atmosphere.ai.batch.BatchServingRegistrar.registerAgent(
-                    framework, agentName, pipeline, memory)) {
+                    framework, agentName, answerlessPipeline, memory)) {
                 protocols.add("batch");
             }
 
@@ -527,6 +540,25 @@ public class AgentProcessor implements Processor<Object> {
     }
 
     /**
+     * The pipeline of the surfaces no answer to a question reaches (the
+     * OpenAI-compatible, batch and channel surfaces): {@code pipeline} itself
+     * unless the agent offers {@code ask_human}; then a pipeline built the
+     * same way whose tool injectables are {@code pipeline}'s without the
+     * {@code HumanDesk}, so the tool answers at once that nobody can be asked
+     * rather than waiting out its timeout. Package-private for
+     * {@code AgentAskHumanToolTest}.
+     */
+    static org.atmosphere.ai.AiPipeline answerlessPipeline(Agent annotation, org.atmosphere.ai.AiPipeline pipeline,
+            java.util.function.Supplier<org.atmosphere.ai.AiPipeline> build) {
+        if (!annotation.humanInput()) {
+            return pipeline;
+        }
+        var answerless = build.get();
+        answerless.setToolInjectables(org.atmosphere.ai.human.AskHumanTool.withoutDesk(pipeline.toolInjectables()));
+        return answerless;
+    }
+
+    /**
      * Returns {@code true} if the agent should run headless (no WebSocket UI):
      * either explicitly set, or auto-detected when the class has skill handlers but no {@code @Prompt}.
      */
@@ -587,6 +619,10 @@ public class AgentProcessor implements Processor<Object> {
         var protocols = new ArrayList<String>();
         var basePath = "/atmosphere/agent/" + agentName;
 
+        if (annotation.humanInput()) {
+            logger.warn("Headless agent '{}' declares humanInput; a headless agent has no turn to ask a person "
+                    + "in, so '{}' is not registered", agentName, org.atmosphere.ai.human.AskHumanTool.TOOL_NAME);
+        }
         try {
             var toolRegistry = registerTools(instance);
 

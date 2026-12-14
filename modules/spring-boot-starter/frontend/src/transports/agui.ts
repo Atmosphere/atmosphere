@@ -177,6 +177,8 @@ export class AgUiChatTransport implements ChatTransport {
     void this.run(text, this.abort.signal)
   }
 
+  readonly canSendControl = false
+
   sendControl(): void {
     // AG-UI has no client→server control channel mid-run — documented no-op.
   }

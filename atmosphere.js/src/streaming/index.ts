@@ -16,6 +16,7 @@
 
 import type { AtmosphereRequest, Subscription } from '../types';
 import type { StreamingHandlers, StreamingHandle, StreamingMessage, SessionStats, RoutingInfo, SendOptions, PolicyDenial } from './types';
+import { humanInputAnswer, humanInputDecline, parseHumanInputError, parseHumanInputQuestion } from './human-input';
 import { parseStreamingMessage } from './decoder';
 import { parsePolicyDenial } from './policy-denial';
 import { parseToolPart } from './tool-part';
@@ -66,6 +67,11 @@ export async function subscribeStreaming(
   const runOfSession = new Map<string, string>();
   const sessionOfRun = new Map<string, string>();
   const promptedTurns = new Map<string, true>();
+  // Questions of the followed session reported and not yet answered, by
+  // request id: the run's replay after a reconnect writes a question again,
+  // and it is not reported twice. A question the session asks again on its
+  // own (a resumed run re-asking under the same id) is always reported.
+  const shownQuestions = new Map<string, true>();
 
   // Session stats tracking (reset between sends)
   let streamingTextCount = 0;
@@ -118,6 +124,14 @@ export async function subscribeStreaming(
         remember(sessionOfRun, msg.value, msg.sessionId);
       }
 
+      // A refused answer to a question (its own session, numbered 1): told to
+      // the person who answered, never taken as the end of the turn that asked.
+      const humanInputError = parseHumanInputError(msg);
+      if (humanInputError) {
+        handlers.onHumanInputError?.(humanInputError);
+        return;
+      }
+
       if (msg.type === 'prompt') {
         // A room member's prompt, whatever turn it opens: reported once per
         // turn, without changing which session this handle follows. The run's
@@ -140,6 +154,10 @@ export async function subscribeStreaming(
         if (!sessionDone && isTerminal(msg)) {
           sessionDone = true;
           remember(finishedSessions, replayOf, true);
+          dispatchFrame(msg);
+        } else if (!sessionDone && isUnshownQuestion(msg)) {
+          // A question the turn asked while the connection was down: it
+          // still waits for an answer, so it is reported (once).
           dispatchFrame(msg);
         }
         return;
@@ -185,12 +203,22 @@ export async function subscribeStreaming(
     lastSeq = -1;
     sessionDone = false;
     awaitingReply = false;
+    shownQuestions.clear();
     streamingTextCount = 0;
     startTime = null;
     routing = {};
   }
 
+  function isUnshownQuestion(msg: StreamingMessage): boolean {
+    const question = questionId(msg);
+    return question !== null && !shownQuestions.has(question);
+  }
+
   function dispatchFrame(msg: StreamingMessage) {
+    const question = questionId(msg);
+    if (question !== null) {
+      remember(shownQuestions, question, true);
+    }
     // Durable crash-resume run-id capture happens universally in the transport
     // layer (BaseTransport.captureRunId), so it covers direct subscribe()
     // callers — the Atmosphere Console — as well as this helper.
@@ -231,6 +259,15 @@ export async function subscribeStreaming(
       return null;
     },
     resetSession,
+    answer(requestId: string, value: unknown) {
+      // A control frame: no new turn, so the followed session is kept.
+      sub.push(humanInputAnswer(requestId, value));
+      shownQuestions.delete(requestId);
+    },
+    decline(requestId: string, reason?: string) {
+      sub.push(humanInputDecline(requestId, reason));
+      shownQuestions.delete(requestId);
+    },
     suspend() {
       sub.suspend();
     },
@@ -279,6 +316,15 @@ function remember<V>(map: Map<string, V>, key: string, value: V): void {
 }
 
 /** Whether `msg` ends its session: complete, error or cancelled, in either wire format. */
+/** The request id of a `human-input-required` frame, or `null` for any other frame. */
+function questionId(msg: StreamingMessage): string | null {
+  if (msg.event !== 'human-input-required') return null;
+  const data = msg.data as unknown;
+  return typeof data === 'object' && data !== null
+    && typeof (data as Record<string, unknown>).requestId === 'string'
+    ? (data as Record<string, unknown>).requestId as string : null;
+}
+
 function isTerminal(msg: StreamingMessage): boolean {
   if (msg.event) {
     return msg.event === 'complete' || msg.event === 'error';
@@ -387,6 +433,14 @@ function dispatch(
           streamingTextsPerSecond: elapsed > 0 ? (state.streamingTextCount / elapsed) * 1000 : 0,
         };
         handlers.onSessionComplete?.(stats, { ...state.routing });
+        break;
+      }
+      case 'human-input-required': {
+        const question = parseHumanInputQuestion(data);
+        if (question) {
+          handlers.onHumanInput?.(question);
+        }
+        handlers.onAiEvent?.(msg.event, data);
         break;
       }
       default: {

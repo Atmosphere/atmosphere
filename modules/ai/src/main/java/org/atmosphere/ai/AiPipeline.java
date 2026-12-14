@@ -1173,6 +1173,12 @@ public class AiPipeline {
                 scoped.putIfAbsent(org.atmosphere.ai.tool.ToolScopes.ConversationScope.class,
                         new org.atmosphere.ai.tool.ToolScopes.ConversationScope(clientId));
             }
+            // Who the turn is for: the principal a question the built-in
+            // ask_human tool asks belongs to, the one tryResolveApproval
+            // authorizes its answer against.
+            if (caller != null) {
+                scoped.putIfAbsent(PipelineCaller.class, caller);
+            }
             effectiveTarget = new ToolInjectablesSession(effectiveTarget, scoped);
         }
 

@@ -32,4 +32,6 @@ export type {
   SessionStats,
   RoutingInfo,
   SendOptions,
+  HumanInputQuestion,
+  HumanInputError,
 } from './streaming/types';

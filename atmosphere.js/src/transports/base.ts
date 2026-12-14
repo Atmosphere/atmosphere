@@ -44,6 +44,16 @@ import { computeReconnectDelay, maxReconnectAttempts } from '../utils/reconnect-
 const TRACKING_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 /**
+ * The server's refusal of an answer to a question it asked a person
+ * (`{"type":"error","code":...,"requestId":"hin_…","recoverable":true}`). It is
+ * written under a session of its own while the turn that asked keeps waiting,
+ * so it ends no run.
+ */
+function isAnswerRefusal(msg: { requestId?: unknown; recoverable?: unknown }): boolean {
+  return msg.recoverable === true && typeof msg.requestId === 'string' && /^hin_[A-Za-z0-9]+$/.test(msg.requestId);
+}
+
+/**
  * Base class for all transport implementations.
  *
  * Provides protocol handling (handshake, heartbeat, message tracking),
@@ -535,7 +545,7 @@ export abstract class BaseTransport<T = unknown> {
     for (const line of body.split('\n')) {
       const frame = line.trim();
       if (!frame.startsWith('{')) continue;
-      let msg: { type?: unknown; key?: unknown; value?: unknown } | null;
+      let msg: { type?: unknown; key?: unknown; value?: unknown; requestId?: unknown; recoverable?: unknown } | null;
       try {
         msg = JSON.parse(frame);
       } catch {
@@ -554,7 +564,8 @@ export abstract class BaseTransport<T = unknown> {
         // The server never received the prompt: send it again, under the same id.
         this.resendPendingPrompt();
       } else if (this.protocol.runId !== null
-          && (msg.type === 'complete' || msg.type === 'error' || msg.type === 'cancelled')) {
+          && (msg.type === 'complete' || msg.type === 'error' || msg.type === 'cancelled')
+          && !isAnswerRefusal(msg)) {
         // The end of the run the pending prompt named (a replay after a reload
         // writes no id frame) settles it too; the end of another run does not.
         if (this.protocol.runId === this.pendingPrompt?.runId) {

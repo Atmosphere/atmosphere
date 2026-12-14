@@ -1243,6 +1243,44 @@ admitted)
 (`own` is `true` for this connection's own prompt); `useStreamingRN` takes the same
 `onPrompt` option.
 
+#### Questions the server asks a person
+
+When a `@Prompt` body asks through `HumanDesk`, or the model calls the built-in
+`ask_human` tool, the turn waits for a person's answer. The server sends a
+`human-input-required` frame. `onHumanInput` reports it typed, and `onAiEvent`
+still fires for it. Answer with `handle.answer(requestId, value)` or decline
+with `handle.decline(requestId, reason?)`:
+
+```typescript
+const handle = await subscribeStreaming(atmosphere, { url: '/ai/publisher', transport: 'websocket' }, {
+  onStreamingText: (text) => process.stdout.write(text),
+  onHumanInput: ({ requestId, prompt, jsonSchema, context, expiresIn }) => {
+    // jsonSchema is the answer's schema, parsed: {"type":"string"}, an object schema, ...
+    showCard(prompt, jsonSchema, context, expiresIn, {
+      onAnswer: (value) => handle.answer(requestId, value),   // sent as JSON
+      onDecline: (why) => handle.decline(requestId, why),
+    });
+  },
+  onHumanInputError: ({ requestId, code, message }) => {
+    // REFUSED | MALFORMED | TOO_LARGE: the question still waits, so the person can answer again
+    showCardError(requestId, message);
+  },
+});
+```
+
+- **Control frames.** `answer` sends `/__approval/<requestId>/respond <JSON>` and
+  `decline` sends `/__approval/<requestId>/deny [reason]`. They do not start a
+  new turn: the handle keeps following the turn that asked, and the rest of its
+  reply streams in as usual.
+- **Request ids.** Both throw for a request id that is not `hin_` followed by
+  letters or digits, and send nothing.
+- **Refused answers.** The server answers a refused answer with an `error` frame
+  of its own (`code`, `requestId`, `recoverable: true`). `onHumanInputError`
+  reports it, and it never ends the turn or fires `onError`.
+- **Hooks.** The React, Vue, Svelte and React Native streaming hooks do not
+  expose `onHumanInput`, `answer` or `decline`; use `subscribeStreaming` for a
+  surface that answers questions.
+
 For framework-specific wrappers, see `useStreaming` (React/Vue) and `createStreamingStore` (Svelte) in the [Framework Hooks](#framework-hooks) section above.
 
 ### Lifecycle hooks (resilience)

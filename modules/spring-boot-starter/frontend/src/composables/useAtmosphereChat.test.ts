@@ -10,6 +10,10 @@ let handlers: ChatTransportHandlers
 // The options the composable opened its transport with.
 let transportOptions: { author?: string; rooms?: { memberId: string } }
 const sent: string[] = []
+// The control frames the composable sent (approvals, answers to questions).
+const controls: string[] = []
+// Whether the mocked transport can send control frames (undefined: it says nothing, so it can).
+let mockCanSendControl: boolean | undefined
 // The tracking id the mocked transport reports; undefined for one that has none.
 let transportUuid: string | undefined = 'tab-self'
 // The run id the mocked transport mints for a prompt (null: it mints none), and
@@ -30,6 +34,8 @@ vi.mock('../transports', () => ({
       get uuid() { return transportUuid },
       connect: async () => {},
       send: (text: string) => { sent.push(text); return mintedRunId },
+      sendControl: (frame: string) => { controls.push(frame) },
+      get canSendControl() { return mockCanSendControl },
       get pendingRunId() { return mockPendingRunId },
       close: () => {},
       disconnect: () => {},
@@ -40,6 +46,7 @@ vi.mock('../transports', () => ({
 import { useAtmosphereChat } from './useAtmosphereChat'
 import ChatInput from '../components/ChatInput.vue'
 import ToolCard from '../components/ToolCard.vue'
+import HumanInputCard from '../components/HumanInputCard.vue'
 import ChatMessage from '../components/ChatMessage.vue'
 import { loadMath } from '../lib/markdown'
 import { AgUiEventTranslator } from '../transports/agui'
@@ -241,6 +248,133 @@ describe('a tool whose approval was not given', () => {
     const card = await cardAfter('All cached data for Osaka has been reset.')
     expect(card.status).toBe('Done')
     expect(card.icon).toBe('✓')
+  })
+})
+
+describe('a question the server asks the person', () => {
+  beforeEach(() => { sent.length = 0; controls.length = 0; mockCanSendControl = undefined })
+
+  const ask = (schema: string, sessionId = 's-ask', requestId = 'hin_7f3a9c21d0e4b5a6') => handlers.onEvent({
+    event: 'human-input-required',
+    data: { requestId, questionKey: 'plan', prompt: 'Where should we publish?', jsonSchema: schema, context: { order: 'A-1042' }, expiresIn: 30 },
+    sessionId, seq: 2,
+  })
+  const OBJECT = '{"type":"object","properties":{"channel":{"type":"string"},"publish":{"type":"boolean"}}}'
+
+  it('shows a card, sends the JSON answer as a control frame and drops the card', async () => {
+    const { chat } = await mountChat()
+    chat.send('publish the launch post')
+    ask(OBJECT)
+    await nextTick()
+    expect(chat.humanInputs.value.map(q => q.requestId)).toEqual(['hin_7f3a9c21d0e4b5a6'])
+    const card = mount(HumanInputCard, { props: { question: chat.humanInputs.value[0] } })
+    expect(card.find('[data-testid="human-input-prompt"]').text()).toBe('Where should we publish?')
+    expect(card.text()).toContain('A-1042')
+
+    expect(chat.answerHumanInput('hin_7f3a9c21d0e4b5a6', '{"channel":"#launch","publish":true}')).toBe(true)
+
+    expect(controls).toEqual(['/__approval/hin_7f3a9c21d0e4b5a6/respond {"channel":"#launch","publish":true}'])
+    expect(sent).toEqual(['publish the launch post'])
+    expect(chat.humanInputs.value).toEqual([])
+  })
+
+  it('sends a string answer as typed, JSON-quoted', async () => {
+    const { chat } = await mountChat()
+    ask('{"type":"string"}')
+    chat.answerHumanInput('hin_7f3a9c21d0e4b5a6', 'next Monday')
+    expect(controls).toEqual(['/__approval/hin_7f3a9c21d0e4b5a6/respond "next Monday"'])
+  })
+
+  it('keeps the card with a parse error, sending nothing, for an answer that is not JSON', async () => {
+    const { chat } = await mountChat()
+    ask(OBJECT)
+    expect(chat.answerHumanInput('hin_7f3a9c21d0e4b5a6', '{channel: launch')).toBe(false)
+    await nextTick()
+    expect(controls).toEqual([])
+    expect(chat.humanInputs.value[0].error).toMatch(/^Not valid JSON/)
+    const card = mount(HumanInputCard, { props: { question: chat.humanInputs.value[0] } })
+    await card.find('[data-testid="human-input-text"]').setValue('{channel: launch')
+    expect(card.find('[data-testid="human-input-error"]').text()).toMatch(/^Not valid JSON/)
+    expect(card.find('[data-testid="human-input-answer"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('declines with the reason, or with none', async () => {
+    const { chat } = await mountChat()
+    ask(OBJECT)
+    chat.declineHumanInput('hin_7f3a9c21d0e4b5a6', 'not before\nMonday')
+    ask(OBJECT, 's-ask-2', 'hin_b2')
+    chat.declineHumanInput('hin_b2', '  ')
+    expect(controls).toEqual(['/__approval/hin_7f3a9c21d0e4b5a6/deny not before Monday', '/__approval/hin_b2/deny'])
+    expect(chat.humanInputs.value).toEqual([])
+  })
+
+  it('brings the card back with the reason when the server refuses the answer, and the turn goes on', async () => {
+    const { chat, wrapper } = await mountChat()
+    chat.send('publish the launch post')
+    handlers.onEvent({ type: 'streaming-text', data: 'Let me ask. ', sessionId: 's-ask', seq: 1 })
+    ask(OBJECT)
+    chat.answerHumanInput('hin_7f3a9c21d0e4b5a6', '{"channel":42}')
+    handlers.onEvent({
+      type: 'error', data: 'Human input answer refused: it does not read as the expected answer',
+      code: 'MALFORMED', requestId: 'hin_7f3a9c21d0e4b5a6', recoverable: true, sessionId: 'refusal-1', seq: 1,
+    })
+    await nextTick()
+    expect(chat.humanInputs.value.map(q => [q.requestId, q.error])).toEqual(
+      [['hin_7f3a9c21d0e4b5a6', 'Human input answer refused: it does not read as the expected answer']])
+    expect(chat.isStreaming.value).toBe(true)
+    expect(rendered(wrapper)).not.toContain('Error')
+    const card = mount(HumanInputCard, { props: { question: chat.humanInputs.value[0] } })
+    expect((card.find('[data-testid="human-input-text"]').element as HTMLTextAreaElement).value)
+      .toBe('{"channel":42}')
+    expect(card.find('[data-testid="human-input-error"]').text()).toContain('does not read as the expected answer')
+
+    chat.answerHumanInput('hin_7f3a9c21d0e4b5a6', '{"channel":"#launch","publish":true}')
+    handlers.onEvent({ type: 'streaming-text', data: 'publishing to #launch', sessionId: 's-ask', seq: 3 })
+    handlers.onEvent({ type: 'complete', sessionId: 's-ask', seq: 4 })
+    await new Promise(r => setTimeout(r, 120))
+    expect(rendered(wrapper)).toContain('publishing to #launch')
+    expect(chat.humanInputs.value).toEqual([])
+  })
+
+  it('drops the card of a question whose turn ended unanswered', async () => {
+    const { chat } = await mountChat()
+    ask(OBJECT)
+    handlers.onEvent({ type: 'cancelled', data: 'withdrawn', sessionId: 's-ask', seq: 3 })
+    expect(chat.humanInputs.value).toEqual([])
+    expect(chat.answerHumanInput('hin_7f3a9c21d0e4b5a6', '{}')).toBe(false)
+    expect(controls).toEqual([])
+  })
+
+  it('sends the text as a JSON string when the schema names no type and the text is not JSON', async () => {
+    const { chat } = await mountChat()
+    ask('{"enum":["#launch","#news"]}')
+    expect(chat.answerHumanInput('hin_7f3a9c21d0e4b5a6', '#launch')).toBe(true)
+    ask('{"enum":["#launch","#news"]}', 's-ask-2', 'hin_b2')
+    expect(chat.answerHumanInput('hin_b2', '"#news"')).toBe(true)
+    expect(controls).toEqual(['/__approval/hin_7f3a9c21d0e4b5a6/respond "#launch"',
+      '/__approval/hin_b2/respond "#news"'])
+  })
+
+  it('shows a question read-only over a transport that cannot send an answer, sending nothing', async () => {
+    mockCanSendControl = false
+    const { chat } = await mountChat()
+    ask(OBJECT)
+    await nextTick()
+    expect(chat.humanInputs.value[0].unanswerable).toMatch(/cannot be answered over the .* transport/)
+    expect(chat.answerHumanInput('hin_7f3a9c21d0e4b5a6', '{"channel":"#launch"}')).toBe(false)
+    expect(chat.declineHumanInput('hin_7f3a9c21d0e4b5a6', 'no')).toBe(false)
+    expect(controls).toEqual([])
+    expect(chat.humanInputs.value.map(q => q.requestId)).toEqual(['hin_7f3a9c21d0e4b5a6'])
+    const card = mount(HumanInputCard, { props: { question: chat.humanInputs.value[0] } })
+    expect(card.find('[data-testid="human-input-answer"]').attributes('disabled')).toBeDefined()
+    expect(card.find('[data-testid="human-input-decline"]').attributes('disabled')).toBeDefined()
+    expect(card.find('[data-testid="human-input-error"]').text()).toMatch(/cannot be answered/)
+  })
+
+  it('ignores a question with no question id', async () => {
+    const { chat } = await mountChat()
+    ask(OBJECT, 's-ask', 'apr_1')
+    expect(chat.humanInputs.value).toEqual([])
   })
 })
 

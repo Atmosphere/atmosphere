@@ -34,12 +34,20 @@ public class ToolFailedException extends RuntimeException {
 
     private static final long serialVersionUID = 1L;
 
+    /** Whether a durable run records the failure as the call's outcome. */
+    private final boolean recorded;
+
     /**
      * @param modelText the text the model reads as the call's result, also the
      *                  error the {@code tool-error} frame reports
      */
     public ToolFailedException(String modelText) {
+        this(modelText, true);
+    }
+
+    private ToolFailedException(String modelText, boolean recorded) {
         super(modelText);
+        this.recorded = recorded;
     }
 
     /**
@@ -49,5 +57,29 @@ public class ToolFailedException extends RuntimeException {
      */
     public ToolFailedException(String modelText, Throwable cause) {
         super(modelText, cause);
+        this.recorded = true;
+    }
+
+    /**
+     * A failure that is no outcome of the call, so a durable run does not
+     * record it: the call is marked failed and a resume runs it again, as for
+     * a call its cancelled turn ended. For a call that could not do its work
+     * for a reason that will not hold on a resume (the turn had no time left
+     * to show a question), where replaying the failure would be wrong.
+     *
+     * @param modelText the text the model reads as the call's result, also the
+     *                  error the {@code tool-error} frame reports
+     * @return the failure, to throw
+     */
+    public static ToolFailedException notRecorded(String modelText) {
+        return new ToolFailedException(modelText, false);
+    }
+
+    /**
+     * @return whether a durable run records this failure as the call's
+     *         outcome ({@code false} for {@link #notRecorded})
+     */
+    public boolean recorded() {
+        return recorded;
     }
 }

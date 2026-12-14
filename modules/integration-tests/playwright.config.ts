@@ -299,6 +299,10 @@ export default defineConfig({
       name: 'ai-hitl-real-flow',
       testMatch: /ai-hitl-real-flow\.spec\.ts/,
     },
+    {
+      name: 'ai-human-input',
+      testMatch: /ai-human-input\.spec\.ts/,
+    },
     // ── Real-LLM tier (Tier 1 Ollama / Tier 2 paid) ──
     {
       name: 'real-llm-chat',

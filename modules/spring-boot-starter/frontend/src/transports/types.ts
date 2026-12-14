@@ -107,4 +107,10 @@ export interface ChatTransport {
    * without a control channel treat this as a no-op.
    */
   sendControl(frame: string): void
+  /**
+   * `false` for a transport whose {@link sendControl} is a no-op: nothing it
+   * sends answers an approval or a question, so the Console shows such a
+   * question read-only. Absent means it can.
+   */
+  readonly canSendControl?: boolean
 }

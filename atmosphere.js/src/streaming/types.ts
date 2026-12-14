@@ -98,6 +98,12 @@ export interface StreamingMessage {
   seq: number;
   /** AiEvent type name (e.g., "text-delta", "tool-start"). Present only in AiEvent format. */
   event?: string;
+  /** The code of an `error` frame refusing a human-input answer (`REFUSED`, `MALFORMED`, `TOO_LARGE`). */
+  code?: string;
+  /** The question an `error` frame refusing a human-input answer is about (`hin_…`). */
+  requestId?: string;
+  /** Whether an `error` frame leaves what it is about open (a refused answer: the question still waits). */
+  recoverable?: boolean;
 }
 
 /**
@@ -142,6 +148,44 @@ export type ToolPart =
   | { type: 'tool-call'; toolName: string; arguments: Record<string, unknown>; state: 'started' }
   | { type: 'tool-result'; toolName: string; result: unknown; state: 'completed' }
   | { type: 'tool-error'; toolName: string; error: string; state: 'error' };
+
+/**
+ * A question the server asks a person and waits for (the `human-input-required`
+ * AiEvent): a `@Prompt` body asked it through `HumanDesk`, or the model asked it
+ * with the built-in `ask_human` tool. Answer it with
+ * {@link StreamingHandle.answer} or decline it with {@link StreamingHandle.decline}.
+ */
+export interface HumanInputQuestion {
+  /** The question's id (`hin_…`), the same on every drive of a durable run. */
+  requestId: string;
+  /** The key the question was asked under. */
+  questionKey: string;
+  /** What the person is asked. */
+  prompt: string;
+  /**
+   * The JSON schema of the answer (`{"type":"string"}`, an object schema, ...),
+   * or `null` when the server could not render one.
+   */
+  jsonSchema: Record<string, unknown> | null;
+  /** What the server shows beside the prompt. */
+  context: Record<string, unknown>;
+  /** Seconds until the question expires, when it was sent. */
+  expiresIn: number;
+}
+
+/**
+ * Why the server refused an answer sent with {@link StreamingHandle.answer} or
+ * {@link StreamingHandle.decline}. The question still waits, so the person can
+ * answer again.
+ */
+export interface HumanInputError {
+  /** The question the refused answer was for. */
+  requestId: string;
+  /** `REFUSED` (not authorized to answer it), `MALFORMED` (not the expected answer), `TOO_LARGE`, or a newer code. */
+  code: 'REFUSED' | 'MALFORMED' | 'TOO_LARGE' | (string & {});
+  /** The server's message, safe to show. */
+  message: string;
+}
 
 /**
  * Event handlers for a streaming session.
@@ -197,6 +241,18 @@ export interface StreamingHandlers {
    * fire so existing untyped consumers keep working.
    */
   onToolPart?: (part: ToolPart) => void;
+  /**
+   * Called when the server asks a person a question and waits for the answer
+   * (`human-input-required`). The typed counterpart to {@link #onAiEvent},
+   * which fires too. Answer with {@link StreamingHandle.answer}, decline with
+   * {@link StreamingHandle.decline}.
+   */
+  onHumanInput?: (question: HumanInputQuestion) => void;
+  /**
+   * Called when the server refused an answer to a question (its own `error`
+   * frame, which never ends the turn that asked): the question still waits.
+   */
+  onHumanInputError?: (error: HumanInputError) => void;
   /** Called when the session completes, errors or is cancelled, with aggregated stats and routing info. */
   onSessionComplete?: (stats: SessionStats, routing: RoutingInfo) => void;
   /**
@@ -291,6 +347,22 @@ export interface StreamingHandle {
    * guard, and every frame of the answer is discarded.
    */
   resetSession(): void;
+  /**
+   * Answer the question `requestId` (from {@link StreamingHandlers.onHumanInput})
+   * with `value`, sent as JSON: a string for a `{"type":"string"}` schema, an
+   * object, number or boolean otherwise. Sent as a control frame: it does not
+   * start a new turn, and the handle keeps following the turn that asked.
+   *
+   * @throws Error when `requestId` is not a question id (`hin_…`) or `value` is `undefined`
+   */
+  answer(requestId: string, value: unknown): void;
+  /**
+   * Decline the question `requestId`, with an optional reason the server
+   * passes on. Sent as a control frame, as {@link #answer} is.
+   *
+   * @throws Error when `requestId` is not a question id (`hin_…`)
+   */
+  decline(requestId: string, reason?: string): void;
   /**
    * Suspend the underlying subscription: the connection stays open but
    * frames that arrive while suspended are dropped, not buffered.
