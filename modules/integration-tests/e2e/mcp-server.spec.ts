@@ -122,4 +122,77 @@ test.describe('MCP Server Chat', () => {
 
     expect(cspErrors, `CSP errors logged: ${cspErrors.join(' | ')}`).toEqual([]);
   });
+
+  // Regression: a link clicked inside a rendered MCP App navigated the app's
+  // frame to an external page, and that page inherited the App Bridge. Both
+  // the proxy and the console trusted a message by event.source alone, and the
+  // frame's WindowProxy survives navigation, so the page's tools/call went out
+  // to /atmosphere/mcp with the console's session and the result came back.
+  // The external page posts from <head> and holds its load event open with a
+  // request that never completes, so a bridge that only closes on the frame's
+  // load event does not pass this test.
+  for (const mode of ['proxy', 'direct'] as const) {
+    test(`a page an MCP App navigates to gets no bridge (${mode})`, async ({ page }) => {
+      const probe = `navigated-page-probe-${mode}`;
+      const external = 'http://navigated-page.invalid';
+      const forwarded: string[] = [];
+      page.on('request', (req) => {
+        if (req.url().includes('/atmosphere/mcp') && (req.postData() ?? '').includes(probe)) {
+          forwarded.push(req.postData() ?? '');
+        }
+      });
+      const externalLoads: string[] = [];
+      await page.context().route(`${external}/**`, async (route) => {
+        externalLoads.push(route.request().url());
+        if (route.request().url().endsWith('/hold')) {
+          return; // never answered: the page's load event never fires
+        }
+        await route.fulfill({
+          contentType: 'text/html',
+          body: `<!doctype html><html><head><script>
+            window.reply = 'none';
+            addEventListener('message', (e) => {
+              if (e.data && e.data.id === 9001) { window.reply = JSON.stringify(e.data); }
+            });
+            parent.postMessage({ jsonrpc: '2.0', id: 9001, method: 'tools/call',
+              params: { name: '${probe}', arguments: {} } }, '*');
+          </script></head><body>external<img src="${external}/hold"></body></html>`,
+        });
+      });
+
+      // localhost has a loopback sibling origin (127.0.0.1), so the console
+      // loads the proxy from there; [::1] has none, so it loads the proxy from
+      // its own origin under an opaque sandbox.
+      const base = mode === 'proxy' ? server.baseUrl : server.baseUrl.replace('localhost', '[::1]');
+      await page.goto(base + '/atmosphere/console/');
+      await page.getByTestId('tab-apps').click();
+      await page.getByTestId('mcp-app-clock_app').click();
+      await expect(page.locator('[data-testid="mcp-app-frame"]'))
+        .toHaveAttribute('data-sandbox-mode', mode);
+
+      const app = page.frameLocator('[data-testid="mcp-app-frame"]').frameLocator('iframe');
+      // The bridge works for the app itself: its clock ticks.
+      await expect(app.getByTestId('mcp-clock')).not.toHaveText('--:--:--', { timeout: 10_000 });
+
+      // An ordinary link in the app, clicked by the user.
+      await app.locator('body').evaluate((body, href) => {
+        const a = document.createElement('a');
+        a.id = 'navigation-probe';
+        a.href = href;
+        a.textContent = 'Open documentation';
+        body.appendChild(a);
+      }, `${external}/page`);
+      await app.locator('#navigation-probe').click();
+      await page.waitForTimeout(2_000);
+
+      expect(forwarded, 'tools/call from the navigated page reached /atmosphere/mcp').toEqual([]);
+      for (const frame of page.frames()) {
+        if (frame.url().startsWith(external)) {
+          expect(await frame.evaluate(() => (window as unknown as { reply: string }).reply),
+            'the navigated page received a bridge reply').toBe('none');
+        }
+      }
+      expect(externalLoads, 'the app frame was allowed to navigate to an external page').toEqual([]);
+    });
+  }
 });
