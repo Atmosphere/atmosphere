@@ -29,7 +29,9 @@ import org.atmosphere.quarkus.runtime.vertx.VertxBlockingAsyncSupport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.io.DataInputStream;
 import java.io.IOException;
+import java.net.Socket;
 import java.net.URI;
 import java.net.URL;
 import java.net.http.HttpClient;
@@ -257,6 +259,60 @@ public class VertxContainerTest {
         client.shutdownNow();
         assertTrue(Chat.disconnected.await(15, TimeUnit.SECONDS),
                 "a client disconnect must cancel the parked request and fire onDisconnect");
+    }
+
+    /**
+     * A client that upgrades to h2c and then drops the connection before sending the
+     * HTTP/2 preface leaves no stream-level signal: the server never reads a
+     * RST_STREAM, and with everything it wrote already sent no write fails either;
+     * only the connection goes inactive. The parked request must still be cancelled.
+     */
+    @Test
+    public void connectionLostAfterH2cUpgradeCancelsTheSuspendedRequest() throws Exception {
+        Chat.suspended = new CountDownLatch(1);
+        Chat.disconnected = new CountDownLatch(1);
+        var target = chat("long-polling");
+        try (var socket = new Socket(target.getHost(), target.getPort())) {
+            var upgrade = "GET " + target.getRawPath() + "?" + target.getRawQuery() + " HTTP/1.1\r\n"
+                    + "Host: " + target.getHost() + ":" + target.getPort() + "\r\n"
+                    + "Connection: Upgrade, HTTP2-Settings\r\n"
+                    + "Upgrade: h2c\r\n"
+                    + "HTTP2-Settings: AAMAAABkAAQAoAAAAAIAAAAA\r\n"
+                    + "\r\n";
+            socket.getOutputStream().write(upgrade.getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+            assertTrue(Chat.suspended.await(10, TimeUnit.SECONDS), "the upgraded GET must suspend");
+            // Read what the suspend wrote (the 101, then the stream's HEADERS and padding
+            // DATA) so that closing below fails no pending write on the server.
+            socket.setSoTimeout(10_000);
+            var in = new DataInputStream(socket.getInputStream());
+            awaitUpgradeResponse(in);
+            awaitFirstDataFrame(in, 1);
+        }
+        assertTrue(Chat.disconnected.await(15, TimeUnit.SECONDS),
+                "a connection lost before the HTTP/2 preface must cancel the parked request and fire onDisconnect");
+    }
+
+    private static void awaitUpgradeResponse(DataInputStream in) throws IOException {
+        var head = new StringBuilder();
+        while (!head.toString().endsWith("\r\n\r\n")) {
+            head.append((char) in.readUnsignedByte());
+        }
+        assertTrue(head.toString().startsWith("HTTP/1.1 101"), head.toString());
+    }
+
+    /** Reads HTTP/2 frames until a DATA frame of the given stream has been read whole. */
+    private static void awaitFirstDataFrame(DataInputStream in, int streamId) throws IOException {
+        while (true) {
+            int length = in.readUnsignedByte() << 16 | in.readUnsignedByte() << 8 | in.readUnsignedByte();
+            int type = in.readUnsignedByte();
+            in.readUnsignedByte();
+            int stream = in.readInt() & 0x7fffffff;
+            in.readFully(new byte[length]);
+            if (type == 0 && stream == streamId) {
+                return;
+            }
+        }
     }
 
     @Test
