@@ -280,6 +280,33 @@ public final class McpTaskManager {
         return tasks.size();
     }
 
+    /**
+     * Cancel and drop every task {@code owner} created. Called when a session
+     * closes: its tasks can no longer be reached by anyone, so they are
+     * settled now (anything waiting on a result is released) instead of
+     * running on until their TTL.
+     *
+     * @return the number of tasks that were still running and got cancelled
+     */
+    public int release(Owner owner, String reason) {
+        if (owner == null) {
+            return 0;
+        }
+        var cancelled = 0;
+        var it = tasks.entrySet().iterator();
+        while (it.hasNext()) {
+            var entry = it.next().getValue();
+            if (owner.equals(entry.owner())) {
+                it.remove();
+                if (!entry.task().status().isTerminal()
+                        && entry.task().cancel(reason != null ? reason : "Owner closed")) {
+                    cancelled++;
+                }
+            }
+        }
+        return cancelled;
+    }
+
     public void shutdown() {
         cleaner.shutdownNow();
         // Release anything still waiting on a task's result before dropping it.

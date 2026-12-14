@@ -59,6 +59,24 @@ class McpTaskManagerOwnerTest {
     }
 
     @Test
+    void releaseSettlesOnlyThatOwnersTasks() {
+        var session = Owner.session("s1");
+        var running = manager.create(60_000L, session);
+        var done = manager.create(60_000L, session);
+        done.complete(Map.of("ok", true), "done");
+        var alices = manager.create(60_000L, alice);
+
+        assertEquals(1, manager.release(session, "Session closed"), "only the running task counts as cancelled");
+        assertEquals(McpTask.Status.CANCELLED, running.status());
+        assertTrue(running.result().isDone());
+        assertEquals(McpTask.Status.COMPLETED, done.status(), "a finished task keeps its result");
+        assertTrue(manager.get(running.taskId(), session).isEmpty());
+        assertTrue(manager.get(done.taskId(), session).isEmpty(), "both leave the map");
+        assertEquals(McpTask.Status.WORKING, alices.status(), "another owner's task is untouched");
+        assertEquals(0, manager.release(null, "x"));
+    }
+
+    @Test
     void aPrincipalAndASessionWithTheSameNameAreDifferentOwners() {
         var task = manager.create(60_000L, Owner.session("same"));
         assertTrue(manager.get(task.taskId(), Owner.principal("same")).isEmpty());
