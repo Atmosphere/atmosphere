@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.mockito.Mockito.mock
+import org.mockito.Mockito.never
 import org.mockito.Mockito.times
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.`when`
@@ -120,6 +121,9 @@ internal class EmbabelAgentRuntimeCancelTest {
         // CAS-guarded idempotency: a second cancel must not re-close the session.
         handle.cancel()
         verify(session, times(1)).complete()
+        // The worker reports the interrupt as an error; cancel() ended the
+        // session first, so the cancelled turn never reaches the client as a failure.
+        verify(session, never()).error(org.mockito.kotlin.any<Throwable>())
     }
 
     private fun textContext(): AgentExecutionContext =

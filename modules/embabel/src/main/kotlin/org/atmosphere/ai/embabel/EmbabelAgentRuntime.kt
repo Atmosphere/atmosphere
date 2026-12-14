@@ -390,8 +390,12 @@ class EmbabelAgentRuntime : AgentRuntime {
         val inner = object : ExecutionHandle {
             override fun cancel() {
                 if (!cancelled.compareAndSet(false, true)) return
-                activeThread.get()?.interrupt()
+                // End the session before interrupting the worker: the tracked
+                // session keeps the first terminal only, and the deployed-agent
+                // path reports the interrupt as session.error(), which would
+                // otherwise win the race and end a cancelled turn as a failure.
                 if (!tracked.isClosed) tracked.complete()
+                activeThread.get()?.interrupt()
                 done.complete(null)
             }
 
