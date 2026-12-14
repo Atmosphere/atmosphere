@@ -16,6 +16,11 @@
 # "Could not get lock". Before every attempt the script therefore waits, up to
 # PW_APT_WAIT_SECONDS, until no apt-get, apt or dpkg process is left (the
 # orphan, or the runner's own unattended upgrade), and fails if one outlives it.
+#
+# The runner image ships apt sources for packages.microsoft.com, which Playwright's
+# packages never come from; that repository answers 403 "no longer signed" for
+# hours at a time, and one failing source fails every apt-get update, so every
+# attempt. The script sets those sources aside (renamed *.disabled) first.
 # ----------------------------------------------------------------------------
 set -euo pipefail
 
@@ -25,6 +30,7 @@ APT_WAIT_SECONDS="${PW_APT_WAIT_SECONDS:-600}"
 RETRY_UNIT="${PW_RETRY_UNIT_SECONDS:-10}"
 APT_POLL_SECONDS="${PW_APT_POLL_SECONDS:-5}"
 SUDO="${PW_SUDO:-sudo}"
+APT_SOURCES_DIR="${PW_APT_SOURCES_DIR:-/etc/apt/sources.list.d}"
 
 deps_only=false
 browsers=()
@@ -63,6 +69,18 @@ wait_for_apt() {
     waited=$((waited + APT_POLL_SECONDS))
   done
 }
+
+# Playwright's system packages come from the distribution's archive only.
+if [ -d "$APT_SOURCES_DIR" ]; then
+  for source in "$APT_SOURCES_DIR"/*; do
+    [ -f "$source" ] || continue
+    case "$source" in *.disabled) continue ;; esac
+    if grep -q 'packages\.microsoft\.com' "$source"; then
+      echo "setting aside apt source $source (packages.microsoft.com)" >&2
+      $SUDO mv "$source" "$source.disabled"
+    fi
+  done
+fi
 
 # dpkg's own lock waits instead of failing; the list lock is covered by wait_for_apt.
 echo 'DPkg::Lock::Timeout "240";' | $SUDO tee /etc/apt/apt.conf.d/99-dpkg-lock-timeout >/dev/null

@@ -43,7 +43,7 @@ exit 1
 EOF
 cat > "$WORK/bin/fake-sudo" <<'EOF'
 #!/usr/bin/env bash
-cat >/dev/null
+if [ "$1" = "tee" ]; then cat >/dev/null; else exec "$@"; fi
 EOF
 chmod +x "$WORK/bin/"*
 
@@ -54,11 +54,24 @@ run() {
 
 install() {
   PATH="$WORK/bin:$PATH" PW_SUDO="$WORK/bin/fake-sudo" PW_RETRY_UNIT_SECONDS=0 \
+    PW_APT_SOURCES_DIR="$WORK/sources" \
     PW_APT_POLL_SECONDS=1 PW_APT_WAIT_SECONDS="${WAIT:-5}" PW_ATTEMPT_TIMEOUT="${ATTEMPT:-20}" \
     "$SCRIPT" "$@" >"$WORK/out" 2>&1
 }
 
 echo "ci-playwright-install.sh"
+
+rm -rf "$WORK/sources"; mkdir -p "$WORK/sources"
+echo "deb [arch=amd64] https://packages.microsoft.com/ubuntu/24.04/prod noble main" > "$WORK/sources/microsoft-prod.list"
+echo "deb http://archive.ubuntu.com/ubuntu noble main" > "$WORK/sources/ubuntu.list"
+run true
+if install && [ ! -e "$WORK/sources/microsoft-prod.list" ] && [ -f "$WORK/sources/microsoft-prod.list.disabled" ] \
+    && [ -f "$WORK/sources/ubuntu.list" ]; then
+  pass "the packages.microsoft.com apt source is set aside, the others kept"
+else
+  fail "apt sources: $(ls "$WORK/sources")"
+fi
+rm -rf "$WORK/sources"
 
 run true
 if install && [ "$(cat "$WORK/log")" = "npx playwright install --with-deps chromium" ]; then
