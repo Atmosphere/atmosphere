@@ -318,6 +318,13 @@ public class AiEndpointProcessor implements Processor<Object> {
             // to call its agents in-process.
             agentDirectory(framework).ifPresent(directory ->
                     injectables.put(org.atmosphere.ai.invoke.AgentDirectory.class, directory));
+            // A @Prompt method may declare a HumanDesk to ask a human a typed
+            // question; it receives the desk of its turn, asking through this
+            // application's pending questions.
+            if (framework.getAtmosphereConfig() != null) {
+                injectables.put(org.atmosphere.ai.human.HumanDesk.class,
+                        org.atmosphere.ai.human.HumanDesk.of(framework.getAtmosphereConfig()));
+            }
             // Harness PLANNING / FILESYSTEM: attach the plan store + file
             // provider and register the built-in tool floors (or defer to a
             // native runtime surface) before the handler snapshots the
@@ -731,11 +738,17 @@ public class AiEndpointProcessor implements Processor<Object> {
         return inline;
     }
 
+    /**
+     * {@code (String, StreamingSession)}, then optionally an
+     * {@code AtmosphereResource} and a {@code HumanDesk} (the desk of the turn),
+     * in either order, each at most once.
+     */
     private void validatePromptSignature(Method method) {
         var params = method.getParameterTypes();
-        if (params.length < 2 || params.length > 3) {
+        if (params.length < 2 || params.length > 4) {
             throw new IllegalArgumentException(
-                    "@Prompt method must have 2 or 3 parameters: (String, StreamingSession[, AtmosphereResource]). Found " + params.length);
+                    "@Prompt method must have 2 to 4 parameters: (String, StreamingSession[, AtmosphereResource]"
+                            + "[, HumanDesk]). Found " + params.length);
         }
         if (params[0] != String.class) {
             throw new IllegalArgumentException(
@@ -745,9 +758,17 @@ public class AiEndpointProcessor implements Processor<Object> {
             throw new IllegalArgumentException(
                     "@Prompt method second parameter must be StreamingSession. Found " + params[1].getName());
         }
-        if (params.length == 3 && !org.atmosphere.cpr.AtmosphereResource.class.isAssignableFrom(params[2])) {
-            throw new IllegalArgumentException(
-                    "@Prompt method third parameter must be AtmosphereResource. Found " + params[2].getName());
+        var resource = false;
+        var desk = false;
+        for (var i = 2; i < params.length; i++) {
+            if (!resource && org.atmosphere.cpr.AtmosphereResource.class.isAssignableFrom(params[i])) {
+                resource = true;
+            } else if (!desk && params[i] == org.atmosphere.ai.human.HumanDesk.class) {
+                desk = true;
+            } else {
+                throw new IllegalArgumentException("@Prompt method parameter " + (i + 1)
+                        + " must be AtmosphereResource or HumanDesk, each at most once. Found " + params[i].getName());
+            }
         }
     }
 

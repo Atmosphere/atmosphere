@@ -1297,6 +1297,77 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     }
 
     /**
+     * Take {@code message} as the answer of the connection {@code resource} to a
+     * question of this application's {@link org.atmosphere.ai.human.HumanInputs}:
+     * the answerer is the connection's principal ({@link #resolveRunOwner}) and
+     * its {@code ai.userRoles}. An answer refused, malformed or too large leaves
+     * the question pending and is answered on the connection with
+     * {@link #humanInputErrorFrame}; an unknown id is logged and dropped.
+     *
+     * @return {@code false}, with nothing resolved, when the connection's request
+     * can no longer be read (a long-polling poll that returned after the answer
+     * resolved to it): the caller waits for the client's next connection, as
+     * for a prompt ({@link #dispatchPrompt(AtmosphereResource, String)})
+     */
+    private boolean answerHumanInput(AtmosphereResource resource, String message) {
+        org.atmosphere.ai.human.HumanInputs.Answerer answerer;
+        try {
+            answerer = new org.atmosphere.ai.human.HumanInputs.Answerer(resolveRunOwner(resource),
+                    resource.uuid(), org.atmosphere.ai.tool.ToolExecutionHelper.extractCallerSet(
+                            resource, "ai.userRoles"));
+        } catch (IllegalStateException e) {
+            logger.debug("Human input answer on {}: its request can no longer be read; handed to the next "
+                    + "connection", resource.uuid(), e);
+            return false;
+        }
+        var outcome = org.atmosphere.ai.human.HumanInputs.of(resource.getAtmosphereConfig())
+                .answer(message, answerer);
+        var reason = switch (outcome) {
+            case REFUSED -> "Human input answer refused: not authorized to answer this question";
+            case MALFORMED -> "Human input answer refused: it does not read as the expected answer";
+            case TOO_LARGE -> "Human input answer refused: it is larger than "
+                    + org.atmosphere.ai.human.HumanInputs.MAX_ANSWER_BYTES + " bytes";
+            case ACCEPTED, UNKNOWN, NOT_HUMAN_INPUT -> null;
+        };
+        if (reason == null) {
+            logger.debug("Human input answer on {}: {}", resource.uuid(), outcome);
+            return true;
+        }
+        var requestId = org.atmosphere.ai.human.HumanInputs.requestIdOf(message).orElse(null);
+        try {
+            resource.write(humanInputErrorFrame(UUID.randomUUID().toString(), requestId, outcome.name(), reason));
+        } catch (RuntimeException e) {
+            logger.warn("Could not tell {} its human input answer was refused: {}", resource.uuid(), e.toString());
+        }
+        return true;
+    }
+
+    /**
+     * The error frame a refused, malformed or oversized human-input answer is
+     * answered with on the answerer's own connection: a session of its own
+     * ({@code seq} 1, as {@link #webSocketRefusalFrame}), so it never ends the
+     * run that asked, which goes on waiting. {@code code} is the
+     * {@link org.atmosphere.ai.human.HumanInputs.AnswerOutcome} name and
+     * {@code requestId} the question's id; neither carries the answer.
+     */
+    static String humanInputErrorFrame(String sessionId, String requestId, String code, String message) {
+        var frame = new java.util.LinkedHashMap<String, Object>();
+        frame.put("type", "error");
+        frame.put("data", message);
+        frame.put("code", code);
+        if (requestId != null) {
+            frame.put("requestId", requestId);
+        }
+        frame.put("recoverable", true);
+        frame.put("sessionId", sessionId);
+        frame.put("seq", 1);
+        return HUMAN_INPUT_JSON.writeValueAsString(frame);
+    }
+
+    private static final tools.jackson.databind.ObjectMapper HUMAN_INPUT_JSON =
+            tools.jackson.databind.json.JsonMapper.builder().build();
+
+    /**
      * Runs {@code userMessage} as a prompt of {@code resource}, the one
      * connection that sent it: an approval answer is routed to its pending
      * approval, anything else starts a streaming session and dispatches the
@@ -1329,6 +1400,12 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         // same socket) and only short-circuits on RESOLVED; a stale/unknown ID
         // in one overlapping session is not allowed to swallow the message
         // before a sibling session that owns it gets a turn.
+        // A human's answer to a question a @Prompt body asked (HumanDesk): routed
+        // to the application's pending questions, never to a tool approval, the
+        // cluster relay or a @Prompt method, whatever becomes of it.
+        if (org.atmosphere.ai.human.HumanInputs.isHumanInputMessage(userMessage)) {
+            return answerHumanInput(resource, userMessage);
+        }
         if (ApprovalRegistry.isApprovalMessage(userMessage)) {
             if (AiStreamingSession.tryResolveApprovalForResource(resource.uuid(), userMessage)) {
                 logger.debug("Approval response routed for resource {}", resource.uuid());
@@ -1755,6 +1832,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             if (turn.conversationId() != null) {
                 session.setConversationId(turn.conversationId());
             }
+            // Who may answer what the turn asks a human (HumanDesk): the run's owner.
+            session.setRunPrincipal(runUserId);
             AiStreamingSession.registerActive(session);
         } catch (RuntimeException | Error e) {
             runExecutionHandle.completeExceptionally(e);
@@ -2616,6 +2695,11 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             if (org.atmosphere.ai.resume.RunDisconnectGrace.withdraw(run.getKey())) {
                 endRunOnDestroy(run.getValue());
             }
+        }
+        // A run still waiting for a human (HumanDesk) can no longer be answered
+        // through this endpoint: its questions are withdrawn, not declined.
+        for (var session : List.copyOf(startedRuns.values())) {
+            session.withdrawHumanWaits(org.atmosphere.ai.RunCancelledException.Reason.OPERATOR);
         }
         if (release) {
             StreamingSessionSweeper.release();

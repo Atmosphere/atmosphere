@@ -34,8 +34,13 @@ import java.util.Objects;
  * <p>All payloads are {@link String}s the journal (de)serializes against
  * <em>known</em> record types — {@link RunSeed} for {@link EffectKind#RUN_INPUT},
  * {@link PromptSeed} for {@link EffectKind#PROMPT_INPUT},
- * {@link RecordedRound} for {@link EffectKind#LLM_ROUND}, and a plain result
- * string for {@link EffectKind#TOOL_CALL}/{@link EffectKind#APPROVAL} — so the
+ * {@link RecordedRound} for {@link EffectKind#LLM_ROUND}, a plain result
+ * string for {@link EffectKind#TOOL_CALL}, the decision JSON for
+ * {@link EffectKind#APPROVAL}, the agent's result for
+ * {@link EffectKind#AGENT_CALL}, the {@code ModelTurnFrames} encoding for
+ * {@link EffectKind#MODEL_TURN}, the part name for
+ * {@link EffectKind#MEMORY_WRITE} and the answer JSON for
+ * {@link EffectKind#HUMAN_INPUT} — so the
  * generic-{@code Object} deserialization caveat of the checkpoint store never
  * applies here.</p>
  *

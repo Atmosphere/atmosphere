@@ -125,6 +125,19 @@ public final class EffectKeys {
     }
 
     /**
+     * Key for the {@code occurrence}-th question a run asked a human under
+     * {@code questionKey} ({@link EffectKind#HUMAN_INPUT}) on a drive for
+     * {@code principal}, the ordinal coming from
+     * {@link DurableRunContext#nextOccurrence}. The principal is part of the
+     * key: drives of one run for two principals never share a step, so one's
+     * answer is never committed where the other's drive looks it up. A question
+     * key never holds {@code '/'}, so the discriminator is unambiguous.
+     */
+    public static String humanInput(String runId, String questionKey, String principal, int occurrence) {
+        return step(runId, EffectKind.HUMAN_INPUT, questionKey + "/" + principal, occurrence);
+    }
+
+    /**
      * Key for the {@code occurrence}-th step of {@code kind} identified by
      * {@code discriminator} in a run, the ordinal coming from
      * {@link DurableRunContext#nextOccurrence}. A step kind without a key

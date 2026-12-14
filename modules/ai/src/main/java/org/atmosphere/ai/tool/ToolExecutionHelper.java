@@ -1404,9 +1404,12 @@ public final class ToolExecutionHelper {
      * the authorization check is the single source of decision — every
      * pathological shape becomes an unauthenticated caller, which fails
      * closed against any non-empty {@link ToolAuthorization}.</p>
+     *
+     * <p>Public so the {@code @AiEndpoint} handler reads a human-input
+     * answerer's roles ({@code ai.userRoles}) exactly as this gate does.</p>
      */
     @SuppressWarnings("unchecked")
-    private static java.util.Set<String> extractCallerSet(
+    public static java.util.Set<String> extractCallerSet(
             org.atmosphere.cpr.AtmosphereResource resource, String attributeName) {
         if (resource == null || resource.getRequest() == null) {
             return java.util.Set.of();

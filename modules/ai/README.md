@@ -520,7 +520,9 @@ node cannot resolve is re-broadcast on the `/__atmosphere/approvals` channel of 
 broadcaster factory, and the node that holds the approval resolves it. It needs a cluster
 broadcaster (Redis, Kafka or `ClusterBroadcastFilter`) to leave the node, it is resolved by
 approval id on whichever node holds it (so turn it on only where the cluster bus is trusted), and
-the application's shutdown removes it. Each application in a JVM has its own relay or none.
+the application's shutdown removes it. Each application in a JVM has its own relay or none. An
+answer to a question a `@Prompt` body asked a human (`/__approval/hin_…`, see *Typed human input*)
+is never relayed: it must reach the node whose turn asked the question.
 
 ## Durable Agent Runs (deterministic replay)
 
@@ -556,7 +558,7 @@ environment variable or a secret source), not in `application.properties`.
 encrypts its `result_payload` column with AES-256-GCM (`AesGcmCheckpointCipher`
 from `atmosphere-checkpoint`). That column holds every committed payload
 (prompt and run seeds, LLM rounds, tool results, raw model turns, memory-write
-markers, agent-call results) and the reason recorded for a failed effect. The
+markers, agent-call results, human answers) and the reason recorded for a failed effect. The
 following are not encrypted:
 
 - in the journal: run ids, sequence numbers, effect kinds, statuses,
@@ -619,7 +621,12 @@ the `@Prompt` body dispatches. From there:
   different principal re-executes live rather than inheriting another principal's
   recorded — possibly human-approved — tool outcome (Invariant #6);
 - a `@Coordinator`'s fleet records each call it delegates to an agent
-  (`AGENT_CALL`, `atmosphere-coordinator`), see below.
+  (`AGENT_CALL`, `atmosphere-coordinator`), see below;
+- each answer a `@Prompt` body receives from `HumanDesk.ask` (`HUMAN_INPUT`, keyed
+  by the question's key, the run's principal and the question's occurrence in the
+  run): a resumed body receives
+  the recorded answer, decline or expiry without asking again, see *Typed human
+  input*.
 
 **Model turns.** `AiStreamingSession` (the `@AiEndpoint`, `@Agent` and
 `@Coordinator` path) wraps the session the runtime writes a turn on in a recorder
@@ -676,7 +683,7 @@ charges none.
   what they would have kept from it (a guardrail added after the crash applies
   to the replay). It is recorded only under the durable-runs opt-in. The bundled
   SQLite effect journal encrypts every payload (prompt seeds, LLM rounds, tool
-  results, model turns) with `AesGcmCheckpointCipher` when
+  results, model turns, human answers) with `AesGcmCheckpointCipher` when
   `durable-runs.encryption-key` is set (see *Encryption at rest* above). Without
   the key it stores them in clear and logs a startup WARN. In that case, protect
   the journal file as you protect the conversation memory.
@@ -872,7 +879,7 @@ not take it. A resend after the registry TTL (30 minutes) runs the prompt again.
 the `RUN_INPUT`, `LLM_ROUND`, `TOOL_CALL` and `APPROVAL` steps only, each looked up
 by its key. Such a node sharing the journal with a newer one does not use the
 steps a newer node records (`PROMPT_INPUT`, `AGENT_CALL`, `MODEL_TURN`,
-`MEMORY_WRITE`): it resumes a run from its `RUN_INPUT` seed only (a run with only
+`MEMORY_WRITE`, `HUMAN_INPUT`): it resumes a run from its `RUN_INPUT` seed only (a run with only
 a `PROMPT_INPUT` seed is not resumable there), and runs the run's model turns and
 agent calls again live, writing their exchanges to the conversation memory
 again. Reading a whole run on such a node (`EffectJournal.fold`, which that
@@ -925,7 +932,8 @@ wired them, for example
 `LLM_ROUND` and `RUN_INPUT` are listed for an endpoint on the BuiltIn runtime
 only (recorded when its calls go through the OpenAI-compatible client),
 `AGENT_CALL` for one whose `@Prompt` method receives a coordinator's
-`AgentFleet`, `MEMORY_WRITE` for one with a conversation memory. `TOOL_CALL` and `APPROVAL` are listed for every endpoint: its
+`AgentFleet`, `HUMAN_INPUT` for one whose `@Prompt` method receives a `HumanDesk`,
+`MEMORY_WRITE` for one with a conversation memory. `TOOL_CALL` and `APPROVAL` are listed for every endpoint: its
 tools come from a registry that can change while it runs, or from an
 interceptor, and an approval is recorded only for a tool that requires one. A
 listed step is one the endpoint's runs can record, not one they did. An endpoint
@@ -1393,8 +1401,8 @@ too, since the fallback carries the prompts once it takes over: the classroom sa
 A reply over long-polling is delivered whole, not streamed: a poll is answered
 by the first frame written to it. The session runs each frame through the
 broadcaster's filters (cluster filters excepted) as it is produced and keeps it;
-at the terminal frame, at an `approval-required` frame (the run then waits
-for the client's answer), and at the `X-Atmosphere-Run-Id` metadata frame (a
+at the terminal frame, at an `approval-required` or `human-input-required` frame
+(the run then waits for the client's answer), and at the `X-Atmosphere-Run-Id` metadata frame (a
 client that loses its connection mid-reply, a page reload, needs the run id to
 reattach to the run), it hands the frames so far over: the client's waiting
 poll returns empty and its next poll receives every frame, length-delimited, in
@@ -1450,7 +1458,7 @@ and stays one between its polls, until it leaves or no poll of it is seen for
 of the reply runs through the broadcaster's filters once, for every subscriber,
 and what they let through is kept in each member's own mailbox instead of being
 written to its waiting poll. At the terminal frame and at an `approval-required`
-frame the member's waiting poll returns empty and its next poll receives every
+or `human-input-required` frame the member's waiting poll returns empty and its next poll receives every
 frame kept for it, with its own reply if one waits; a poll that arrives earlier
 receives the frames kept so far. A client that becomes a member in the middle of
 a reply receives it from there on. A frame kept for several members counts its
@@ -2014,6 +2022,113 @@ how it ended (`TurnStatus`: `COMPLETED`, `UNPARSED`, `DENIED`, `CANCELLED`,
   in `TurnSpec.RESERVED_METADATA_KEYS`, which the pipeline itself sets.
 - **Not the WebSocket path.** Interceptors that need an `AtmosphereResource`
   do not run on an in-process turn, as on the other pipeline surfaces.
+
+## Typed human input (`HumanDesk`)
+
+A `@Prompt` body on `@AiEndpoint`, `@Agent` or `@Coordinator` can stop and ask a
+person a question, and receive a typed answer. On `@AiEndpoint` the method takes
+`(String, StreamingSession)`, then optionally an `AtmosphereResource` and a
+`HumanDesk`, in either order:
+
+```java
+record Refund(int amount, String reason) { }
+
+@Prompt
+public void onPrompt(String message, StreamingSession session, HumanDesk desk) {
+    var answer = desk.ask(HumanQuestion.of("refund", "How much should we refund?", Refund.class)
+            .timeout(Duration.ofMinutes(10))
+            .context(Map.of("order", "A-1042"))
+            .reviewers("support-lead"));
+    switch (answer) {
+        case HumanAnswer.Given<Refund>(var refund, var by) -> session.send("Refunding " + refund.amount());
+        case HumanAnswer.Declined<Refund>(var by, var reason) -> session.send("No refund: " + reason);
+        case HumanAnswer.Expired<Refund> expired -> session.send("Nobody answered in time");
+        case HumanAnswer.Withdrawn<Refund> withdrawn -> { } // the turn ended; nothing to say
+    }
+    session.complete();
+}
+```
+
+- **The question.** `HumanQuestion(key, prompt, answerType, timeout, context, reviewerRoles)`:
+  a key of 1 to 64 `[A-Za-z0-9_.-]` characters, a prompt of at most 4 KiB, an
+  answer type other than `Void`, a positive timeout (5 minutes by default; one
+  over 30 days is taken as 30 days), a JSON-serializable context of at most
+  16 KiB, and at most 32 reviewer roles.
+- **The wire.** The client receives an `AiEvent.HumanInputRequired` frame
+  (`human-input-required`: `requestId`, `questionKey`, `prompt`, `jsonSchema` of the
+  answer type, `context`, `expiresIn` in seconds) and answers it on the
+  approval channel: `/__approval/hin_<24 hex>/respond <answer>` or
+  `/__approval/hin_<24 hex>/deny [reason]`. The answer is JSON read into the answer
+  type (strict: unknown properties and trailing tokens are refused); a
+  `String` question also takes the text as it is. An answer is at most 64 KiB of
+  UTF-8 and a reason is cut at 1,024 characters. The first accepted answer wins.
+- **Who may answer.** A question asked on an endpoint connection is answered from
+  an endpoint connection, and one asked on a pipeline turn (A2A, AG-UI, in-process)
+  through a pipeline, whoever answers. Then: the run's principal (from any of its
+  connections on an endpoint, as the caller's user on a pipeline), or a holder of
+  one of the question's reviewer roles (`ai.userRoles`). A run whose principal is
+  not resolved is answered by a reviewer only. An anonymous run is answered only
+  from a connection its turn is registered on (the one it was asked on, or the one
+  a reloaded page reattached): holding the connection is the authority, as for a
+  tool approval. A refused answer is logged at WARN and the question keeps waiting.
+  On `@AiEndpoint` the answerer receives an error frame
+  (`{"type":"error","code":"REFUSED"|"MALFORMED"|"TOO_LARGE","requestId":...,"recoverable":true}`);
+  nothing is written on the run's own session.
+- **Routing.** An answer to a `hin_` id is resolved on the node's own registry: it is
+  never run as a prompt, and never published by the cluster approval relay (a
+  question waits on the node whose turn asked it). An `AiPipeline` resolves it
+  through `tryResolveApproval(message, caller)`, the registry being the one of the
+  `HumanDesk` among its tool injectables, or `setHumanInputs(...)`. The A2A
+  (`@Agent`, `@Coordinator`) and AG-UI bridges hand it to their pipeline with no
+  caller, so it can answer an anonymous pipeline question only, and never run it as
+  a prompt; an `InProcessAgent` turn answers as its `principal(...)`. The channel
+  bridge (Slack, Telegram, ...) resolves tool approvals only: a `hin_` answer sent
+  on a channel is dropped, never prompted. On `@AiEndpoint`, an answer that arrives
+  on a long-polling poll whose request the container already recycled waits for
+  the client's next connection, as a prompt does.
+- **How a question ends.** `Given` (the answer and who gave it), `Declined` (who and
+  why), `Expired` (at the timeout, or two seconds before the turn's own deadline,
+  whichever comes first), `Withdrawn` (the turn was cancelled — a disconnect, an
+  operator, the sweep or its timeout — the endpoint was destroyed, the application
+  stopped, or the asking thread was interrupted, its interrupt flag kept). A
+  caller's own cancel of a call it made does not withdraw. On `@AiEndpoint` the
+  reason is the cancel's own; a pipeline turn's session carries no reason, so
+  closing an in-process turn's `AiEventCursor` withdraws with `CALLER` (the
+  turn's thread interrupted) or `OPERATOR` (the turn flagged cancelled). While a
+  question waits, the idle sweep leaves its turn and the streaming session under
+  it alone (the wait writes nothing; the question's deadline bounds it), and the
+  idle clock restarts when it ends. Every ending removes the question. A question
+  the turn has no time left to show (its deadline less two seconds already passed)
+  expires at once, unshown.
+- **Bounds.** Each application holds at most 10,000 waiting questions
+  (`HumanInputs.of(config)`); one over that throws `RejectedExecutionException`.
+  The application's shutdown withdraws what waits.
+- **A reloaded page** gets the card of a question still waiting back when it
+  reattaches to the run, and none for one that has ended.
+- **Durable runs.** With durable runs on, each ending but `Withdrawn` is recorded as a
+  `HUMAN_INPUT` step (an expiry only for a question that was shown): its key folds
+  in the run, the question key, the principal and its occurrence; its digest the
+  question key, the answer type and the principal. A resumed body receives the
+  recorded ending with no frame shown and nothing waiting; another principal's
+  drive has steps (and request ids) of its own, so it is asked again and its
+  answer never lands where the first principal's drive looks; a changed answer
+  type asks again without touching the record. A withdrawn question is marked failed and asked
+  again on the resume under the same request id, so a reattached client's card
+  still answers it. A journal that rejects the step (its per-run cap) leaves the
+  question live and unrecorded (WARN). While a question waits, the drive's lease
+  renewal keeps the run on its node, as it does for an approval wait; an answer
+  given after the drive lost its run is delivered to the body but not recorded.
+  The record holds the answer itself, who gave it and a decline's reason; it is
+  stored as the effect journal stores every payload (the bundled SQLite journal
+  encrypts it when `durable-runs.encryption-key` is set and stores it in clear
+  otherwise, see *Encryption at rest* under *Durable Agent Runs*).
+- **Not covered.** A question is live only: it holds its turn's thread and the
+  run's lease while it waits, and cannot outlive the turn's deadline (a run is not
+  parked and released while it waits). The model cannot ask (there is no tool for
+  it), questions on A2A, AG-UI and in-process pipeline turns are not recorded for
+  durable runs, A2A and AG-UI answers carry no principal, so they answer anonymous
+  pipeline questions only, answers sent on a channel are dropped, and an answer
+  that reaches another node than the one whose turn asked is not delivered.
 
 ## Decision models (typed choice / score / boolean)
 

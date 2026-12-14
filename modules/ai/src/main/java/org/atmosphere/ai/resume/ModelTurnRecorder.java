@@ -110,6 +110,8 @@ public final class ModelTurnRecorder extends DelegatingStreamingSession {
     public void emit(AiEvent event) {
         if (event instanceof AiEvent.ApprovalRequired) {
             refuse("an approval request");
+        } else if (event instanceof AiEvent.HumanInputRequired) {
+            refuse("a question to a human");
         } else if (event instanceof AiEvent.Error) {
             refuse("an error");
         } else if (event instanceof AiEvent.Complete complete) {

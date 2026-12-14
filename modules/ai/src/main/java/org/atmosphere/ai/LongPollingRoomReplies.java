@@ -500,7 +500,7 @@ public final class LongPollingRoomReplies {
                 default -> false;
             };
             return new Frame(sessionId.stringValue(), seq != null ? seq.asLong() : 0L,
-                    terminal || "approval-required".equals(kind), terminal);
+                    terminal || "approval-required".equals(kind) || "human-input-required".equals(kind), terminal);
         } catch (JacksonException | IllegalArgumentException e) {
             logger.trace("Not an AI frame", e);
             return null;

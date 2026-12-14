@@ -343,7 +343,10 @@ public final class DefaultStreamingSession implements StreamingSession {
             var session = entry.getValue();
             // Reap only by winning the close: a session closing on its own is
             // broadcasting its terminal frame and deregisters itself after it.
+            // A turn waiting for a human's answer writes nothing while it waits:
+            // its session stays open for the reply the answer lets it write.
             if (session.lastActivityMillis < cutoff
+                    && !AiStreamingSession.awaitsHumanInput(entry.getKey())
                     && session.closed.compareAndSet(false, true)) {
                 session.closedUnderIt = true;
                 SESSION_INSTANCES.remove(entry.getKey(), session);
@@ -543,7 +546,8 @@ public final class DefaultStreamingSession implements StreamingSession {
                     return;
                 }
                 numbered(() -> buildEventMessage(event));
-                if (longPolling != null && event instanceof AiEvent.ApprovalRequired) {
+                if (longPolling != null && (event instanceof AiEvent.ApprovalRequired
+                        || event instanceof AiEvent.HumanInputRequired)) {
                     // The run waits for the client's answer: hand the reply so far over now.
                     flushLongPolling();
                 }
@@ -641,7 +645,7 @@ public final class DefaultStreamingSession implements StreamingSession {
                 || event instanceof AiEvent.Complete || event instanceof AiEvent.Error
                 || event instanceof AiEvent.ToolStart || event instanceof AiEvent.ToolResult
                 || event instanceof AiEvent.ToolError || event instanceof AiEvent.Handoff
-                || event instanceof AiEvent.ApprovalRequired));
+                || event instanceof AiEvent.ApprovalRequired || event instanceof AiEvent.HumanInputRequired));
         return toJson(msg);
     }
 

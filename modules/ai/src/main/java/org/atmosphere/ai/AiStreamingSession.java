@@ -306,6 +306,25 @@ public class AiStreamingSession implements StreamingSession {
      */
     private volatile java.time.Instant turnDeadline;
     /**
+     * The principal the run of this turn belongs to, as the surface that started
+     * it resolved it ({@code @AiEndpoint}: the run owner), or {@code null} when
+     * none was declared; read by the turn's {@code HumanDesk}.
+     */
+    private volatile String runPrincipal;
+    /**
+     * What waits inside this turn for its cancel ({@code HumanDesk} questions):
+     * told the reason of a cancel that ends the turn. Removed by the waiter
+     * when its wait ends; bounded by the waits in progress.
+     */
+    private final java.util.concurrent.CopyOnWriteArrayList<
+            java.util.function.Consumer<RunCancelledException.Reason>> turnCancelListeners =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
+    /**
+     * The request ids of the human input questions this turn waits on; bounded
+     * by the questions in progress, each removed when it ends.
+     */
+    private final java.util.Set<String> pendingHumanInputs = ConcurrentHashMap.newKeySet();
+    /**
      * Framework-scoped injectables stashed by the endpoint handler and
      * threaded into {@code @AiTool} dispatch so tool methods can declare
      * {@code AgentFleet}, {@code AgentIdentity}, etc. directly as parameters.
@@ -638,7 +657,10 @@ public class AiStreamingSession implements StreamingSession {
      * method since before it.
      */
     private static RunCancelledException.Reason expiry(AiStreamingSession session, long cutoff) {
-        if (session.lastActivityMillis < cutoff) {
+        // A turn waiting for a human's answer (HumanDesk) writes nothing while it
+        // waits, yet is in use: its question's own deadline, never longer than
+        // the turn's, ends the wait, and the idle clock restarts when it ends.
+        if (session.lastActivityMillis < cutoff && session.pendingHumanInputs.isEmpty()) {
             return RunCancelledException.Reason.SWEEP;
         }
         if (session.promptReturnedOpen && session.promptReturnedAtMillis < cutoff) {
@@ -878,6 +900,15 @@ public class AiStreamingSession implements StreamingSession {
             // The turn is cancelled: what its @Prompt method has yet to start
             // (a delegation, a tool, an approval, a model call) must not start.
             recordCancelledTurn(sessionId());
+            // What waits inside the turn for a human (a HumanDesk question) is
+            // withdrawn, never answered: nobody is left to answer it.
+            for (var listener : turnCancelListeners) {
+                try {
+                    listener.accept(effective);
+                } catch (RuntimeException e) {
+                    logger.warn("A turn-cancel listener of session {} failed: {}", sessionId(), e.toString(), e);
+                }
+            }
         }
         var handle = this.currentHandle;
         var inFlight = handle != null && !handle.isDone();
@@ -902,6 +933,81 @@ public class AiStreamingSession implements StreamingSession {
             // records what the method still writes and ends when it returns.
             endCancelledTurn(effective);
         }
+    }
+
+    /**
+     * Tell {@code listener} the reason of a cancel that ends this turn (the
+     * prompter gone for good, an operator, the idle sweep, the endpoint torn
+     * down); a {@link RunCancelledException.Reason#CALLER} cancel only cuts a
+     * model call short and is not told. Not told of a cancel that came before.
+     *
+     * @param listener told the reason, on the cancelling thread; must not block
+     * @return removes the listener; the caller runs it when its wait ends
+     */
+    public Runnable onTurnCancelled(java.util.function.Consumer<RunCancelledException.Reason> listener) {
+        java.util.Objects.requireNonNull(listener, "listener");
+        turnCancelListeners.add(listener);
+        return () -> turnCancelListeners.remove(listener);
+    }
+
+    /**
+     * Withdraw what waits inside this turn for a human ({@code HumanDesk}
+     * questions) for {@code reason} without cancelling the turn: the endpoint
+     * that runs it is torn down, and nobody can answer through it any more.
+     *
+     * @param reason why the waits end
+     */
+    public void withdrawHumanWaits(RunCancelledException.Reason reason) {
+        java.util.Objects.requireNonNull(reason, "reason");
+        for (var listener : turnCancelListeners) {
+            try {
+                listener.accept(reason);
+            } catch (RuntimeException e) {
+                logger.warn("A turn-cancel listener of session {} failed: {}", sessionId(), e.toString(), e);
+            }
+        }
+    }
+
+    /**
+     * Why this session's turn was cancelled, when a cancel ended it
+     * ({@link #isTurnCancelled()}); empty otherwise.
+     */
+    public java.util.Optional<RunCancelledException.Reason> turnCancelReason() {
+        var reason = pendingCancelReason.get();
+        return isTurnCancelled() ? java.util.Optional.ofNullable(reason) : java.util.Optional.empty();
+    }
+
+    /**
+     * Declare the principal the run of this turn belongs to (the
+     * {@code @AiEndpoint} run owner): who may answer what the turn asks a
+     * human ({@code HumanDesk}).
+     *
+     * @param principal the run's principal, or {@code null} for none declared
+     */
+    public void setRunPrincipal(String principal) {
+        this.runPrincipal = principal;
+    }
+
+    /** The principal declared by {@link #setRunPrincipal}, if any. */
+    public java.util.Optional<String> runPrincipal() {
+        return java.util.Optional.ofNullable(runPrincipal);
+    }
+
+    /**
+     * Whether {@code session} is registered as a session of the connection
+     * {@code resourceUuid} now: the connection that started its turn, or the one
+     * a reloaded client reattached its run to. The connection an approval
+     * answer of the session is routed from.
+     *
+     * @param resourceUuid the connection's uuid
+     * @param session      the session
+     */
+    public static boolean servesConnection(String resourceUuid, AiStreamingSession session) {
+        if (resourceUuid == null || session == null) {
+            return false;
+        }
+        var sessions = ACTIVE_SESSIONS.get(resourceUuid);
+        return sessions != null && sessions.contains(session);
     }
 
     /** Whether this session's turn is broadcast to a room rather than to its prompter only. */
@@ -1006,6 +1112,70 @@ public class AiStreamingSession implements StreamingSession {
         }
         var session = RUN_SESSIONS.get(runId);
         return session != null && !session.terminated.get() && session.approvalRegistry.isPending(approvalId);
+    }
+
+    /**
+     * Whether the human input question {@code requestId} the turn of run
+     * {@code runId} asked ({@code HumanDesk}) still waits for its answer: a
+     * reattached client is shown its card only then.
+     *
+     * @param runId     the run
+     * @param requestId the question's request id
+     */
+    public static boolean humanInputPending(String runId, String requestId) {
+        if (runId == null || requestId == null) {
+            return false;
+        }
+        var session = RUN_SESSIONS.get(runId);
+        return session != null && !session.terminated.get() && session.pendingHumanInputs.contains(requestId);
+    }
+
+    /**
+     * Whether a turn whose streaming session is {@code sessionId} waits for a
+     * human's answer ({@link #awaitingHumanInput}): the idle sweep of the
+     * streaming sessions leaves that session open, so the reply the answer
+     * lets the turn write still reaches its client. Scans the registered turns;
+     * called by the sweep only for a session it found idle.
+     *
+     * @param sessionId the streaming session's id
+     */
+    static boolean awaitsHumanInput(String sessionId) {
+        if (sessionId == null) {
+            return false;
+        }
+        for (var sessions : ACTIVE_SESSIONS.values()) {
+            for (var session : sessions) {
+                if (!session.pendingHumanInputs.isEmpty() && sessionId.equals(session.sessionId())) {
+                    return true;
+                }
+            }
+        }
+        for (var session : RUN_SESSIONS.values()) {
+            if (!session.pendingHumanInputs.isEmpty() && sessionId.equals(session.sessionId())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Note that this turn waits for the answer to the human input question
+     * {@code requestId} ({@link #humanInputPending}). While the note is held the
+     * idle sweep leaves the session alone ({@link #sweepExpired}): the wait
+     * writes nothing, and its question's deadline bounds it.
+     *
+     * @param requestId the question's request id
+     * @return ends the note and restarts the session's idle clock; the asker
+     *         runs it when the question ends
+     */
+    public Runnable awaitingHumanInput(String requestId) {
+        java.util.Objects.requireNonNull(requestId, "requestId");
+        lastActivityMillis = System.currentTimeMillis();
+        pendingHumanInputs.add(requestId);
+        return () -> {
+            lastActivityMillis = System.currentTimeMillis();
+            pendingHumanInputs.remove(requestId);
+        };
     }
 
     /**

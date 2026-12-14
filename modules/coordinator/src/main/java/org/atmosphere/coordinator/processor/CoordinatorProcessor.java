@@ -348,6 +348,10 @@ public class CoordinatorProcessor implements Processor<Object> {
             // AgentDirectory to call its other agents in-process.
             injectables.put(org.atmosphere.ai.invoke.AgentDirectory.class,
                     org.atmosphere.ai.invoke.AgentDirectory.of(framework.getAtmosphereConfig()));
+            // A @Prompt method may declare a HumanDesk to ask a human a typed
+            // question, through this application's pending questions.
+            injectables.put(org.atmosphere.ai.human.HumanDesk.class,
+                    org.atmosphere.ai.human.HumanDesk.of(framework.getAtmosphereConfig()));
             if (responseType != null) {
                 injectables.put(Class.class, responseType);
             }
@@ -1559,9 +1563,11 @@ public class CoordinatorProcessor implements Processor<Object> {
             // a previous @RequiresApproval tool call resumes. Without this, every
             // approval-shaped message on A2A would be dispatched as a new prompt
             // and the waiting VT would time out.
-            if (pipeline != null
-                    && org.atmosphere.ai.approval.ApprovalRegistry.isApprovalMessage(message)
-                    && pipeline.tryResolveApproval(message)) {
+            // A human-input answer (/__approval/hin_...) is never a prompt,
+            // whatever becomes of it.
+            if (org.atmosphere.ai.approval.ApprovalRegistry.isApprovalMessage(message)
+                    && ((pipeline != null && pipeline.tryResolveApproval(message))
+                            || org.atmosphere.ai.human.HumanInputs.isHumanInputMessage(message))) {
                 taskCtx.complete("");
                 return;
             }

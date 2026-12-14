@@ -308,6 +308,41 @@ public sealed interface AiEvent {
     }
 
     /**
+     * A {@code @Prompt} body asked a human a typed question
+     * ({@code HumanDesk}) and waits for the answer. The client renders an input
+     * from {@code jsonSchema} and answers with
+     * {@code /__approval/<requestId>/respond <json>}, or declines with
+     * {@code /__approval/<requestId>/deny [reason]}.
+     *
+     * @param requestId   the question's request id ({@code hin_…}); the same on
+     *                    every drive of a durable run
+     * @param questionKey the key the body asked the question under
+     * @param prompt      what the human is asked
+     * @param jsonSchema  the JSON schema of the answer, or {@code null} when none
+     *                    can be rendered
+     * @param context     what the body shows beside the prompt
+     * @param expiresIn   seconds until the question expires
+     */
+    record HumanInputRequired(
+            String requestId,
+            String questionKey,
+            String prompt,
+            String jsonSchema,
+            Map<String, Object> context,
+            long expiresIn
+    ) implements AiEvent {
+        public HumanInputRequired {
+            context = context != null
+                    ? java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(context)) : Map.of();
+        }
+
+        @Override
+        public String eventType() {
+            return "human-input-required";
+        }
+    }
+
+    /**
      * A chunk of the model's reasoning ("thinking") stream — extended
      * thinking on Anthropic models, reasoning traces on OpenAI o-series.
      * {@code redacted} marks encrypted/redacted reasoning the provider

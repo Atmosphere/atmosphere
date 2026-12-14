@@ -88,5 +88,21 @@ public enum EffectKind {
      * a resumed run that drives the turn again, replayed from the journal or
      * live, does not write the part to the memory a second time.
      */
-    MEMORY_WRITE
+    MEMORY_WRITE,
+
+    /**
+     * The answer to a question a {@code @Prompt} body asked a human through its
+     * {@code HumanDesk}, keyed by the question's key, the run's principal and
+     * the question's occurrence in the run ({@link EffectKeys#humanInput}).
+     * Payload is the JSON object
+     * {@code {"outcome":"GIVEN"|"DECLINED"|"EXPIRED","answer":<json>,
+     * "answeredBy":..,"reason":..,"deadline":..}}. The request digest folds in
+     * the question's key, its answer type and the run's principal; with the
+     * principal in the key too, another principal's drive neither replays the
+     * step nor records its own answer in it. Replay returns the recorded answer
+     * without asking again: no {@code human-input-required} event, nothing
+     * pending. A question withdrawn (its turn cancelled) is marked failed and
+     * asked again on resume.
+     */
+    HUMAN_INPUT
 }

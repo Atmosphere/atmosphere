@@ -150,6 +150,27 @@ final class DurableEndpointHarness implements AutoCloseable {
         return handler;
     }
 
+    /**
+     * {@link #deploy(Class, AgentRuntime, AiConversationMemory, Map)} for an
+     * endpoint whose {@code @Prompt} method is {@code onPrompt(parameterTypes)}.
+     */
+    AiEndpointHandler deploy(Class<?> endpoint, Class<?>[] parameterTypes, AgentRuntime runtime,
+                             AiConversationMemory memory, Map<Class<?>, Object> injectables) throws Exception {
+        var handler = new AiEndpointHandler(endpoint.getDeclaredConstructor().newInstance(),
+                endpoint.getDeclaredMethod("onPrompt", parameterTypes),
+                30_000L, "", PATH, runtime, List.<AiInterceptor>of(), memory,
+                AnnotatedLifecycle.scan(endpoint), new org.atmosphere.ai.tool.DefaultToolRegistry(),
+                List.of(), List.of(), org.atmosphere.ai.AiMetrics.NOOP, List.of(), null, injectables);
+        handler.init(config);
+        handlers.add(handler);
+        return handler;
+    }
+
+    /** Every frame {@code r} was written, raw, in order. */
+    List<String> written(AtmosphereResource r) {
+        return List.copyOf(written.getOrDefault(r.uuid(), List.of()));
+    }
+
     /** A connection authenticated as {@code user}; what it is written is recorded. */
     AtmosphereResourceImpl connection(String user) {
         var request = AtmosphereRequestImpl.newInstance();

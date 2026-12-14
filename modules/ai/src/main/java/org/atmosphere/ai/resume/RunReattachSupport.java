@@ -625,9 +625,12 @@ public final class RunReattachSupport {
     /** The event type of a tool's approval request. */
     private static final String APPROVAL_REQUIRED = "approval-required";
 
+    /** The event type of a question a body asked a human ({@code HumanDesk}). */
+    private static final String HUMAN_INPUT_REQUIRED = "human-input-required";
+
     /** The event types of the tool frames a run records ({@code RunEventCapturingSession}). */
     private static final java.util.Set<String> TOOL_EVENT_TYPES = java.util.Set.of("tool-start", "tool-result",
-            "tool-error", "handoff", APPROVAL_REQUIRED);
+            "tool-error", "handoff", APPROVAL_REQUIRED, HUMAN_INPUT_REQUIRED);
 
 
     private static final tools.jackson.databind.ObjectMapper REPLAY_JSON = new tools.jackson.databind.ObjectMapper();
@@ -656,6 +659,12 @@ public final class RunReattachSupport {
                     && !org.atmosphere.ai.AiStreamingSession.approvalPending(handle.runId(),
                             data.path("approvalId").asString())) {
                 // Answered, expired or cancelled: no card to answer any more.
+                return null;
+            }
+            if (HUMAN_INPUT_REQUIRED.equals(event.type())
+                    && !org.atmosphere.ai.AiStreamingSession.humanInputPending(handle.runId(),
+                            data.path("requestId").asString())) {
+                // Answered, expired or withdrawn: no question to answer any more.
                 return null;
             }
             var node = REPLAY_JSON.createObjectNode();

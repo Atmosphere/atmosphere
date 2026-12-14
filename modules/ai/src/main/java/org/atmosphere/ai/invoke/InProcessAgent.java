@@ -164,17 +164,39 @@ public final class InProcessAgent {
         var cursor = new AiEventCursor<>(name, pipeline, type, timeout,
                 AiEventCursor.DEFAULT_CAPACITY, AiEventCursor.DEFAULT_MAX_CHARS);
         if (promptInvoker == null) {
-            cursor.start(pipeline.environment(),
-                    session -> pipeline.execute(caller, message, session, metadata));
+            cursor.start(pipeline.environment(), session -> {
+                if (!answeredHumanInput(caller, message, session)) {
+                    pipeline.execute(caller, message, session, metadata);
+                }
+            });
         } else {
             cursor.start(pipeline.environment(), session -> runPrompt(caller, message, metadata, session));
         }
         return cursor;
     }
 
+    /**
+     * Take {@code message} as a human's answer to a question a turn asked, when
+     * it is one: never a prompt, whatever becomes of it; answered as the caller.
+     *
+     * @return whether {@code message} was a human-input answer, the turn then
+     *         complete
+     */
+    private boolean answeredHumanInput(PipelineCaller caller, String message, StreamingSession session) {
+        if (!org.atmosphere.ai.human.HumanInputs.isHumanInputMessage(message)) {
+            return false;
+        }
+        pipeline.tryResolveApproval(message, caller);
+        session.complete();
+        return true;
+    }
+
     /** The A2A bridge's turn, on the cursor's session. */
     private void runPrompt(PipelineCaller caller, String message, Map<String, Object> metadata,
                            StreamingSession session) {
+        if (answeredHumanInput(caller, message, session)) {
+            return;
+        }
         if (ApprovalRegistry.isApprovalMessage(message) && pipeline.tryResolveApproval(message)) {
             session.complete();
             return;
@@ -245,5 +267,11 @@ public final class InProcessAgent {
         @Override public boolean hasErrored() { return target.hasErrored(); }
         @Override public Optional<Instant> turnDeadline() { return target.turnDeadline(); }
         @Override public boolean isTurnCancelled() { return target.isTurnCancelled(); }
+
+        /** Who the turn is for: the principal a {@code HumanDesk} question of the turn belongs to. */
+        @Override
+        public Map<Class<?>, Object> injectables() {
+            return Map.of(PipelineCaller.class, caller);
+        }
     }
 }

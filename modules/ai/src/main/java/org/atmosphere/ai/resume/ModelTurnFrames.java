@@ -71,11 +71,12 @@ public final class ModelTurnFrames {
             Map.entry("citation", AiEvent.Citation.class));
 
     /**
-     * The event types a turn is never recorded with: an approval request
-     * parks the run on a human, and an error event fails the turn.
+     * The event types a turn is never recorded with: an approval request or a
+     * question to a human parks the run on a human, and an error event fails
+     * the turn.
      */
     private static final Set<Class<? extends AiEvent>> UNRECORDED = Set.of(
-            AiEvent.ApprovalRequired.class, AiEvent.Error.class);
+            AiEvent.ApprovalRequired.class, AiEvent.HumanInputRequired.class, AiEvent.Error.class);
 
     private static final Map<Class<? extends AiEvent>, String> NAMES;
 

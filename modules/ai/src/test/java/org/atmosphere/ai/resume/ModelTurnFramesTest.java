@@ -71,7 +71,7 @@ class ModelTurnFramesTest {
         var both = new HashSet<Class<?>>(ModelTurnFrames.recordedEventTypes());
         both.retainAll(ModelTurnFrames.unrecordedEventTypes());
         assertTrue(both.isEmpty(), "a type is recorded or not, never both");
-        assertEquals(Set.of(AiEvent.ApprovalRequired.class, AiEvent.Error.class),
+        assertEquals(Set.of(AiEvent.ApprovalRequired.class, AiEvent.HumanInputRequired.class, AiEvent.Error.class),
                 ModelTurnFrames.unrecordedEventTypes());
     }
 
@@ -92,6 +92,8 @@ class ModelTurnFramesTest {
     void neverRecordedEventTypesAreRefused() {
         assertThrows(IllegalArgumentException.class, () -> ModelTurnFrames.encode(new ModelTurnFrames.Event(
                 new AiEvent.ApprovalRequired("a1", "delete", Map.of(), "ok?", 60))));
+        assertThrows(IllegalArgumentException.class, () -> ModelTurnFrames.encode(new ModelTurnFrames.Event(
+                new AiEvent.HumanInputRequired("hin_0", "confirm", "Ship?", null, Map.of(), 60))));
         assertThrows(IllegalArgumentException.class, () -> ModelTurnFrames.encode(new ModelTurnFrames.Event(
                 new AiEvent.Error("boom", "E1", false))));
     }
@@ -151,6 +153,11 @@ class ModelTurnFramesTest {
         approval.emit(new AiEvent.ApprovalRequired("a1", "delete", Map.of(), "ok?", 60));
         approval.complete();
         assertNotNull(approval.unrecordableReason(), "a turn that asked for an approval is not recorded");
+
+        var question = new ModelTurnRecorder(new CallLog(new ArrayList<>()), 1024);
+        question.emit(new AiEvent.HumanInputRequired("hin_0", "confirm", "Ship?", null, Map.of(), 60));
+        question.complete();
+        assertNotNull(question.unrecordableReason(), "a turn that asked a human is not recorded");
 
         var large = new ModelTurnRecorder(new CallLog(new ArrayList<>()), 1024);
         large.send("x".repeat(1025));

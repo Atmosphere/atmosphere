@@ -206,6 +206,10 @@ public class AgentProcessor implements Processor<Object> {
             // AgentDirectory to call its other agents in-process.
             agentInjectables.put(org.atmosphere.ai.invoke.AgentDirectory.class,
                     org.atmosphere.ai.invoke.AgentDirectory.of(framework.getAtmosphereConfig()));
+            // A @Prompt method may declare a HumanDesk to ask a human a typed
+            // question, through this application's pending questions.
+            agentInjectables.put(org.atmosphere.ai.human.HumanDesk.class,
+                    org.atmosphere.ai.human.HumanDesk.of(framework.getAtmosphereConfig()));
             // Publish the agent's state into the framework registry so the
             // admin control plane can serve /api/admin/agents/{id}/... from
             // the SAME instances the runtime uses (registre#21). String-
@@ -1334,9 +1338,11 @@ public class AgentProcessor implements Processor<Object> {
             // thread from a previous tool-gated invocation, rather than
             // dispatching it as a new prompt. Without this, clients using A2A
             // would see every tool-gated call time out.
-            if (pipeline != null
-                    && org.atmosphere.ai.approval.ApprovalRegistry.isApprovalMessage(message)
-                    && pipeline.tryResolveApproval(message)) {
+            // A human-input answer (/__approval/hin_...) is never a prompt,
+            // whatever becomes of it.
+            if (org.atmosphere.ai.approval.ApprovalRegistry.isApprovalMessage(message)
+                    && ((pipeline != null && pipeline.tryResolveApproval(message))
+                            || org.atmosphere.ai.human.HumanInputs.isHumanInputMessage(message))) {
                 taskCtx.complete("");
                 return;
             }

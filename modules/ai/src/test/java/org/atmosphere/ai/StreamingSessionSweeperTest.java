@@ -256,6 +256,59 @@ class StreamingSessionSweeperTest {
     }
 
     /**
+     * A turn waiting for a human's answer writes nothing, yet is in use: the
+     * idle sweep leaves it, and the streaming session under it, alone while
+     * the question waits, so the reply the answer lets it write still reaches
+     * its client; the idle clock restarts when the question ends.
+     */
+    @Test
+    void theIdleSweepLeavesATurnWaitingForAHumansAnswerAndItsStreamingSession() {
+        System.setProperty(StreamingSessionSweeper.TTL_PROPERTY, String.valueOf(TTL_MS));
+        var resource = resource("ai-uuid-asking");
+        var frames = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        when(resource.getBroadcaster().broadcast(any(), anySet())).thenAnswer(inv -> {
+            frames.add(String.valueOf(((org.atmosphere.cpr.RawMessage) inv.getArgument(0)).message()));
+            return null;
+        });
+        var leaf = new DefaultStreamingSession("sweep-asking-" + System.nanoTime(), resource);
+        var session = new AiStreamingSession(leaf, mock(AgentRuntime.class), "", null, List.of(), resource);
+        AiStreamingSession.registerActive(session);
+        var note = session.awaitingHumanInput("hin_" + "a".repeat(24));
+        session.lastActivityMillis = System.currentTimeMillis() - (TTL_MS + 5_000L);
+        leaf.lastActivityMillis = System.currentTimeMillis() - (TTL_MS + 5_000L);
+
+        StreamingSessionSweeper.sweep();
+
+        assertTrue(AiStreamingSession.resourceHasActiveSessions("ai-uuid-asking"), "a turn waiting for a human is not idle");
+        assertFalse(session.isTurnCancelled());
+        assertFalse(leaf.isClosed(), "nor is the streaming session it writes its reply on");
+
+        note.run();
+        session.send("answered");
+        session.complete();
+        assertTrue(frames.stream().anyMatch(f -> f.contains("answered")), "the reply reaches the client: " + frames);
+        assertTrue(frames.stream().anyMatch(f -> f.contains("\"complete\"")), "and its end: " + frames);
+    }
+
+    /** Once the question ended, the turn ages like any other. */
+    @Test
+    void aTurnWhoseQuestionEndedIsIdleAgain() {
+        var resource = resource("ai-uuid-asked");
+        var session = new AiStreamingSession(
+                new CollectingSession(), mock(AgentRuntime.class), "", null, List.of(), resource);
+        AiStreamingSession.registerActive(session);
+        var note = session.awaitingHumanInput("hin_" + "e".repeat(24));
+        session.lastActivityMillis = System.currentTimeMillis() - (TTL_MS + 5_000L);
+        assertEquals(0, AiStreamingSession.sweepExpired(TTL_MS));
+
+        note.run();
+        assertEquals(0, AiStreamingSession.sweepExpired(TTL_MS), "the idle clock restarts when the question ends");
+        session.lastActivityMillis = System.currentTimeMillis() - (TTL_MS + 5_000L);
+        assertEquals(1, AiStreamingSession.sweepExpired(TTL_MS), "idle again once nothing waits");
+        assertFalse(AiStreamingSession.resourceHasActiveSessions("ai-uuid-asked"));
+    }
+
+    /**
      * A turn whose {@code @Prompt} method returned leaving its reply to other
      * threads, which never end it, is ended by the idle sweep with the
      * cancelled frame: its client receives it and the run's replay ends with
