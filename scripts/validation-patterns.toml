@@ -688,6 +688,7 @@ files = [
 continue_on_error = [
     "atmosphere-js-ci.yml",   # JS CI may fail on optional browser tests
     "release-4x.yml",         # trailing website-sync dispatch must not skip the publish jobs
+    "release-branch.yml",     # the same website-sync dispatch, in the release-branch copy of the release
     # Reporting-only lane: it runs the QUARANTINED specs, i.e. exactly the tests
     # already known to fail for a documented reason. Blocking on them would make
     # every quarantine a red build, which is the opposite of the point — the
