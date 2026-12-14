@@ -1,6 +1,6 @@
 ---
 name: release
-description: Cut an Atmosphere release end to end — the only path to release-4x.yml. Use whenever a release, a version cut, "ship it" or publishing to Maven Central/npm/Homebrew/SDKMAN is requested. Runs the preflight in order (open carnet, compatibility review, CI green on HEAD, sample sweep covering HEAD), triggers the workflow, verifies every distribution channel, labels the carnet, and cleans up. Stops at the first failed check.
+description: Cut an Atmosphere release end to end — the only path to release-4x.yml, and to release-branch.yml for a hotfix. Use whenever a release, a version cut, "ship it" or publishing to Maven Central/npm/Homebrew/SDKMAN is requested. Runs the preflight in order (open carnet, compatibility review, CI green on HEAD, sample sweep covering HEAD), triggers the workflow, verifies every distribution channel, labels the carnet, and cleans up. Stops at the first failed check.
 ---
 
 # Release
@@ -105,3 +105,47 @@ iteration` commit before it.
   needs `--force`; check first that it is clean and has no unpushed commits.
 - Report to the maintainer: one row per channel with its evidence, anything
   that failed, and anything still open.
+
+## Hotfix: a patch from a released tag
+
+A release the maintainer calls a **hotfix** ships a fix without main's
+unreleased work. It goes out from a release branch through
+`release-branch.yml`, which runs the same gates and publishes to Maven Central,
+GitHub Packages, the GitHub release and Homebrew. It does not publish npm or
+SDKMAN.
+
+1. Branch from the released tag and cherry-pick the fix commits only:
+   `git switch -c release/X.Y.Z atmosphere-<previous>`.
+   - Regenerate generated files on that tree; do not cherry-pick them.
+   - For the Console bundle, run `scripts/sync-console-bundle.sh`.
+2. Run Steps 1 to 6 above, with these differences:
+   - **Step 1.** Only the carnet entries the hotfix fixes are in scope. Other
+     open entries do not block it, because they ship with main's next release.
+     An in-scope entry that another session holds still blocks.
+   - **Step 2.** Review `atmosphere-<previous>..release/X.Y.Z`.
+   - **Step 3.** Wait for CI green on the release branch's HEAD. CI runs on a
+     push to any branch.
+     - Push with `BASE_REF=atmosphere-<previous> ./scripts/pre-push-validate.sh`.
+       The default `origin/main` base reads the branch as a huge diff.
+   - **Step 4.** Run the gate on the release branch.
+     - It always refuses there: the previous release commit changed every
+       `pom.xml` after that release's sweep.
+     - It clears with a sweep re-test of the hotfix's surfaces at the branch's
+       HEAD, or with `skip_sweep_gate`. That is still the maintainer's call,
+       made in words.
+   - **Step 5.** `release-branch.yml` must be on main, because GitHub dispatches
+     a workflow only from a file on the default branch. Dry run first:
+
+     ```bash
+     gh workflow run release-branch.yml --ref release/X.Y.Z \
+       -f release_version=X.Y.Z -f next_dev_version=X.Y.(Z+1)-SNAPSHOT \
+       -f main_next_dev_version=<main's next SNAPSHOT> -f dry_run=true
+     ```
+
+     - With `main_next_dev_version` set, the last job does three things on
+       main: moves its pom past the release, sets the CLI and docs to the
+       release, and copies the release's CHANGELOG section.
+   - **Step 6.** There is no npm row and no SDKMAN row. Main's pom is at
+     `main_next_dev_version`.
+3. After the release, cherry-pick the fix onto main. Regenerate main's own
+   generated files there too.
