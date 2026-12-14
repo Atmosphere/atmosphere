@@ -160,6 +160,55 @@ class McpHandlerTeardownTest {
     }
 
     @Test
+    void deleteSettlesTheTasksTheSessionOwns() throws Exception {
+        var handler = handler(McpSession.DEFAULT_TTL_MS);
+        var sessionId = openSession(handler);
+        var tasks = handler.protocolHandler().taskManager();
+        var own = tasks.create(60_000L, McpTaskManager.Owner.session(sessionId));
+        var principals = tasks.create(60_000L, McpTaskManager.Owner.principal("alice"));
+        var othersSession = tasks.create(60_000L, McpTaskManager.Owner.session("another-session"));
+
+        handler.onRequest(mockResource("DELETE", "", null, sessionId));
+
+        assertEquals(McpTask.Status.CANCELLED, own.status(),
+                "a closed session's task can no longer be reached, so it must be settled, not left running");
+        assertTrue(own.result().isDone(), "anything waiting on its result is released");
+        assertTrue(tasks.get(own.taskId()).isEmpty(), "and it leaves the task map");
+        assertEquals(McpTask.Status.WORKING, principals.status(), "a principal's task outlives one of its sessions");
+        assertEquals(McpTask.Status.WORKING, othersSession.status(), "another session's task is untouched");
+        handler.destroy();
+    }
+
+    @Test
+    void ttlEvictionSettlesTheTasksTheSessionOwns() throws Exception {
+        var handler = handler(1L);
+        var sessionId = openSession(handler);
+        var own = handler.protocolHandler().taskManager()
+                .create(60_000L, McpTaskManager.Owner.session(sessionId));
+
+        Thread.sleep(20); // age the session past the 1ms TTL
+        handler.evictExpiredSessions(); // either sweeper may evict it; see ttlEvictionCancelsPendingServerRequests
+
+        assertTrue(handler.sessions().isEmpty(), "the idle session must be evicted");
+        assertEquals(McpTask.Status.CANCELLED, own.status(), "eviction settles the session's task");
+        assertTrue(own.result().isDone());
+        handler.destroy();
+    }
+
+    @Test
+    void destroySettlesTheTasksOfEverySession() throws Exception {
+        var handler = handler(McpSession.DEFAULT_TTL_MS);
+        var sessionId = openSession(handler);
+        var own = handler.protocolHandler().taskManager()
+                .create(60_000L, McpTaskManager.Owner.session(sessionId));
+
+        handler.destroy();
+
+        assertEquals(McpTask.Status.CANCELLED, own.status(), "destroy settles every session's task");
+        assertTrue(own.result().isDone());
+    }
+
+    @Test
     void destroyIsSafeWithNoSessions() {
         var handler = handler(McpSession.DEFAULT_TTL_MS);
         handler.destroy();
