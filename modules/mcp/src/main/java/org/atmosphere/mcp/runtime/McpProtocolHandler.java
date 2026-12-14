@@ -23,6 +23,7 @@ import org.atmosphere.cpr.AtmosphereFramework;
 import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.Broadcaster;
 import org.atmosphere.cpr.BroadcasterFactory;
+import org.atmosphere.cpr.FrameworkConfig;
 import org.atmosphere.mcp.protocol.JsonRpc;
 import org.atmosphere.mcp.protocol.Mcp2026;
 import org.atmosphere.mcp.protocol.McpInputContext;
@@ -363,10 +364,10 @@ public final class McpProtocolHandler {
             case McpMethod.RESOURCES_UNSUBSCRIBE -> handleResourcesUnsubscribe(resource, idVal, params);
             case McpMethod.PROMPTS_LIST -> handlePromptsList(idVal);
             case McpMethod.PROMPTS_GET -> handlePromptsGet(idVal, params);
-            case McpMethod.TASKS_GET -> handleTasksGet(idVal, params);
-            case McpMethod.TASKS_RESULT -> handleTasksResult(idVal, params);
-            case McpMethod.TASKS_LIST -> handleTasksList(idVal, params);
-            case McpMethod.TASKS_CANCEL -> handleTasksCancel(idVal, params);
+            case McpMethod.TASKS_GET -> handleTasksGet(resource, idVal, params);
+            case McpMethod.TASKS_RESULT -> handleTasksResult(resource, idVal, params);
+            case McpMethod.TASKS_LIST -> handleTasksList(resource, idVal, params);
+            case McpMethod.TASKS_CANCEL -> handleTasksCancel(resource, idVal, params);
             default -> JsonRpc.Response.error(idVal, JsonRpc.METHOD_NOT_FOUND,
                     "Unknown method: " + method);
         };
@@ -610,12 +611,15 @@ public final class McpProtocolHandler {
      * dispatches the tool on a virtual thread, and returns the handle
      * immediately. The caller (the stateless dialect) has already run policy
      * admission via {@link #checkToolPolicy}. The eventual {@code CallToolResult}
-     * is stored on the task and surfaced through {@code tasks/get}.
+     * is stored on the task and surfaced through {@code tasks/get}. The task
+     * belongs to {@code owner}, which the dialect resolved through
+     * {@link #taskOwner(AtmosphereResource, boolean)}.
      */
-    McpTask startToolTask(AtmosphereResource resource, McpRegistry.ToolEntry tool, JsonNode params) {
+    McpTask startToolTask(AtmosphereResource resource, McpRegistry.ToolEntry tool, JsonNode params,
+                          McpTaskManager.Owner owner) {
         var arguments = params != null && params.has("arguments") ? params.get("arguments") : null;
         var principal = resolvePrincipal(resource);
-        var task = taskManager.create(McpTaskManager.DEFAULT_TTL_MS);
+        var task = taskManager.create(McpTaskManager.DEFAULT_TTL_MS, owner);
         Thread.startVirtualThread(() -> runToolIntoTask(task, tool, arguments, principal));
         return task;
     }
@@ -881,6 +885,69 @@ public final class McpProtocolHandler {
 
     // ── Tasks (durable requests, MCP 2025-11-25 experimental) ────────────
 
+    /** Answer for a task the caller does not own, identical to an unknown task id. */
+    private static final String TASK_NOT_FOUND = "Failed to retrieve task: Task not found";
+
+    /**
+     * The owner a task created by, or looked up for, this request belongs to
+     * (MCP 2025-11-25 tasks, "Task Isolation and Access Control": a task is
+     * bound to the requestor's authorization context). In order:
+     * <ol>
+     *   <li>the authenticated principal: the container's
+     *       {@code getUserPrincipal()}, the principal Atmosphere's
+     *       authentication published ({@link FrameworkConfig#AUTH_PRINCIPAL},
+     *       set by {@link McpAuthorization} when it validates a bearer token),
+     *       or the {@code ai.userId} attribute, the identity tools see. The
+     *       same principal reaches its tasks from any session;</li>
+     *   <li>otherwise the MCP session, once initialized;</li>
+     *   <li>otherwise, only when {@code allowAnonymous} (the stateless dialect,
+     *       which has no session by design), {@link McpTaskManager.Owner#anonymous()}:
+     *       the random task id is then the only thing that reaches the task,
+     *       and such tasks are never listed.</li>
+     * </ol>
+     * Returns {@code null} when the request cannot be scoped: no principal, no
+     * initialized session and anonymous not allowed, or a principal lookup
+     * that failed. A {@code null} owner creates nothing and owns nothing.
+     */
+    McpTaskManager.Owner taskOwner(AtmosphereResource resource, boolean allowAnonymous) {
+        var request = resource != null ? resource.getRequest() : null;
+        if (request == null) {
+            return null;
+        }
+        String principal;
+        try {
+            principal = taskPrincipal(request);
+        } catch (RuntimeException e) {
+            logger.warn("Could not resolve the principal of an MCP task request; refusing it: {}",
+                    e.toString());
+            logger.debug("Task principal resolution failure", e);
+            return null;
+        }
+        if (principal != null) {
+            return McpTaskManager.Owner.principal(principal);
+        }
+        if (request.getAttribute(McpSession.ATTRIBUTE_KEY) instanceof McpSession session
+                && session.isInitialized() && !session.isClosed()) {
+            return McpTaskManager.Owner.session(session.sessionId());
+        }
+        return allowAnonymous ? McpTaskManager.Owner.anonymous() : null;
+    }
+
+    private static String taskPrincipal(org.atmosphere.cpr.AtmosphereRequest request) {
+        var principal = request.getUserPrincipal();
+        if (principal != null && principal.getName() != null && !principal.getName().isBlank()) {
+            return principal.getName();
+        }
+        if (request.getAttribute(FrameworkConfig.AUTH_PRINCIPAL) instanceof java.security.Principal p
+                && p.getName() != null && !p.getName().isBlank()) {
+            return p.getName();
+        }
+        if (request.getAttribute("ai.userId") instanceof String s && !s.isBlank()) {
+            return s;
+        }
+        return null;
+    }
+
     /**
      * Accept a task-augmented {@code tools/call}. Immediately returns a
      * {@code CreateTaskResult} envelope and dispatches the actual tool
@@ -893,7 +960,14 @@ public final class McpProtocolHandler {
         long requestedTtl = taskParams != null && taskParams.has("ttl")
                 ? taskParams.get("ttl").asLong(McpTaskManager.DEFAULT_TTL_MS)
                 : McpTaskManager.DEFAULT_TTL_MS;
-        var task = taskManager.create(requestedTtl);
+        var owner = taskOwner(resource, false);
+        if (owner == null) {
+            // Nothing to bind the task to: refuse rather than create a task any
+            // caller could reach (MCP 2025-11-25 tasks, task isolation).
+            return JsonRpc.Response.error(id, JsonRpc.INVALID_REQUEST,
+                    "Task-augmented tools/call requires an initialized session or an authenticated principal");
+        }
+        var task = taskManager.create(requestedTtl, owner);
         var arguments = params.has("arguments") ? params.get("arguments") : null;
         var principal = resolvePrincipal(resource);
 
@@ -943,28 +1017,26 @@ public final class McpProtocolHandler {
         return JsonRpc.Response.success(id, Map.of("task", initialEnvelope));
     }
 
-    private JsonRpc.Response handleTasksGet(Object id, JsonNode params) {
+    private JsonRpc.Response handleTasksGet(AtmosphereResource resource, Object id, JsonNode params) {
         if (params == null || !params.has("taskId")) {
             return JsonRpc.Response.error(id, JsonRpc.INVALID_PARAMS, "Missing taskId");
         }
         var taskId = params.get("taskId").stringValue();
-        var task = taskManager.get(taskId);
+        var task = taskManager.get(taskId, taskOwner(resource, false));
         if (task.isEmpty()) {
-            return JsonRpc.Response.error(id, JsonRpc.INVALID_PARAMS,
-                    "Failed to retrieve task: Task not found");
+            return JsonRpc.Response.error(id, JsonRpc.INVALID_PARAMS, TASK_NOT_FOUND);
         }
         return JsonRpc.Response.success(id, task.get().toWire());
     }
 
-    private JsonRpc.Response handleTasksResult(Object id, JsonNode params) {
+    private JsonRpc.Response handleTasksResult(AtmosphereResource resource, Object id, JsonNode params) {
         if (params == null || !params.has("taskId")) {
             return JsonRpc.Response.error(id, JsonRpc.INVALID_PARAMS, "Missing taskId");
         }
         var taskId = params.get("taskId").stringValue();
-        var taskOpt = taskManager.get(taskId);
+        var taskOpt = taskManager.get(taskId, taskOwner(resource, false));
         if (taskOpt.isEmpty()) {
-            return JsonRpc.Response.error(id, JsonRpc.INVALID_PARAMS,
-                    "Failed to retrieve task: Task not found");
+            return JsonRpc.Response.error(id, JsonRpc.INVALID_PARAMS, TASK_NOT_FOUND);
         }
         var task = taskOpt.get();
         try {
@@ -986,29 +1058,35 @@ public final class McpProtocolHandler {
         }
     }
 
-    private JsonRpc.Response handleTasksList(Object id, JsonNode params) {
+    private JsonRpc.Response handleTasksList(AtmosphereResource resource, Object id, JsonNode params) {
+        var owner = taskOwner(resource, false);
+        if (owner == null) {
+            return JsonRpc.Response.error(id, JsonRpc.INVALID_REQUEST,
+                    "tasks/list requires an initialized session or an authenticated principal");
+        }
         String cursor = params != null && params.has("cursor") && params.get("cursor").isString()
                 ? params.get("cursor").stringValue() : null;
-        var page = taskManager.list(cursor, 100);
+        var page = taskManager.list(owner, cursor, 100);
         return JsonRpc.Response.success(id, page.toWire());
     }
 
-    private JsonRpc.Response handleTasksCancel(Object id, JsonNode params) {
+    private JsonRpc.Response handleTasksCancel(AtmosphereResource resource, Object id, JsonNode params) {
         if (params == null || !params.has("taskId")) {
             return JsonRpc.Response.error(id, JsonRpc.INVALID_PARAMS, "Missing taskId");
         }
         var taskId = params.get("taskId").stringValue();
-        var existing = taskManager.get(taskId);
+        var owner = taskOwner(resource, false);
+        var existing = taskManager.get(taskId, owner);
         if (existing.isEmpty()) {
-            return JsonRpc.Response.error(id, JsonRpc.INVALID_PARAMS,
-                    "Failed to retrieve task: Task not found");
+            return JsonRpc.Response.error(id, JsonRpc.INVALID_PARAMS, TASK_NOT_FOUND);
         }
-        if (existing.get().status().isTerminal()) {
+        var cancelled = taskManager.cancel(taskId, owner, "Cancelled by request");
+        if (cancelled.isEmpty()) {
+            // Terminal already, or it finished between the lookup and the cancel.
             return JsonRpc.Response.error(id, JsonRpc.INVALID_PARAMS,
                     "Cannot cancel task: already in terminal status '"
                             + existing.get().status().wireValue() + "'");
         }
-        var cancelled = taskManager.cancel(taskId, "Cancelled by request");
         return JsonRpc.Response.success(id, cancelled.get().toWire());
     }
 

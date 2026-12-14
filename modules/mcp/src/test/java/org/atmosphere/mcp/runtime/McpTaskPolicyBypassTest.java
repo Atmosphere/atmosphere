@@ -89,7 +89,12 @@ class McpTaskPolicyBypassTest {
 
         handler = new McpProtocolHandler("test", "1.0", registry, config);
         resource = mock(AtmosphereResource.class);
-        when(resource.getRequest()).thenReturn(mock(AtmosphereRequest.class));
+        var request = mock(AtmosphereRequest.class);
+        // Task-augmented calls need an initialized session to own the task.
+        var session = new McpSession();
+        session.markInitialized();
+        when(request.getAttribute(McpSession.ATTRIBUTE_KEY)).thenReturn(session);
+        when(resource.getRequest()).thenReturn(request);
         when(resource.uuid()).thenReturn("test-policy-task");
     }
 

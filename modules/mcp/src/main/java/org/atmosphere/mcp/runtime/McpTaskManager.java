@@ -33,6 +33,14 @@ import java.util.concurrent.TimeUnit;
  * expired tasks via a background sweep, and exposes the methods the
  * {@code tasks/*} JSON-RPC handlers need.
  *
+ * <p>Every task records the {@link Owner} that created it, and the
+ * owner-scoped methods ({@link #create(long, Owner)}, {@link #get(String, Owner)},
+ * {@link #cancel(String, Owner, String)}, {@link #list(Owner, String, int)})
+ * treat a task owned by anyone else exactly as an unknown task id, so a client
+ * sees, reads, resumes and cancels only the tasks it created. The methods that
+ * take no owner are server-side and owner-blind: they must never answer a
+ * client.</p>
+ *
  * <p>This is deliberately a single-process registry. Multi-node deployments
  * that need cross-replica task continuity should plug a distributed
  * implementation in front of this class — the wire methods only depend on
@@ -51,7 +59,7 @@ public final class McpTaskManager {
     /** Suggested poll interval baked into responses. */
     public static final long DEFAULT_POLL_INTERVAL_MS = 1_000L;
 
-    private final java.util.Map<String, McpTask> tasks = new ConcurrentHashMap<>();
+    private final java.util.Map<String, Entry> tasks = new ConcurrentHashMap<>();
     private final ScheduledExecutorService cleaner;
     private final long maxTtlMs;
     private final Long pollIntervalMs;
@@ -74,61 +82,180 @@ public final class McpTaskManager {
     }
 
     /**
+     * Who a task belongs to: the authenticated principal when the request
+     * carries one, otherwise the initialized MCP session, otherwise nobody
+     * identifiable ({@link Kind#ANONYMOUS}: the unguessable task id is then the
+     * only thing that reaches the task, and such tasks are never listed).
+     * {@link Kind#SERVER} marks a task created server-side through
+     * {@link #create(long)}; no request resolves to it.
+     *
+     * @param kind what identifies the owner
+     * @param id   the principal name or session id; empty for the other kinds
+     */
+    public record Owner(Kind kind, String id) {
+
+        /** What identifies a task's owner. */
+        public enum Kind { PRINCIPAL, SESSION, ANONYMOUS, SERVER }
+
+        private static final Owner ANONYMOUS_OWNER = new Owner(Kind.ANONYMOUS, "");
+        private static final Owner SERVER_OWNER = new Owner(Kind.SERVER, "");
+
+        public Owner {
+            java.util.Objects.requireNonNull(kind, "kind");
+            java.util.Objects.requireNonNull(id, "id");
+        }
+
+        /** The owner for an authenticated principal. */
+        public static Owner principal(String name) {
+            if (name == null || name.isBlank()) {
+                throw new IllegalArgumentException("principal name must not be blank");
+            }
+            return new Owner(Kind.PRINCIPAL, name);
+        }
+
+        /** The owner for an MCP session with no authenticated principal. */
+        public static Owner session(String sessionId) {
+            if (sessionId == null || sessionId.isBlank()) {
+                throw new IllegalArgumentException("session id must not be blank");
+            }
+            return new Owner(Kind.SESSION, sessionId);
+        }
+
+        /** The owner for a request that carries neither a principal nor a session. */
+        public static Owner anonymous() {
+            return ANONYMOUS_OWNER;
+        }
+
+        static Owner server() {
+            return SERVER_OWNER;
+        }
+    }
+
+    /**
      * Create a new task with the requestor's desired TTL clamped to our
-     * maximum. Always starts in {@link McpTask.Status#WORKING}.
+     * maximum. Always starts in {@link McpTask.Status#WORKING}. The task is
+     * owned by the server: no client reaches it through the owner-scoped
+     * methods.
      */
     public McpTask create(long requestedTtlMs) {
+        return create(requestedTtlMs, Owner.server());
+    }
+
+    /**
+     * Create a new task owned by {@code owner}, with the requestor's desired
+     * TTL clamped to our maximum. Always starts in {@link McpTask.Status#WORKING}.
+     */
+    public McpTask create(long requestedTtlMs, Owner owner) {
+        java.util.Objects.requireNonNull(owner, "owner");
         long effective = requestedTtlMs <= 0
                 ? DEFAULT_TTL_MS
                 : Math.min(requestedTtlMs, maxTtlMs);
         var task = new McpTask(effective, pollIntervalMs);
-        tasks.put(task.taskId(), task);
-        logger.debug("Created MCP task {} ttl={}ms", task.taskId(), effective);
+        tasks.put(task.taskId(), new Entry(task, owner));
+        logger.debug("Created MCP task {} ttl={}ms owner={}", task.taskId(), effective, owner.kind());
         return task;
     }
 
+    /** Server-side, owner-blind lookup. Never answer a client with it. */
     public Optional<McpTask> get(String taskId) {
-        var task = tasks.get(taskId);
-        if (task == null) {
+        return lookup(taskId, null, false);
+    }
+
+    /**
+     * The task {@code taskId} when {@code caller} owns it; empty when the id
+     * is unknown, expired, or owned by anyone else, so a client cannot tell a
+     * task it does not own from one that does not exist. A {@code null}
+     * caller owns nothing.
+     */
+    public Optional<McpTask> get(String taskId, Owner caller) {
+        return lookup(taskId, caller, true);
+    }
+
+    private Optional<McpTask> lookup(String taskId, Owner caller, boolean scoped) {
+        if (taskId == null) {
             return Optional.empty();
         }
+        var entry = tasks.get(taskId);
+        if (entry == null) {
+            return Optional.empty();
+        }
+        if (scoped && !entry.owner().equals(caller)) {
+            return Optional.empty();
+        }
+        var task = entry.task();
         if (task.isExpired() && !task.status().isTerminal()) {
             // Defensive: an expired non-terminal task is treated as gone.
             // Spec lets us delete at any time after TTL.
-            tasks.remove(taskId);
+            expire(taskId, entry);
             return Optional.empty();
         }
         return Optional.of(task);
     }
 
+    /** Server-side, owner-blind cancel. Never answer a client with it. */
+    public Optional<McpTask> cancel(String taskId, String reason) {
+        return cancel(get(taskId), reason);
+    }
+
     /**
-     * Cancel a task by id. Returns {@code Optional.empty()} when the id is
-     * unknown or already terminal — caller should map that to the spec's
+     * Cancel the task {@code taskId} when {@code caller} owns it. Returns
+     * {@code Optional.empty()} when the id is unknown, owned by anyone else,
+     * or already terminal; caller should map that to the spec's
      * {@code -32602 Invalid params} error.
      */
-    public Optional<McpTask> cancel(String taskId, String reason) {
-        var task = tasks.get(taskId);
-        if (task == null) {
+    public Optional<McpTask> cancel(String taskId, Owner caller, String reason) {
+        return cancel(get(taskId, caller), reason);
+    }
+
+    private static Optional<McpTask> cancel(Optional<McpTask> found, String reason) {
+        if (found.isEmpty()) {
             return Optional.empty();
         }
-        if (task.status().isTerminal()) {
+        var task = found.get();
+        if (!task.cancel(reason != null ? reason : "Cancelled by request")) {
+            // Already terminal, or it reached a terminal status concurrently.
             return Optional.empty();
         }
-        task.cancel(reason != null ? reason : "Cancelled by request");
         return Optional.of(task);
     }
 
+    /** Server-side, owner-blind listing of every task. Never answer a client with it. */
+    public Page list(String afterId, int limit) {
+        return page(new ArrayList<>(tasks.values()), afterId, limit);
+    }
+
     /**
-     * Listing for {@code tasks/list}. Returns up to {@code limit} entries
-     * starting after {@code afterId} (cursor-based). Spec-mandated:
-     * cursors are opaque tokens to the requestor; we just use task ids.
+     * Listing for {@code tasks/list}: only the tasks {@code caller} owns, up to
+     * {@code limit} entries starting after {@code afterId} (cursor-based).
+     * Spec-mandated: cursors are opaque tokens to the requestor; we just use
+     * task ids, located among the caller's own tasks only. A {@code null} or
+     * {@link Owner.Kind#ANONYMOUS} caller gets an empty page: without an owner
+     * to bind to, the task id is the only thing protecting a task, and listing
+     * would hand it out.
      *
+     * @param caller   the owner the listing is for
      * @param afterId  the cursor from the previous response, or {@code null} for the first page
      * @param limit    max items to return
      * @return list of (task, nextCursor) — nextCursor is {@code null} when no more
      */
-    public Page list(String afterId, int limit) {
-        var sorted = new ArrayList<>(tasks.values());
+    public Page list(Owner caller, String afterId, int limit) {
+        if (caller == null || caller.kind() == Owner.Kind.ANONYMOUS) {
+            return new Page(List.of(), null);
+        }
+        var owned = new ArrayList<Entry>();
+        for (var entry : tasks.values()) {
+            if (entry.owner().equals(caller)) {
+                owned.add(entry);
+            }
+        }
+        return page(owned, afterId, limit);
+    }
+
+    private static Page page(List<Entry> entries, String afterId, int limit) {
+        var sorted = new ArrayList<McpTask>(entries.size());
+        for (var entry : entries) {
+            sorted.add(entry.task());
+        }
         sorted.sort((a, b) -> a.createdAt().compareTo(b.createdAt()));
         int startIdx = 0;
         if (afterId != null) {
@@ -155,6 +282,12 @@ public final class McpTaskManager {
 
     public void shutdown() {
         cleaner.shutdownNow();
+        // Release anything still waiting on a task's result before dropping it.
+        for (var entry : tasks.values()) {
+            if (!entry.task().status().isTerminal()) {
+                entry.task().cancel("Task manager shut down");
+            }
+        }
         tasks.clear();
     }
 
@@ -162,11 +295,32 @@ public final class McpTaskManager {
         var it = tasks.entrySet().iterator();
         while (it.hasNext()) {
             var entry = it.next();
-            if (entry.getValue().isExpired()) {
+            if (entry.getValue().task().isExpired()) {
                 it.remove();
+                settleExpired(entry.getValue().task());
                 logger.debug("Evicted expired MCP task {}", entry.getKey());
             }
         }
+    }
+
+    private void expire(String taskId, Entry entry) {
+        if (tasks.remove(taskId, entry)) {
+            settleExpired(entry.task());
+        }
+    }
+
+    /**
+     * An expired task that never reached a terminal status is cancelled as it
+     * is dropped, so anything waiting on its result is released.
+     */
+    private static void settleExpired(McpTask task) {
+        if (!task.status().isTerminal()) {
+            task.cancel("Task expired");
+        }
+    }
+
+    /** A task and the owner that created it. */
+    private record Entry(McpTask task, Owner owner) {
     }
 
     /**
