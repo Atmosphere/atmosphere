@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.79] - 2026-12-14
+
+### Fixed
+
+- an MCP App's frame cannot leave its app, and the bridge answers only its proxy
+
+### Changed
+
+- release a patch from a release branch with the same gates and channels as release-4x
+
 ## [4.0.78] - 2026-11-23
 
 ### Fixed
