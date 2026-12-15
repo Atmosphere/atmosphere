@@ -49,6 +49,15 @@ on:
 
 env:
   MAVEN_OPTS: '-Xmx2g'
+  # Resolve Maven Central through Google's mirror (.github/maven-settings.xml):
+  # Central answers 429 to GitHub-hosted runners, which failed versions:set and
+  # the reactor builds of a release. -gs, not the -s of the CI workflows: it is
+  # read as the global settings and merged with ~/.m2/settings.xml, which keeps
+  # the servers setup-java (central, gpg.passphrase) and the GitHub Packages job
+  # write there. The mirror is for resolution only: the artifacts are staged to a
+  # file:// repository and JReleaser publishes them to Central.
+  MAVEN_ARGS: -gs ${{ github.workspace }}/.github/maven-settings.xml
+  MVNW_REPOURL: https://maven-central.storage-download.googleapis.com/maven2
   # Pin JReleaser. Auto-upgrade burned us between 1.23.0 (4.0.41) and 1.24.0
   # (4.0.42): the keyserver-published pre-check tightened from "fingerprint
   # reachable on any keyserver" to "verified UID on keys.openpgp.org",

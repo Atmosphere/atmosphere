@@ -3,8 +3,11 @@
   CI only: resolve Maven Central through Google's mirror of it. Central answers
   429 (Too Many Requests) to GitHub-hosted runners, which failed jobs before any
   test ran. Only resolution goes through the mirror; checksums still verify each
-  artifact, and release, snapshot-deploy and GitHub Packages workflows do not use
-  this file. Workflows pass it with MAVEN_ARGS=-s .github/maven-settings.xml.
+  artifact, and no deployment repository is mirrored. CI workflows pass it with
+  MAVEN_ARGS=-s .github/maven-settings.xml. The release workflows (release-4x.yml,
+  release-branch.yml) pass it with -gs instead, so it merges with the
+  ~/.m2/settings.xml holding their publishing and signing servers; snapshot-deploy
+  and publish-github-packages.yml do not use it.
 -->
 <settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"
           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
