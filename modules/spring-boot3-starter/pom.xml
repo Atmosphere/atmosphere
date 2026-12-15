@@ -65,11 +65,12 @@
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
-            <!-- Override annotations to 2.21 for compatibility with Jackson 3.x databind (requires JsonSerializeAs) -->
+            <!-- Override the Spring Boot 3 BOM's annotations with the root pin: Jackson 3.x databind
+                 needs JsonSerializeAs (>= 2.21) and the pinned Jackson 2 databind needs JsonApplyView (2.22) -->
             <dependency>
                 <groupId>com.fasterxml.jackson.core</groupId>
                 <artifactId>jackson-annotations</artifactId>
-                <version>2.21</version>
+                <version>${jackson-annotations.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

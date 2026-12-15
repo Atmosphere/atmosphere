@@ -87,6 +87,21 @@ describe('HumanInputCard', () => {
     card.unmount()
   })
 
+  it('counts down to a parked question\'s real deadline, not from when a replayed card arrived', async () => {
+    vi.useFakeTimers()
+    const card = mount(HumanInputCard, {
+      props: { question: question({ expiresIn: 600, requestedAt: Date.now(), parked: true, expiresAt: Date.now() + 90_000 }) },
+    })
+    expect(card.find('[data-testid="human-input-expiry"]').text()).toBe('90s to answer')
+    expect(card.find('[data-testid="human-input-parked"]').text()).toContain('waiting for your answer')
+    card.unmount()
+    const later = mount(HumanInputCard, {
+      props: { question: question({ expiresIn: 0, parked: true, expiresAt: Date.now() + 3 * 3600_000 }) },
+    })
+    expect(later.find('[data-testid="human-input-expiry"]').text()).toBe('3h to answer')
+    later.unmount()
+  })
+
   it('labels the card and its answer box with the question and announces an error', async () => {
     const card = mount(HumanInputCard, { props: { question: question({ error: 'Human input answer refused' }) } })
     const promptId = card.find('[data-testid="human-input-prompt"]').attributes('id')

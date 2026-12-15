@@ -22,10 +22,12 @@ import org.slf4j.LoggerFactory;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
@@ -308,6 +310,13 @@ public final class RunEventReplayBuffer {
     private volatile String runId;
     /** Guarded by {@code buffer}. */
     private final List<Consumer<RunEvent>> subscribers = new ArrayList<>();
+    /**
+     * Guarded by {@code buffer}: connection -> its subscriber, for the
+     * connections that {@link #follow} the run, told apart by identity. A
+     * connection's entry goes with its subscriber: cancelled, dropped, or
+     * released by the run's end.
+     */
+    private final Map<Object, Consumer<RunEvent>> followers = new IdentityHashMap<>();
     /** Guarded by {@code buffer}: consumer -> the listener of its poll waiting for the next event. */
     private final Map<String, Consumer<RunEvent>> waitingPolls = new LinkedHashMap<>();
     /** Guarded by {@code buffer}: a terminal event was captured. */
@@ -941,6 +950,7 @@ public final class RunEventReplayBuffer {
                     terminal = event;
                 }
                 subscribers.clear();
+                followers.clear();
                 waitingPolls.clear();
             }
         }
@@ -1270,6 +1280,42 @@ public final class RunEventReplayBuffer {
     }
 
     /**
+     * {@link #subscribe} on behalf of the connection {@code connection}, which
+     * follows the run at most once: while a subscription made for it is live
+     * (neither cancelled nor dropped, the run not ended) it is not subscribed
+     * again, and the result is empty, since it was handed every event from its
+     * subscription on and its subscriber writes it the rest. Connections are
+     * told apart by identity, so a new connection under the tracking id of one
+     * that went away follows the run on its own. Backlog, check and
+     * registration happen atomically.
+     *
+     * @param connection the connection the listener writes to
+     * @param listener   the connection's subscriber
+     * @return the subscription, or empty when {@code connection} follows the run already
+     */
+    public Optional<Subscription> follow(Object connection, Consumer<RunEvent> listener) {
+        Objects.requireNonNull(connection, "connection");
+        Objects.requireNonNull(listener, "listener");
+        synchronized (buffer) {
+            if (followers.containsKey(connection)) {
+                return Optional.empty();
+            }
+            var subscription = subscribe(listener);
+            if (subscription.live()) {
+                followers.put(connection, listener);
+            }
+            return Optional.of(subscription);
+        }
+    }
+
+    /** Whether {@code connection} follows the run ({@link #follow}) now. */
+    public boolean follows(Object connection) {
+        synchronized (buffer) {
+            return followers.containsKey(connection);
+        }
+    }
+
+    /**
      * Unless the run already ended, deliver every later capture to
      * {@code listener}, the long-polling poll of {@code consumer} waiting for the
      * run's next event, in place of an older poll of {@code consumer} still
@@ -1321,6 +1367,7 @@ public final class RunEventReplayBuffer {
     private void unsubscribe(Consumer<RunEvent> listener) {
         synchronized (buffer) {
             subscribers.remove(listener);
+            followers.values().remove(listener);
             waitingPolls.values().remove(listener);
         }
     }

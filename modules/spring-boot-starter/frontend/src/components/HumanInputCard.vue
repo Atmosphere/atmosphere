@@ -48,9 +48,22 @@ onMounted(() => {
 onUnmounted(() => {
   if (ticker) clearInterval(ticker)
 })
-const secondsLeft = computed(() => props.question.expiresIn > 0
-  ? Math.max(0, Math.ceil((props.question.requestedAt + props.question.expiresIn * 1000 - now.value) / 1000))
+// A parked question's deadline comes from its park frame: a card replayed
+// after a reload carries the expiresIn it was first asked with.
+const deadline = computed(() => props.question.expiresAt !== undefined
+  ? props.question.expiresAt
+  : props.question.expiresIn > 0 ? props.question.requestedAt + props.question.expiresIn * 1000 : null)
+const secondsLeft = computed(() => deadline.value !== null
+  ? Math.max(0, Math.ceil((deadline.value - now.value) / 1000))
   : -1)
+// A long wait reads better in minutes, hours or days than in seconds.
+const timeLeft = computed(() => {
+  const s = secondsLeft.value
+  if (s < 120) return `${s}s`
+  if (s < 7200) return `${Math.floor(s / 60)}m`
+  if (s < 172800) return `${Math.floor(s / 3600)}h`
+  return `${Math.floor(s / 86400)}d`
+})
 
 const promptId = computed(() => `human-input-prompt-${props.question.requestId}`)
 const errorId = computed(() => `human-input-error-${props.question.requestId}`)
@@ -62,10 +75,13 @@ const errorId = computed(() => `human-input-error-${props.question.requestId}`)
        role="group" :aria-labelledby="promptId">
     <div class="human-input-header">
       <span class="human-input-label">Question for you</span>
-      <span v-if="secondsLeft > 0" class="human-input-expiry" data-testid="human-input-expiry">{{ secondsLeft }}s to answer</span>
+      <span v-if="secondsLeft > 0" class="human-input-expiry" data-testid="human-input-expiry">{{ timeLeft }} to answer</span>
       <span v-else-if="secondsLeft === 0" class="human-input-expiry" data-testid="human-input-expiry">Time is up</span>
     </div>
     <p :id="promptId" class="human-input-prompt" data-testid="human-input-prompt">{{ question.prompt }}</p>
+    <p v-if="question.parked" class="human-input-parked" data-testid="human-input-parked">
+      The run is waiting for your answer. You can keep chatting; it goes on once you answer.
+    </p>
     <div v-if="contextEntries.length" class="human-input-context">
       <div v-for="[key, val] in contextEntries" :key="key" class="human-input-context-entry">
         <span class="ctx-key">{{ key }}:</span>
@@ -151,6 +167,13 @@ const errorId = computed(() => `human-input-error-${props.question.requestId}`)
   color: var(--text-primary);
   line-height: 1.4;
   white-space: pre-wrap;
+}
+
+.human-input-parked {
+  margin: 0 0 0.5rem 0;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  line-height: 1.4;
 }
 
 .human-input-context {

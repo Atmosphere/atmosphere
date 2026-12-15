@@ -34,7 +34,7 @@ const props = defineProps<{
   room?: string
 }>()
 
-const { messages, toolCalls, isConnected, isStreaming, connectionState, connectionStatus, send, clearMessages, respondToApproval, humanInputs, answerHumanInput, declineHumanInput, stats, routing, governanceFeedback, agentSteps, presenceCount, offlineSize, canQueueOffline } = useAtmosphereChat(props.endpoint, props.mode, props.transport, props.webTransport, props.room)
+const { messages, toolCalls, isConnected, isStreaming, connectionState, connectionStatus, send, clearMessages, respondToApproval, humanInputs, answerHumanInput, declineHumanInput, waitingForAnswer, stats, routing, governanceFeedback, agentSteps, presenceCount, offlineSize, canQueueOffline } = useAtmosphereChat(props.endpoint, props.mode, props.transport, props.webTransport, props.room)
 const messagesContainer = ref<HTMLElement | null>(null)
 
 // "Agent Collaboration" only when agents of a fleet report steps this turn
@@ -186,6 +186,10 @@ function handleSend(text: string) {
       </div>
       <div v-if="isStreaming" class="streaming-indicator">
         <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+      </div>
+      <!-- A run parked on a question: not streaming, waiting for the answer on its card. -->
+      <div v-else-if="waitingForAnswer" class="waiting-for-answer" data-testid="waiting-for-answer" role="status">
+        Waiting for your answer
       </div>
       <div v-if="stats && !isStreaming" class="session-stats" data-testid="session-stats">
         <span>{{ stats.totalStreamingTexts }} chunks</span>
@@ -359,6 +363,12 @@ function handleSend(text: string) {
   display: flex;
   gap: 4px;
   padding: 0.5rem 1rem;
+}
+
+.waiting-for-answer {
+  padding: 0.5rem 1rem;
+  font-size: 0.75rem;
+  color: #f59e0b;
 }
 
 .fleet-roster {

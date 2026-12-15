@@ -21,6 +21,7 @@ import jakarta.enterprise.inject.spi.Bean;
 import jakarta.inject.Singleton;
 import org.atmosphere.ai.AiConfig;
 import org.atmosphere.ai.AiEnvironment;
+import org.atmosphere.ai.resume.ParkedRuns;
 import org.atmosphere.cpr.AtmosphereFramework;
 import org.eclipse.microprofile.config.ConfigProvider;
 import org.slf4j.Logger;
@@ -95,6 +96,21 @@ final class AiKnobBridge {
                 key -> config.getOptionalValue(key, String.class).orElse(null));
         framework.getAtmosphereConfig().shutdownHook(environment::close);
         return environment;
+    }
+
+    /** The run-time key of the bound on the runs parked on a human's question. */
+    static final String MAX_PARKED_RUNS_KEY = "quarkus.atmosphere.ai.human.max-parked-runs";
+
+    /**
+     * Sets {@code quarkus.atmosphere.ai.human.max-parked-runs}, when set, as the
+     * framework's {@code org.atmosphere.ai.human.maxParkedRuns} init parameter
+     * before the framework initializes, so the application's durable runs read
+     * it however soon they are created. Unset, the default of
+     * {@code atmosphere-ai} applies.
+     */
+    static void bridgeMaxParkedRuns(AtmosphereFramework framework) {
+        ConfigProvider.getConfig().getOptionalValue(MAX_PARKED_RUNS_KEY, Integer.class).ifPresent(bound ->
+                framework.addInitParameter(ParkedRuns.MAX_PARKED_RUNS_PROPERTY, String.valueOf(bound)));
     }
 
     /**

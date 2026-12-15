@@ -419,6 +419,8 @@ public class AtmosphereProperties {
 
         private ResumeProperties resume = new ResumeProperties();
 
+        private HumanProperties human = new HumanProperties();
+
         private OpenaiServingProperties openai = new OpenaiServingProperties();
 
         public boolean isEnabled() {
@@ -467,6 +469,14 @@ public class AtmosphereProperties {
 
         public void setResume(ResumeProperties resume) {
             this.resume = resume;
+        }
+
+        public HumanProperties getHuman() {
+            return human;
+        }
+
+        public void setHuman(HumanProperties human) {
+            this.human = human;
         }
 
         public RoutingProperties getRouting() {
@@ -1585,6 +1595,33 @@ public class AtmosphereProperties {
             public void setPrivateKeyPassword(String privateKeyPassword) {
                 this.privateKeyPassword = privateKeyPassword;
             }
+        }
+    }
+
+    /**
+     * Durable runs parked on a human's question, bound to
+     * {@code atmosphere.ai.human.*}: a {@code HumanDesk} question that outlives
+     * its turn parks its run when durable runs are on over the bundled SQLite
+     * journal, whose durable timers wake it on its answer or deadline.
+     */
+    public static class HumanProperties {
+
+        /**
+         * How many durable runs the application holds parked on a human's
+         * question at once ({@code org.atmosphere.ai.human.maxParkedRuns}).
+         * Unset: the engine's default, 256. {@code 0} turns parking off for new
+         * questions, which then wait live until their turn ends; a run that
+         * parked before still parks again on its question. Parking needs
+         * durable runs over the bundled SQLite journal.
+         */
+        private Integer maxParkedRuns;
+
+        public Integer getMaxParkedRuns() {
+            return maxParkedRuns;
+        }
+
+        public void setMaxParkedRuns(Integer maxParkedRuns) {
+            this.maxParkedRuns = maxParkedRuns;
         }
     }
 

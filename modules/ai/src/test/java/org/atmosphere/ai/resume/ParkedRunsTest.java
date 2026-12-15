@@ -186,6 +186,27 @@ class ParkedRunsTest {
         assertEquals(0, DurableRuns.of(off.getAtmosphereConfig()).parkedRuns().capacity());
     }
 
+    /**
+     * A host that creates the application's durable-run state before the
+     * framework initialized (the Spring starters install their spine then)
+     * sets the bound as an init parameter it cannot be read by yet: the bound
+     * is read again once the application started.
+     */
+    @Test
+    void theCapSetBeforeTheFrameworkInitializedAppliesOnceItStarted() {
+        var framework = new AtmosphereFramework();
+        framework.addInitParameter(ParkedRuns.MAX_PARKED_RUNS_PROPERTY, "0");
+        var runs = DurableRuns.of(framework.getAtmosphereConfig());
+        assertEquals(ParkedRuns.DEFAULT_MAX_PARKED_RUNS, runs.parkedRuns().capacity(),
+                "not readable before the framework initialized");
+        try {
+            framework.init();
+            assertEquals(0, runs.parkedRuns().capacity(), "read again once the application started");
+        } finally {
+            framework.destroy();
+        }
+    }
+
     @Test
     void parkingIsAvailableOnlyWithTimersAndACrashDurableListingJournal() {
         var config = new AtmosphereFramework().getAtmosphereConfig();

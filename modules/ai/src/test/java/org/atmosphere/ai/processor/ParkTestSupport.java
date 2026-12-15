@@ -143,7 +143,12 @@ final class ParkTestSupport {
              * Ends its turn ({@code complete()}), then asks from a thread of its
              * own the turn left behind, records how it ended and how long it took.
              */
-            ASK_AFTER_END
+            ASK_AFTER_END,
+            /**
+             * Asks, sends {@code "part A "}, waits for {@link #wakeHold}, then
+             * sends {@code "part B "} and {@code "part C"} and completes.
+             */
+            WAKE_IN_PARTS
         }
 
         static volatile Mode mode = Mode.PLAIN;
@@ -156,12 +161,17 @@ final class ParkTestSupport {
         static volatile CountDownLatch stopLoop = new CountDownLatch(1);
         static volatile CountDownLatch crashHold = new CountDownLatch(1);
         static volatile CountDownLatch crashed = new CountDownLatch(1);
+        /** Counted down once {@link Mode#WAKE_IN_PARTS} sent its first part. */
+        static volatile CountDownLatch firstPartSent = new CountDownLatch(1);
+        /** What {@link Mode#WAKE_IN_PARTS} waits for before its other parts. */
+        static volatile CountDownLatch wakeHold = new CountDownLatch(1);
         /** How long the question {@link Mode#ASK_AFTER_END} asked took to end, in milliseconds. */
         static final AtomicReference<Long> ASK_MILLIS = new AtomicReference<>();
 
         static void reset() {
             stopLoop.countDown();
             crashHold.countDown();
+            wakeHold.countDown();
             mode = Mode.PLAIN;
             timeout = Duration.ofMinutes(10);
             reviewers = new String[0];
@@ -171,6 +181,8 @@ final class ParkTestSupport {
             stopLoop = new CountDownLatch(1);
             crashHold = new CountDownLatch(1);
             crashed = new CountDownLatch(1);
+            firstPartSent = new CountDownLatch(1);
+            wakeHold = new CountDownLatch(1);
             ASK_MILLIS.set(null);
         }
 
@@ -302,6 +314,20 @@ final class ParkTestSupport {
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                     }
+                }
+                case WAKE_IN_PARTS -> {
+                    var answer = desk.ask(question);
+                    OUTCOMES.add(answer);
+                    session.send("part A ");
+                    firstPartSent.countDown();
+                    try {
+                        wakeHold.await(30, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    session.send("part B ");
+                    session.send("part C");
+                    session.complete();
                 }
                 default -> throw new IllegalStateException("unknown mode " + mode);
             }

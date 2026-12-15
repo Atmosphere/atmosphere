@@ -165,6 +165,66 @@ class DurableRunSpineAutoConfigurationTest {
                 });
     }
 
+    /**
+     * Beside the bundled SQLite journal the starter installs the application's
+     * park timers over the durable timers it started, so a run whose question
+     * outlives its turn can park; closing the application uninstalls them and
+     * stops their timer service.
+     */
+    @Test
+    void besideTheSqliteJournalParkTimersAreInstalledAndStoppedOnClose(@TempDir Path tmp) {
+        var installed = new java.util.concurrent.atomic.AtomicReference<org.atmosphere.ai.resume.ParkTimers>();
+        var application = new java.util.concurrent.atomic.AtomicReference<org.atmosphere.ai.resume.DurableRuns>();
+        contextRunner
+                .withPropertyValues(
+                        "atmosphere.durable-runs.enabled=true",
+                        "atmosphere.durable-runs.journal=sqlite",
+                        "atmosphere.durable-runs.path=" + tmp.resolve("parks.db"))
+                .run(context -> {
+                    var runs = durableRunsOf(context);
+                    assertThat(runs.parkTimers()).as("park timers installed beside the SQLite journal").isPresent();
+                    var timers = runs.parkTimers().orElseThrow();
+                    assertThat(timers.running()).as("their timer service started").isTrue();
+                    assertThat(runs.parkingAvailable())
+                            .as("the bundled journal and the running timers let a run park")
+                            .isTrue();
+                    installed.set(timers);
+                    application.set(runs);
+                    // The installer's shutdown, the framework still up: it
+                    // uninstalls the timers itself, not the framework's teardown.
+                    context.getBean(AtmosphereAiAutoConfiguration.DurableRunSpineInstaller.class).destroy();
+                    assertThat(runs.parkTimers()).as("uninstalled by the installer's shutdown").isEmpty();
+                    assertThat(runs.parkingAvailable()).as("nothing parks once they are gone").isFalse();
+                });
+        assertThat(application.get().parkTimers()).as("uninstalled when the application closed").isEmpty();
+        assertThat(installed.get().running()).as("their timer service closed with the application").isFalse();
+    }
+
+    /** The in-memory journal and a journal bean of the application's own park nothing. */
+    @Test
+    void noParkTimersWithTheMemoryJournalOrAJournalBean(@TempDir Path tmp) {
+        contextRunner
+                .withPropertyValues(
+                        "atmosphere.durable-runs.enabled=true",
+                        "atmosphere.durable-runs.journal=memory")
+                .run(context -> {
+                    assertThat(durableRunsOf(context).parkTimers()).isEmpty();
+                    assertThat(durableRunsOf(context).parkingAvailable()).isFalse();
+                });
+        // A journal that could park (crash-durable, lists its steps): the
+        // starter parks over the journal it opened itself only.
+        try (var own = new org.atmosphere.checkpoint.SqliteEffectJournal(tmp.resolve("own.db"))) {
+            contextRunner
+                    .withBean(org.atmosphere.ai.resume.EffectJournal.class, () -> own)
+                    .withPropertyValues("atmosphere.durable-runs.enabled=true")
+                    .run(context -> {
+                        assertThat(spineOf(context).journal()).isSameAs(own);
+                        assertThat(durableRunsOf(context).parkTimers()).isEmpty();
+                        assertThat(durableRunsOf(context).parkingAvailable()).isFalse();
+                    });
+        }
+    }
+
     @Test
     void enabledWithUserEffectJournalBeanUsesIt() {
         var supplied = new InMemoryEffectJournal();
@@ -385,6 +445,12 @@ class DurableRunSpineAutoConfigurationTest {
     }
 
     /** The spine of the application {@code context} serves. */
+    private static org.atmosphere.ai.resume.DurableRuns durableRunsOf(
+            org.springframework.context.ApplicationContext context) {
+        return org.atmosphere.ai.resume.DurableRuns.of(
+                context.getBean(org.atmosphere.cpr.AtmosphereFramework.class).getAtmosphereConfig());
+    }
+
     private static org.atmosphere.ai.resume.DurableRunSpine spineOf(
             org.springframework.context.ApplicationContext context) {
         return org.atmosphere.ai.resume.DurableRuns.of(

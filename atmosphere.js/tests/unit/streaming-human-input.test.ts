@@ -16,7 +16,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { subscribeStreaming } from '../../src/streaming';
-import { humanInputAnswer, humanInputDecline, parseHumanInputQuestion } from '../../src/streaming/human-input';
+import { humanInputAnswer, humanInputDecline, parseHumanInputQuestion, parseRunParked } from '../../src/streaming/human-input';
 import { Atmosphere } from '../../src/core/atmosphere';
 import type { StreamingHandlers } from '../../src/streaming/types';
 import type { SubscriptionHandlers, Subscription } from '../../src/types';
@@ -73,9 +73,13 @@ describe('human input on a streaming handle', () => {
     });
   }
 
-  async function open(handlers: StreamingHandlers, clientRunId = false) {
+  async function open(handlers: StreamingHandlers, clientRunId = false, runId?: string) {
     return subscribeStreaming(mockAtmosphere,
-      { url: '/ai/human-input', transport: 'websocket', ...(clientRunId ? { clientRunId: true } : {}) },
+      {
+        url: '/ai/human-input', transport: 'websocket',
+        ...(clientRunId ? { clientRunId: true } : {}),
+        ...(runId ? { runId } : {}),
+      },
       handlers);
   }
 
@@ -159,6 +163,8 @@ describe('human input on a streaming handle', () => {
       requestId: 'hin_c1af25de4a2b7b1c74e8b6b9',
       code: 'MALFORMED',
       message: 'Human input answer refused: it does not read as the expected answer',
+      retry: false,
+      ended: false,
     });
     expect(onError).not.toHaveBeenCalled();
     expect(onSessionComplete).not.toHaveBeenCalled();
@@ -209,6 +215,182 @@ describe('human input on a streaming handle', () => {
     expect(mockSubscription.push).not.toHaveBeenCalled();
   });
 
+  const PARKED = {
+    type: 'metadata', key: 'ai.run.parked',
+    value: { requestId: 'hin_c1af25de4a2b7b1c74e8b6b9', expiresAt: '2026-12-15T10:00:00Z' },
+    sessionId: 's1', seq: 4,
+  };
+
+  /** A turn that asked, then parked its run (run-1) on the question. */
+  function askAndPark() {
+    deliver({ type: 'metadata', key: 'X-Atmosphere-Run-Id', value: 'run-1', sessionId: 's1', seq: 1 });
+    deliver({ type: 'streaming-text', data: 'Let me ask. ', sessionId: 's1', seq: 2 });
+    deliver({ ...QUESTION, seq: 3 });
+    deliver(PARKED);
+  }
+
+  it('tells a parked run through onRunParked, still through onMetadata, and holds it as parked', async () => {
+    const onRunParked = vi.fn();
+    const onMetadata = vi.fn();
+    const onComplete = vi.fn();
+    const onSessionComplete = vi.fn();
+    const handle = await open({ onRunParked, onMetadata, onComplete, onSessionComplete });
+    askAndPark();
+
+    expect(onRunParked).toHaveBeenCalledWith(
+      { requestId: 'hin_c1af25de4a2b7b1c74e8b6b9', expiresAt: '2026-12-15T10:00:00Z' });
+    expect(onMetadata).toHaveBeenCalledWith('ai.run.parked', PARKED.value);
+    expect(handle.parked).toEqual({ requestId: 'hin_c1af25de4a2b7b1c74e8b6b9', expiresAt: '2026-12-15T10:00:00Z' });
+    // Parked is not over: no terminal callback.
+    expect(onComplete).not.toHaveBeenCalled();
+    expect(onSessionComplete).not.toHaveBeenCalled();
+  });
+
+  it('continues the turn with the woken run\'s frames under its run id, in the run\'s numbering', async () => {
+    const onStreamingText = vi.fn();
+    const onComplete = vi.fn();
+    const handle = await open({ onStreamingText, onComplete });
+    askAndPark();
+    handle.answer('hin_c1af25de4a2b7b1c74e8b6b9', { channel: '#launch', publish: true });
+
+    // The connection follows the woken run: the replay of the asking session's
+    // frames (already received), then the wake, under the run id.
+    deliver({ type: 'streaming-text', data: 'Let me ask. ', sessionId: 's1', seq: 2 });
+    deliver({ type: 'streaming-text', data: 'publishing to #launch', sessionId: 'run-1', seq: 5 });
+    // The same frame written again (a second follower of the run): dropped.
+    deliver({ type: 'streaming-text', data: 'publishing to #launch', sessionId: 'run-1', seq: 5 });
+    expect(handle.parked).toBeNull();
+    deliver({ type: 'complete', sessionId: 'run-1', seq: 6 });
+
+    expect(onStreamingText.mock.calls.map(c => c[0])).toEqual(['Let me ask. ', 'publishing to #launch']);
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    expect(handle.sessionId).toBe('s1');
+  });
+
+  it('follows a parked run it reattached to by its run id, whose replay does not name it', async () => {
+    const onHumanInput = vi.fn();
+    const onRunParked = vi.fn();
+    const onStreamingText = vi.fn();
+    const onComplete = vi.fn();
+    const handle = await open({ onHumanInput, onRunParked, onStreamingText, onComplete }, false, 'run-1');
+    // The replay: the asking session's frames, with no run-id frame.
+    deliver({ type: 'streaming-text', data: 'Let me ask. ', sessionId: 's1', seq: 2 });
+    deliver({ ...QUESTION, seq: 3 });
+    deliver(PARKED);
+    expect(onHumanInput).toHaveBeenCalledTimes(1);
+    expect(onRunParked).toHaveBeenCalledTimes(1);
+
+    handle.answer('hin_c1af25de4a2b7b1c74e8b6b9', { channel: '#launch', publish: true });
+    deliver({ type: 'streaming-text', data: 'publishing to #launch', sessionId: 'run-1', seq: 5 });
+    deliver({ type: 'complete', sessionId: 'run-1', seq: 6 });
+
+    expect(onStreamingText).toHaveBeenLastCalledWith('publishing to #launch', 5);
+    expect(onComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the woken run\'s frames when the answer\'s reattach names the run under its own id', async () => {
+    const onStreamingText = vi.fn();
+    const onComplete = vi.fn();
+    const onMetadata = vi.fn();
+    const handle = await open({ onStreamingText, onComplete, onMetadata }, true);
+    askAndPark();
+    handle.answer('hin_c1af25de4a2b7b1c74e8b6b9', { channel: '#launch', publish: true });
+    // The connection follows the woken run: the server names the run to a
+    // client that minted its id (under the run id, seq 1), then replays.
+    deliver({ type: 'metadata', key: 'X-Atmosphere-Run-Id', value: 'run-1', sessionId: 'run-1', seq: 1 });
+    deliver({ type: 'streaming-text', data: 'Let me ask. ', sessionId: 's1', seq: 2 });
+    deliver({ type: 'streaming-text', data: 'publishing to #launch', sessionId: 'run-1', seq: 7 });
+    deliver({ type: 'complete', sessionId: 'run-1', seq: 8 });
+
+    expect(onStreamingText.mock.calls.map(c => c[0])).toEqual(['Let me ask. ', 'publishing to #launch']);
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    expect(handle.sessionId).toBe('s1');
+    // Naming the run is no frame of the turn.
+    expect(onMetadata.mock.calls.filter(c => c[0] === 'X-Atmosphere-Run-Id')).toHaveLength(1);
+  });
+
+  it('shows a reloaded page the question its parked run waits on when the reattach names the run first', async () => {
+    const onHumanInput = vi.fn();
+    const onRunParked = vi.fn();
+    const onStreamingText = vi.fn();
+    const onComplete = vi.fn();
+    const handle = await open({ onHumanInput, onRunParked, onStreamingText, onComplete }, true, 'run-1');
+    // The connect-time reattach: the run named under its own id, then its replay.
+    deliver({ type: 'metadata', key: 'X-Atmosphere-Run-Id', value: 'run-1', sessionId: 'run-1', seq: 1 });
+    deliver({ type: 'streaming-text', data: 'Let me ask. ', sessionId: 's1', seq: 2 });
+    deliver({ ...QUESTION, seq: 3 });
+    deliver(PARKED);
+    expect(handle.sessionId).toBe('s1');
+    expect(onHumanInput).toHaveBeenCalledTimes(1);
+    expect(onRunParked).toHaveBeenCalledTimes(1);
+
+    handle.answer('hin_c1af25de4a2b7b1c74e8b6b9', { channel: '#launch', publish: true });
+    deliver({ type: 'metadata', key: 'X-Atmosphere-Run-Id', value: 'run-1', sessionId: 'run-1', seq: 1 });
+    deliver({ type: 'streaming-text', data: 'publishing to #launch', sessionId: 'run-1', seq: 7 });
+    deliver({ type: 'complete', sessionId: 'run-1', seq: 8 });
+    expect(onStreamingText.mock.calls.map(c => c[0])).toEqual(['Let me ask. ', 'publishing to #launch']);
+    expect(onComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it('takes each woken frame once across a reconnect in the middle of the wake', async () => {
+    const onStreamingText = vi.fn();
+    const onComplete = vi.fn();
+    const handle = await open({ onStreamingText, onComplete });
+    askAndPark(); // s1 seq 1..4
+    handle.answer('hin_c1af25de4a2b7b1c74e8b6b9', { channel: '#launch', publish: true });
+    // The answering connection: the backlog it holds, then the wake under the
+    // run id, numbered by the run's own event sequence.
+    deliver({ type: 'streaming-text', data: 'Let me ask. ', sessionId: 's1', seq: 2 });
+    deliver({ type: 'streaming-text', data: 'part A ', sessionId: 'run-1', seq: 7 });
+    // The socket drops; the next connection is written the woken frames under
+    // the same numbers, one it already holds included.
+    deliver({ type: 'streaming-text', data: 'part A ', sessionId: 'run-1', seq: 7 });
+    deliver({ type: 'streaming-text', data: 'part B', sessionId: 'run-1', seq: 8 });
+    deliver({ type: 'complete', sessionId: 'run-1', seq: 9 });
+
+    expect(onStreamingText.mock.calls.map(c => c[0])).toEqual(['Let me ask. ', 'part A ', 'part B']);
+    expect(onComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it('tells BUSY as an answer to send again, and ALREADY_ANSWERED as a question that ended', async () => {
+    const onHumanInputError = vi.fn();
+    const onHumanInput = vi.fn();
+    const handle = await open({ onHumanInputError, onHumanInput });
+    askAndPark();
+
+    deliver({
+      type: 'error', data: 'Human input answer not recorded: the run could not record it now; send it again',
+      code: 'BUSY', requestId: 'hin_c1af25de4a2b7b1c74e8b6b9', recoverable: true, sessionId: 'busy-1', seq: 1,
+    });
+    expect(onHumanInputError).toHaveBeenLastCalledWith(expect.objectContaining({ code: 'BUSY', retry: true, ended: false }));
+    expect(handle.parked).not.toBeNull();
+
+    deliver({
+      type: 'error', data: 'Human input answer not recorded: the question was answered or expired already',
+      code: 'ALREADY_ANSWERED', requestId: 'hin_c1af25de4a2b7b1c74e8b6b9', recoverable: true,
+      sessionId: 'answered-1', seq: 1,
+    });
+    expect(onHumanInputError).toHaveBeenLastCalledWith(
+      expect.objectContaining({ code: 'ALREADY_ANSWERED', retry: false, ended: true }));
+    expect(handle.parked).toBeNull();
+    expect(handle.sessionId).toBe('s1');
+  });
+
+  it('follows a new turn sent while a run is parked, never the parked run\'s wake', async () => {
+    const onStreamingText = vi.fn();
+    const handle = await open({ onStreamingText });
+    askAndPark();
+
+    handle.send('something else');
+    expect(handle.parked).toBeNull();
+    // The parked run woke meanwhile (answered elsewhere): not this turn's reply.
+    deliver({ type: 'streaming-text', data: 'publishing to #launch', sessionId: 'run-1', seq: 4 });
+    deliver({ type: 'streaming-text', data: 'the new reply', sessionId: 's2', seq: 1 });
+
+    expect(handle.sessionId).toBe('s2');
+    expect(onStreamingText.mock.calls.map(c => c[0])).toEqual(['Let me ask. ', 'the new reply']);
+  });
+
   it('keeps an ordinary error an error', async () => {
     const onHumanInputError = vi.fn();
     const onError = vi.fn();
@@ -224,6 +406,14 @@ describe('human input frames', () => {
     expect(humanInputAnswer('hin_A1', 42)).toBe('/__approval/hin_A1/respond 42');
     expect(humanInputDecline('hin_A1', '  ')).toBe('/__approval/hin_A1/deny');
     expect(humanInputDecline('hin_A1', ' not\n before\tMonday ')).toBe('/__approval/hin_A1/deny not before Monday');
+  });
+
+  it('reads a parked run, and ignores one that names no question', () => {
+    expect(parseRunParked({ requestId: 'hin_A1', expiresAt: '2026-12-15T10:00:00Z' }))
+      .toEqual({ requestId: 'hin_A1', expiresAt: '2026-12-15T10:00:00Z' });
+    expect(parseRunParked({ requestId: 'hin_A1' })).toEqual({ requestId: 'hin_A1', expiresAt: null });
+    expect(parseRunParked({ requestId: 'apr_1' })).toBeNull();
+    expect(parseRunParked('hin_A1')).toBeNull();
   });
 
   it('reads a question with an unparseable schema as having none, and ignores one with no id', () => {

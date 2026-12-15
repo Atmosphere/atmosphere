@@ -203,10 +203,25 @@ public final class RunReattachSupport {
      * The {@code seq} of the frame naming a run to the client that reattaches
      * to it ({@link #acknowledgeRun}), under the run id as its session. A replay
      * numbers the frames of the events the run's session numbered none of (an
-     * end the run recorded on its own) under that session too, after it: the
-     * first such frame is not taken for the acknowledgment the client holds.
+     * end the run recorded on its own, the frames of a woken run) under that
+     * session too, after it ({@link #runFrameSeq}): no such frame is taken for
+     * the acknowledgment the client holds.
      */
     private static final long RUN_ID_FRAME_SEQ = 1;
+
+    /**
+     * The {@code seq} of the frame, under the run id, of {@code event}, an
+     * event the run's session numbered none of: the event's own sequence,
+     * given once as it was captured, after {@link #RUN_ID_FRAME_SEQ}. Every
+     * reattach writes the event under that number, over every transport, so a
+     * client that follows the run over several connections (a reconnect in
+     * the middle of a woken run) holds each such frame under one number, drops
+     * the one written again and misses none, and a resume point naming the
+     * run id says which of them it holds ({@link #notHeld}).
+     */
+    static long runFrameSeq(RunEvent event) {
+        return event.sequence() + RUN_ID_FRAME_SEQ + 1;
+    }
 
     /**
      * Name {@code run} to the client {@code resource} reattaches to it by its
@@ -430,7 +445,9 @@ public final class RunReattachSupport {
      * The events of {@code backlog} whose frames the client of {@code resource}
      * does not hold: all but those its {@link ResumePoint} says it received, the
      * frames the run's session numbered up to the {@code seq} the client last
-     * received of that session. All of them without a resume point.
+     * received of that session, and the frames written under the run id
+     * ({@link #runFrameSeq}) up to the {@code seq} the client last received of
+     * the run id. All of them without a resume point.
      */
     private static java.util.List<RunEvent> notHeld(AtmosphereResource resource, AgentResumeHandle handle,
                                                     java.util.List<RunEvent> backlog) {
@@ -440,12 +457,13 @@ public final class RunReattachSupport {
         var point = ResumePoint.of(resource);
         var buffer = handle.replayBuffer();
         var last = point.isPresent() ? point.get().lastSeq(buffer.frameSessionId()) : -1;
-        if (last < 0) {
+        var lastOfRun = point.isPresent() ? point.get().lastSeq(handle.runId()) : -1;
+        if (last < 0 && lastOfRun < 0) {
             return backlog;
         }
         var missed = backlog.stream().filter(event -> {
             var seq = buffer.frameOf(event);
-            return seq < 0 || seq > last;
+            return seq < 0 ? runFrameSeq(event) > lastOfRun : seq > last;
         }).toList();
         logger.debug("Run {}: {} holds {} of the {} event(s) to replay", handle.runId(), resource.uuid(),
                 backlog.size() - missed.size(), backlog.size());
@@ -466,11 +484,13 @@ public final class RunReattachSupport {
         }
         var buffer = handle.replayBuffer();
         var last = point.get().lastSeq(buffer.frameSessionId());
-        if (last < 0) {
+        var lastOfRun = point.get().lastSeq(handle.runId());
+        if (last < 0 && lastOfRun < 0) {
             return;
         }
         for (var event : buffer.snapshot()) {
-            if (buffer.frameOf(event) > last) {
+            var seq = buffer.frameOf(event);
+            if (seq < 0 ? lastOfRun >= 0 && runFrameSeq(event) > lastOfRun : last >= 0 && seq > last) {
                 buffer.unclaim(consumer, event.sequence());
                 return;
             }
@@ -879,7 +899,6 @@ public final class RunReattachSupport {
             // drop the frame but preserve ordering for the rest.
             var filters = filtersFor(resource);
             var broadcasterId = broadcasterIdFor(resource);
-            long seq = RUN_ID_FRAME_SEQ;
             // A transport that frames each write (WebSocket, WebTransport, SSE,
             // streaming) is written each frame alone, as the live path writes
             // it: TrackMessageSizeInterceptor measures each write, and a
@@ -888,8 +907,7 @@ public final class RunReattachSupport {
             var framePerWrite = forwardsLiveEvents(resource);
             var batch = new StringBuilder();
             for (var ev : replayed) {
-                seq++;
-                var json = applyFilters(filters, broadcasterId, replayJson(ev, handle, runId, seq));
+                var json = applyFilters(filters, broadcasterId, replayJson(ev, handle, runId, runFrameSeq(ev)));
                 if (json != null) {
                     if (framePerWrite) {
                         writer.write(json);
@@ -929,8 +947,10 @@ public final class RunReattachSupport {
      * member's next one, already, and the room resumes it. The poll of another
      * client of a room run ({@code ownClient}) never waits on the run: it is
      * written what it missed, if anything, and left to the room, so it neither
-     * listens to the run nor detaches it again. Frames carry the event's own sequence, plus one,
-     * so the pieces a client gets over several polls number consistently.
+     * listens to the run nor detaches it again. A frame under the run id carries
+     * the event's own sequence ({@link #runFrameSeq}), so the pieces a client
+     * gets over several polls, or over polls and another transport, number
+     * consistently.
      * While it waits it listens to the run, which keeps a pending grace from
      * firing; when it ends with the run still going and nobody else listening,
      * the run is detached again for the grace, so a client that stops polling
@@ -1071,7 +1091,7 @@ public final class RunReattachSupport {
             var written = 0;
             for (var event : events) {
                 var json = applyFilters(filters, broadcasterId,
-                        replayJson(event, run, runId, event.sequence() + 1));
+                        replayJson(event, run, runId, runFrameSeq(event)));
                 if (json != null) {
                     batch.append(json).append('\n');
                     written++;
@@ -1171,7 +1191,23 @@ public final class RunReattachSupport {
         int written;
         boolean replayFailed;
         synchronized (forwarder) {
-            var subscription = handle.replayBuffer().subscribe(forwarder::forward);
+            // One forwarder per connection: a connection following the run
+            // already (it reattached, then answers the question the run parked
+            // on, or sends its prompt again) was written everything from its
+            // reattach on and is written the rest, so nothing more is written
+            // or registered; a second forwarder would write each frame twice.
+            var followed = handle.replayBuffer().follow(
+                    org.atmosphere.ai.RunScopedResource.connection(resource), forwarder::forward);
+            if (followed.isEmpty()) {
+                // Still the run's client: the grace stays rescinded, and the
+                // run's current session (a woken drive's is a new one) is
+                // registered under this connection, as a reattach does below.
+                RunDisconnectGrace.reattached(runId);
+                org.atmosphere.ai.AiStreamingSession.reattached(runId, resource.uuid());
+                logger.debug("Reattach run {} for resource {}: it follows the run already", runId, resource.uuid());
+                return 0;
+            }
+            var subscription = followed.get();
             forwarder.cancelWith(subscription.cancel());
             // The client is back: the run its disconnect left going is not
             // cancelled when the grace expires. After the subscription, so a
@@ -1285,8 +1321,6 @@ public final class RunReattachSupport {
         /** Whether it forwards to the run's own client, whose departure decides for the run. */
         private final boolean own;
         private final org.atmosphere.cpr.AtmosphereResourceEventListener disconnectListener;
-        /** After the acknowledgment's: the frames of events the run's session numbered none of. */
-        private long seq = RUN_ID_FRAME_SEQ;
         private boolean cancelled;
         /** Set once the resource went away (a disconnect or a close), so its departure decides once. */
         private boolean departed;
@@ -1435,8 +1469,7 @@ public final class RunReattachSupport {
 
         /** Write one frame through the filter chain; a failed write stops the forwarding. */
         synchronized Write write(RunEvent event) {
-            seq++;
-            var json = applyFilters(filters, broadcasterId, replayJson(event, run, runId, seq));
+            var json = applyFilters(filters, broadcasterId, replayJson(event, run, runId, runFrameSeq(event)));
             if (json == null) {
                 return Write.FILTERED;
             }

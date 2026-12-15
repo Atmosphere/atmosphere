@@ -378,6 +378,174 @@ describe('a question the server asks the person', () => {
   })
 })
 
+describe('a run that parks on its question', () => {
+  beforeEach(() => { sent.length = 0; controls.length = 0; mockCanSendControl = undefined; sessionStorage.clear() })
+  // A parked turn keeps its prompt for a reload until the run ends.
+  afterEach(() => { sessionStorage.clear() })
+
+  const REQUEST = 'hin_7f3a9c21d0e4b5a6'
+  const OBJECT = '{"type":"object","properties":{"channel":{"type":"string"},"publish":{"type":"boolean"}}}'
+
+  /** The asking turn (session s-ask of run run-1): its text, its question, then its park. */
+  function askAndPark(expiresAt = new Date(Date.now() + 3_600_000).toISOString()) {
+    handlers.onEvent({ type: 'metadata', key: 'X-Atmosphere-Run-Id', value: 'run-1', sessionId: 's-ask', seq: 1 })
+    handlers.onEvent({ type: 'streaming-text', data: 'Let me ask. ', sessionId: 's-ask', seq: 2 })
+    handlers.onEvent({
+      event: 'human-input-required',
+      data: { requestId: REQUEST, questionKey: 'plan', prompt: 'Where should we publish?', jsonSchema: OBJECT, context: {}, expiresIn: 3 },
+      sessionId: 's-ask', seq: 3,
+    })
+    handlers.onEvent({ type: 'metadata', key: 'ai.run.parked', value: { requestId: REQUEST, expiresAt }, sessionId: 's-ask', seq: 4 })
+  }
+
+  it('unlocks the input and shows the run waiting on an answerable card', async () => {
+    const { chat } = await mountChat()
+    chat.send('publish the launch post')
+    const expiresAt = new Date(Date.now() + 3_600_000).toISOString()
+    askAndPark(expiresAt)
+    await nextTick()
+
+    expect(chat.isStreaming.value).toBe(false)
+    expect(chat.waitingForAnswer.value).toEqual({ requestId: REQUEST, expiresAt: Date.parse(expiresAt) })
+    expect(chat.humanInputs.value.map(q => [q.requestId, q.parked, q.expiresAt]))
+      .toEqual([[REQUEST, true, Date.parse(expiresAt)]])
+    const input = mount(ChatInput, { props: { disabled: false, isStreaming: chat.isStreaming.value } })
+    await input.find('[data-testid="chat-input"]').setValue('meanwhile, another question')
+    expect(input.find('[data-testid="chat-send"]').attributes('disabled')).toBeUndefined()
+    expect(chat.answerHumanInput(REQUEST, '{"channel":"#launch","publish":true}')).toBe(true)
+    expect(controls).toEqual([`/__approval/${REQUEST}/respond {"channel":"#launch","publish":true}`])
+  })
+
+  it('continues the same reply when the woken run streams on under its run id', async () => {
+    const { chat, wrapper } = await mountChat()
+    chat.send('publish the launch post')
+    askAndPark()
+    chat.answerHumanInput(REQUEST, '{"channel":"#launch","publish":true}')
+    // The answering connection follows the woken run: the asking session's
+    // frames again (already here), then the wake, under the run id.
+    handlers.onEvent({ type: 'streaming-text', data: 'Let me ask. ', sessionId: 's-ask', seq: 2 })
+    handlers.onEvent({ type: 'streaming-text', data: 'publishing to #launch', sessionId: 'run-1', seq: 5 })
+    expect(chat.waitingForAnswer.value).toBeNull()
+    expect(chat.isStreaming.value).toBe(true)
+    handlers.onEvent({ type: 'complete', sessionId: 'run-1', seq: 6 })
+    await new Promise(r => setTimeout(r, 120))
+
+    expect(wrapper.findAll('p.assistant').map(p => p.text())).toEqual(['Let me ask. publishing to #launch'])
+    expect(chat.isStreaming.value).toBe(false)
+    expect(chat.humanInputs.value).toEqual([])
+  })
+
+  it('shows each woken frame once across a reconnect in the middle of the wake', async () => {
+    const { chat, wrapper } = await mountChat()
+    chat.send('publish the launch post')
+    askAndPark()
+    chat.answerHumanInput(REQUEST, '{"channel":"#launch","publish":true}')
+    // The answering connection: the run named under its own id, the backlog it
+    // holds, then the wake under the run id, numbered by the run's own events.
+    handlers.onEvent({ type: 'metadata', key: 'X-Atmosphere-Run-Id', value: 'run-1', sessionId: 'run-1', seq: 1 })
+    handlers.onEvent({ type: 'streaming-text', data: 'Let me ask. ', sessionId: 's-ask', seq: 2 })
+    handlers.onEvent({ type: 'streaming-text', data: 'part A ', sessionId: 'run-1', seq: 7 })
+    // The connection drops; the next one is written the wake under the same
+    // numbers, a frame it already holds included.
+    handlers.onEvent({ type: 'metadata', key: 'X-Atmosphere-Run-Id', value: 'run-1', sessionId: 'run-1', seq: 1 })
+    handlers.onEvent({ type: 'streaming-text', data: 'part A ', sessionId: 'run-1', seq: 7 })
+    handlers.onEvent({ type: 'streaming-text', data: 'part B', sessionId: 'run-1', seq: 8 })
+    handlers.onEvent({ type: 'complete', sessionId: 'run-1', seq: 9 })
+    await new Promise(r => setTimeout(r, 120))
+
+    expect(wrapper.findAll('p.assistant').map(p => p.text())).toEqual(['Let me ask. part A part B'])
+    expect(chat.isStreaming.value).toBe(false)
+  })
+
+  it('keeps the woken run\'s reply in its own bubble when another prompt was sent meanwhile', async () => {
+    const { chat, wrapper } = await mountChat()
+    chat.send('publish the launch post')
+    askAndPark()
+    chat.send('what time is it?')
+    handlers.onEvent({ type: 'streaming-text', data: 'It is noon.', sessionId: 's-two', seq: 1 })
+    // The question was answered from another tab: the run wakes while this turn streams.
+    handlers.onEvent({ type: 'streaming-text', data: 'publishing to #launch', sessionId: 'run-1', seq: 5 })
+    handlers.onEvent({ type: 'complete', sessionId: 'run-1', seq: 6 })
+    expect(chat.isStreaming.value).toBe(true)
+    handlers.onEvent({ type: 'complete', sessionId: 's-two', seq: 2 })
+    await new Promise(r => setTimeout(r, 120))
+
+    expect(wrapper.findAll('p.assistant').map(p => p.text()))
+      .toEqual(['Let me ask. publishing to #launch', 'It is noon.'])
+    expect(chat.isStreaming.value).toBe(false)
+  })
+
+  it('drops the card of a question that ended elsewhere (ALREADY_ANSWERED)', async () => {
+    const { chat } = await mountChat()
+    chat.send('publish the launch post')
+    askAndPark()
+    chat.answerHumanInput(REQUEST, '{"channel":"#launch","publish":true}')
+    handlers.onEvent({
+      type: 'error', data: 'Human input answer not recorded: the question was answered or expired already',
+      code: 'ALREADY_ANSWERED', requestId: REQUEST, recoverable: true, sessionId: 'answered-1', seq: 1,
+    })
+    await nextTick()
+    expect(chat.humanInputs.value).toEqual([])
+    expect(chat.waitingForAnswer.value).toBeNull()
+    // Not an error of the turn.
+    expect(chat.messages.value.some(m => m.content.includes('Error'))).toBe(false)
+  })
+
+  it('brings the card back with a retry message and the answer when the run was BUSY', async () => {
+    const { chat } = await mountChat()
+    chat.send('publish the launch post')
+    askAndPark()
+    chat.answerHumanInput(REQUEST, '{"channel":"#launch","publish":true}')
+    handlers.onEvent({
+      type: 'error', data: 'Human input answer not recorded: the run could not record it now; send it again',
+      code: 'BUSY', requestId: REQUEST, recoverable: true, sessionId: 'busy-1', seq: 1,
+    })
+    await nextTick()
+    expect(chat.humanInputs.value.map(q => [q.requestId, q.parked, q.lastAnswer])).toEqual(
+      [[REQUEST, true, '{"channel":"#launch","publish":true}']])
+    const card = mount(HumanInputCard, { props: { question: chat.humanInputs.value[0] } })
+    expect(card.find('[data-testid="human-input-error"]').text()).toMatch(/not recorded.*Send it again/)
+    expect(card.find('[data-testid="human-input-answer"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('follows the woken run in the same reply after a reload whose replay names no run', async () => {
+    // The page sent the prompt and was reloaded while the run was parked.
+    sessionStorage.setItem('atmosphere.console.inFlightPrompt',
+      JSON.stringify({ sessionId: 's-ask', runId: 'run-1', text: 'publish the launch post', turn: 'run-1' }))
+    const { chat, wrapper } = await mountChat()
+    // The reattach replays the asking session's frames, without its run-id frame.
+    handlers.onEvent({ type: 'streaming-text', data: 'Let me ask. ', sessionId: 's-ask', seq: 2 })
+    handlers.onEvent({
+      event: 'human-input-required',
+      data: { requestId: REQUEST, questionKey: 'plan', prompt: 'Where should we publish?', jsonSchema: OBJECT, context: {}, expiresIn: 3 },
+      sessionId: 's-ask', seq: 3,
+    })
+    handlers.onEvent({ type: 'metadata', key: 'ai.run.parked', value: { requestId: REQUEST, expiresAt: new Date(Date.now() + 60_000).toISOString() }, sessionId: 's-ask', seq: 4 })
+    expect(chat.isStreaming.value).toBe(false)
+    expect(chat.answerHumanInput(REQUEST, '{"channel":"#launch","publish":true}')).toBe(true)
+    handlers.onEvent({ type: 'streaming-text', data: 'publishing to #launch', sessionId: 'run-1', seq: 5 })
+    handlers.onEvent({ type: 'complete', sessionId: 'run-1', seq: 6 })
+    await new Promise(r => setTimeout(r, 120))
+
+    expect(wrapper.findAll('p.assistant').map(p => p.text())).toEqual(['Let me ask. publishing to #launch'])
+    expect(chat.messages.value.filter(m => m.role === 'user').map(m => m.content)).toEqual(['publish the launch post'])
+    expect(sessionStorage.getItem('atmosphere.console.inFlightPrompt')).toBeNull()
+  })
+
+  it('keeps a replayed card on the parked question\'s real deadline', async () => {
+    const { chat } = await mountChat()
+    const expiresAt = new Date(Date.now() + 3_600_000).toISOString()
+    askAndPark(expiresAt)
+    // A reconnect replays the question with the expiresIn it was first asked with.
+    handlers.onEvent({
+      event: 'human-input-required',
+      data: { requestId: REQUEST, questionKey: 'plan', prompt: 'Where should we publish?', jsonSchema: OBJECT, context: {}, expiresIn: 3 },
+      sessionId: 'run-1', seq: 3,
+    })
+    expect(chat.humanInputs.value.map(q => [q.parked, q.expiresAt])).toEqual([[true, Date.parse(expiresAt)]])
+  })
+})
+
 describe('a tool that failed, or never reported back', () => {
   // 2026-10-20 sweep (round 10, lane B): a fleet agent whose task failed sent
   // {"event":"tool-error","data":{"toolName":"writer","error":"…"}} and its card

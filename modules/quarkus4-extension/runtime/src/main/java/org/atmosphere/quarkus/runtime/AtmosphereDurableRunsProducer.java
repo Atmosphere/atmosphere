@@ -28,6 +28,7 @@ import org.atmosphere.ai.resume.DurableRunSpine;
 import org.atmosphere.ai.resume.DurableRuns;
 import org.atmosphere.ai.resume.EffectJournal;
 import org.atmosphere.ai.resume.InMemoryEffectJournal;
+import org.atmosphere.ai.resume.ParkTimers;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -59,7 +60,17 @@ import java.util.UUID;
  * {@code CheckpointCipher} CDI bean is not looked up: the key is the only
  * way to configure the bundled journal's cipher here.</p>
  *
- * <p>{@link #onShutdown(ShutdownEvent)} removes the spine and closes a journal
+ * <p>Beside the bundled SQLite journal, the durable timers this bean starts
+ * also install the application's park timers ({@code DurableParkTimers}): a
+ * {@code HumanDesk} question that outlives its turn parks its run, which its
+ * answer or its deadline wakes, after a restart too. A user-supplied
+ * {@link EffectJournal} bean or the in-memory journal parks nothing.
+ * {@code quarkus.atmosphere.ai.human.max-parked-runs} (run time, see
+ * {@link AtmosphereRuntimeConfig}) bounds the parked runs; {@code 0} turns
+ * parking off for new questions.</p>
+ *
+ * <p>{@link #onShutdown(ShutdownEvent)} uninstalls the park timers, removes the
+ * spine and closes a journal
  * this bean created (but never a user-supplied bean) so a Quarkus dev-mode live
  * reload does not leak the previous journal — symmetric to
  * {@code DisposableBean.destroy()} in the Spring configuration (Ownership,
@@ -94,6 +105,12 @@ public class AtmosphereDurableRunsProducer {
     // Timer service + store the expiry wiring created; closed on shutdown
     // (Invariant #1).
     private java.util.List<AutoCloseable> expiryCloseables = java.util.List.of();
+    // The park timers built over that timer service, before it started; null
+    // unless the timers started beside the bundled SQLite journal.
+    private volatile ParkTimers parkTimers;
+    // The park timers installed on the application once the framework was up:
+    // shutdown uninstalls them before the timer service closes.
+    private volatile ParkTimers installedParkTimers;
     // Non-null only when this bean created the journal — so onShutdown() closes a
     // journal we own but never a user-supplied bean (Correctness Invariant #1).
     private volatile EffectJournal ownedJournal;
@@ -155,10 +172,19 @@ public class AtmosphereDurableRunsProducer {
         var built = new DurableRunSpine(journal, spineConfig, owner, expiry);
         spine = built;
         installed = true;
+        var timers = parkTimers;
         LazyAtmosphereConfigurator.whenFramework(framework -> {
             var application = framework.getAtmosphereConfig();
-            DurableRuns.of(application).install(built);
+            var runs = DurableRuns.of(application);
+            runs.install(built);
             installedOn = application;
+            if (timers != null) {
+                // Only beside the bundled SQLite journal, whose timers started.
+                runs.installParkTimers(timers);
+                installedParkTimers = timers;
+                logger.info("Durable runs park on a human's question that outlives its turn "
+                        + "(quarkus.atmosphere.ai.human.max-parked-runs bounds them, 0 turns parking off)");
+            }
         });
         if (journal.durable()) {
             logger.info("Durable agent runs enabled (journal={}, crash-durable, retainOnSuccess={})",
@@ -265,7 +291,12 @@ public class AtmosphereDurableRunsProducer {
      * <p>In a native image that <em>does</em> bundle checkpoint, the application must
      * register {@code SqliteEffectJournal} (constructor) and {@code org.sqlite.JDBC}
      * for reflection; absent that the call falls back to the in-memory journal,
-     * logged by the caller. With an encryption key it must also register
+     * logged by the caller. The durable timers beside it ({@link #startApprovalExpiry})
+     * need the constructors of {@code SqliteDurableTimerStore},
+     * {@code DurableTimerService}, {@code DurableApprovalExpiry} and
+     * {@code DurableParkTimers} and the {@code start} method of
+     * {@code DurableTimerService} registered too; absent that no timer starts and
+     * no run parks, logged as a WARN. With an encryption key it must also register
      * {@code org.atmosphere.checkpoint.AesGcmCheckpointCipher} (its
      * {@code fromBase64} method) and {@code org.atmosphere.checkpoint.CheckpointCipher};
      * without a key the journal is built through the constructor it always was.</p>
@@ -306,31 +337,64 @@ public class AtmosphereDurableRunsProducer {
     /**
      * Arms the restart-surviving approval-expiry backstop (registre#26):
      * durable timers beside the crash-durable journal auto-fail approvals
-     * whose deadline passed while the process was down. Constructed entirely
-     * through reflection for the same GraalVM link-at-build-time reasons as
-     * {@link #createSqliteJournal} — every optional class name reaches
-     * {@link #loadClass} as a parameter. A failure degrades to the live
-     * await-deadline-only behaviour with a WARN, never a startup failure.
+     * whose deadline passed while the process was down. The same timer
+     * service backs the application's park timers ({@code DurableParkTimers},
+     * kept in {@link #parkTimers}), built before the service starts so a
+     * timer armed before a restart is not fired with no handler. Constructed
+     * entirely through reflection for the same GraalVM link-at-build-time
+     * reasons as {@link #createSqliteJournal} — every optional class name
+     * reaches {@link #loadClass} as a parameter. A failure closes what was
+     * built and degrades to the live await-deadline-only behaviour, with no run
+     * parking, and a WARN, never a startup failure.
      */
     private org.atmosphere.ai.approval.ApprovalExpiry startApprovalExpiry(String journalPath, EffectJournal journal) {
+        var built = new java.util.ArrayList<AutoCloseable>();
         try {
             var storeClass = loadClass("org.atmosphere.checkpoint.SqliteDurableTimerStore");
             var store = storeClass.getConstructor(java.nio.file.Path.class)
                     .newInstance(java.nio.file.Path.of(journalPath + ".timers"));
+            built.add((AutoCloseable) store);
             var storeInterface = loadClass("org.atmosphere.checkpoint.DurableTimerStore");
             var serviceClass = loadClass("org.atmosphere.checkpoint.DurableTimerService");
             var service = serviceClass.getConstructor(storeInterface).newInstance(store);
+            // Closed before the store it polls.
+            built.addFirst((AutoCloseable) service);
             var expiryClass = loadClass("org.atmosphere.checkpoint.DurableApprovalExpiry");
             var expiry = (org.atmosphere.ai.approval.ApprovalExpiry) expiryClass
                     .getConstructor(serviceClass, EffectJournal.class)
                     .newInstance(service, journal);
+            var timers = buildParkTimers(serviceClass, service);
             serviceClass.getMethod("start").invoke(service);
-            expiryCloseables = java.util.List.of((AutoCloseable) service, (AutoCloseable) store);
+            expiryCloseables = java.util.List.copyOf(built);
+            parkTimers = timers;
             logger.info("Durable approval-expiry backstop armed (timers={}.timers)", journalPath);
             return expiry;
         } catch (ReflectiveOperationException | RuntimeException e) {
-            logger.warn("Durable approval-expiry backstop could not start ({}); "
-                    + "approvals expire only via the live await deadline", e.toString());
+            logger.warn("Durable timers could not start ({}); approvals expire only via the live await "
+                    + "deadline and no run parks on a human's question", e.toString());
+            for (var closeable : built) {
+                try {
+                    closeable.close();
+                } catch (Exception closeFailure) {
+                    logger.debug("Error closing the durable timers after a failed start", closeFailure);
+                }
+            }
+            return null;
+        }
+    }
+
+    /**
+     * The park timers over {@code service}, built before it starts; {@code null},
+     * with a WARN, when they cannot be: the approval-expiry backstop over the
+     * same service still starts, and no run parks.
+     */
+    private static ParkTimers buildParkTimers(Class<?> serviceClass, Object service) {
+        try {
+            var parkTimersClass = loadClass("org.atmosphere.checkpoint.DurableParkTimers");
+            return (ParkTimers) parkTimersClass.getConstructor(serviceClass).newInstance(service);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            logger.warn("Park timers could not be built ({}); no run parks on a human's question",
+                    e.toString());
             return null;
         }
     }
@@ -360,6 +424,14 @@ public class AtmosphereDurableRunsProducer {
             return;
         }
         var application = installedOn;
+        var timers = installedParkTimers;
+        if (application != null && timers != null) {
+            // Before the spine and the timer service go: no fire is routed to
+            // this application from now on, and nothing parks.
+            DurableRuns.of(application).uninstallParkTimers(timers);
+        }
+        installedParkTimers = null;
+        parkTimers = null;
         if (application != null && spine != null) {
             DurableRuns.of(application).uninstall(spine);
         }

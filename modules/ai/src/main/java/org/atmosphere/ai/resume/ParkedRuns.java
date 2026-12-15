@@ -133,7 +133,9 @@ public final class ParkedRuns {
     private final ConcurrentHashMap<String, Parked> runs = new ConcurrentHashMap<>();
     private final AtomicInteger held = new AtomicInteger();
     private final AtomicLong lastFullWarning = new AtomicLong(System.nanoTime() - FULL_WARNING_INTERVAL_NANOS);
-    private final int capacity;
+    // Resolved again once the application started (resize): an init parameter
+    // set before the framework initialized cannot be read before then.
+    private volatile int capacity;
 
     /**
      * @param capacity how many runs are held at most; {@code 0} parks none
@@ -167,6 +169,23 @@ public final class ParkedRuns {
         logger.warn("{}={} is not a non-negative integer; {} is used", MAX_PARKED_RUNS_PROPERTY, raw,
                 DEFAULT_MAX_PARKED_RUNS);
         return DEFAULT_MAX_PARKED_RUNS;
+    }
+
+    /**
+     * Set how many runs are held at most from now on, as the application's
+     * configuration reads once it started ({@link #capacityOf}): a host that
+     * creates its durable-run state before the framework initialized (Spring
+     * installs its spine then) cannot read an init parameter before. Runs held
+     * already stay held past a lower bound.
+     *
+     * @param capacity how many runs are held at most; {@code 0} parks none
+     * @throws IllegalArgumentException if {@code capacity} is negative
+     */
+    void resize(int capacity) {
+        if (capacity < 0) {
+            throw new IllegalArgumentException("capacity must not be negative: " + capacity);
+        }
+        this.capacity = capacity;
     }
 
     /** How many runs are held at most; {@code 0} when parking is off. */

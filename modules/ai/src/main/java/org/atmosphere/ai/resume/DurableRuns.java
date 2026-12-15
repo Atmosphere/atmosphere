@@ -95,7 +95,10 @@ public final class DurableRuns {
             config.shutdownHook(created::clear);
             // Once the application started (its endpoints deployed), it logs
             // the steps its durable runs can record (Correctness Invariant #5).
-            config.startupHook(framework -> created.started());
+            // The bound on parked runs is read again then too: an init
+            // parameter set before the framework initialized (Spring creates
+            // this state before) is readable only once it did.
+            config.startupHook(framework -> created.started(config));
             return created;
         }, DurableRuns::clear).orElseGet(() -> new DurableRuns(0, null));
     }
@@ -404,8 +407,9 @@ public final class DurableRuns {
         parkedRuns.clear();
     }
 
-    /** The application started: its endpoints are deployed. */
-    private void started() {
+    /** The application started: its endpoints are deployed, and its init parameters readable. */
+    private void started(AtmosphereConfig config) {
+        parkedRuns.resize(ParkedRuns.capacityOf(config));
         started.set(true);
         reportSteps();
     }

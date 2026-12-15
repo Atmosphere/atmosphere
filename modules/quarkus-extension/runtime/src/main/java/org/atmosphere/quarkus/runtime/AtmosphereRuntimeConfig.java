@@ -16,6 +16,7 @@
 package org.atmosphere.quarkus.runtime;
 
 import java.util.Optional;
+import java.util.OptionalInt;
 
 import io.quarkus.runtime.annotations.ConfigPhase;
 import io.quarkus.runtime.annotations.ConfigRoot;
@@ -27,7 +28,8 @@ import io.smallrye.config.ConfigMapping;
  * records its values in the built application; a secret does not belong
  * there, so it lives in this {@code RUN_TIME} root under the same
  * {@code quarkus.atmosphere} prefix and is supplied at launch (an environment
- * variable or a secret source).
+ * variable or a secret source). It also holds settings an operator changes
+ * between launches of the same build, such as the bound on parked runs.
  */
 @ConfigMapping(prefix = "quarkus.atmosphere")
 @ConfigRoot(phase = ConfigPhase.RUN_TIME)
@@ -39,6 +41,44 @@ public interface AtmosphereRuntimeConfig {
      * @return the durable-runs runtime sub-configuration block
      */
     DurableRuns durableRuns();
+
+    /**
+     * AI settings read at startup.
+     *
+     * @return the AI runtime sub-configuration block
+     */
+    Ai ai();
+
+    /**
+     * AI runtime settings, bound to {@code quarkus.atmosphere.ai.*} beside the
+     * build-time keys of {@link AtmosphereConfig.Ai}.
+     */
+    interface Ai {
+
+        /**
+         * Settings of the questions a {@code HumanDesk} asks a human.
+         *
+         * @return the human-input sub-configuration block
+         */
+        Human human();
+
+        /** Human-input runtime settings, bound to {@code quarkus.atmosphere.ai.human.*}. */
+        interface Human {
+
+            /**
+             * How many durable runs the application holds parked on a human's
+             * question at once (the {@code org.atmosphere.ai.human.maxParkedRuns}
+             * init parameter). Unset: the default of {@code atmosphere-ai}, 256.
+             * {@code 0} turns parking off for new questions, which then wait
+             * live until their turn ends; a run that parked before still parks
+             * again on its question. A run parks only with durable runs on over
+             * the bundled SQLite journal, whose durable timers wake it.
+             *
+             * @return the bound, empty when unset
+             */
+            OptionalInt maxParkedRuns();
+        }
+    }
 
     /**
      * Durable agent-runs runtime settings, bound to

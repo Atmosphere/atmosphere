@@ -431,7 +431,8 @@ class RunReattachSupportTest {
         assertEquals("resume", steps.get(steps.size() - 1), "the next event answers the poll: " + steps);
         assertTrue(sink.toString().contains("\"data\":\"second\""), sink.toString());
         assertTrue(!sink.toString().contains("\"data\":\"first\""), "no event twice: " + sink);
-        assertTrue(sink.toString().contains("\"seq\":2"), "frames number by the run's own sequence: " + sink);
+        // Under the run id, numbered as every reattach numbers it: its sequence (1), after seq 1.
+        assertTrue(sink.toString().contains("\"seq\":3"), "frames number by the run's own sequence: " + sink);
         assertEquals(0, handle.replayBuffer().subscriberCount(), "answered: the poll stops listening");
     }
 

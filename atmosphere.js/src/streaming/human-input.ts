@@ -14,7 +14,10 @@
  * limitations under the License.
  */
 
-import type { HumanInputError, HumanInputQuestion, StreamingMessage } from './types';
+import type { HumanInputError, HumanInputQuestion, RunParked, StreamingMessage } from './types';
+
+/** The key of the metadata frame telling the client its run parked on a question. */
+export const RUN_PARKED_KEY = 'ai.run.parked';
 
 /** A question id the server mints: `hin_` and letters or digits. */
 const REQUEST_ID = /^hin_[A-Za-z0-9]+$/;
@@ -80,7 +83,28 @@ export function parseHumanInputQuestion(data: Record<string, unknown>): HumanInp
 export function parseHumanInputError(msg: StreamingMessage): HumanInputError | null {
   if (msg.type !== 'error' || msg.event || msg.recoverable !== true) return null;
   if (!isHumanInputRequestId(msg.requestId) || typeof msg.code !== 'string') return null;
-  return { requestId: msg.requestId, code: msg.code, message: msg.data ?? msg.code };
+  return {
+    requestId: msg.requestId,
+    code: msg.code,
+    message: msg.data ?? msg.code,
+    // Nothing was recorded: the same answer can go again.
+    retry: msg.code === 'BUSY',
+    // The question ended elsewhere: no answer reaches it any more.
+    ended: msg.code === 'ALREADY_ANSWERED',
+  };
+}
+
+/**
+ * The parked run an `ai.run.parked` metadata frame's value names
+ * (`{"requestId":"hin_…","expiresAt":"<ISO-8601>"}`), or `null` when it names
+ * no usable question.
+ */
+export function parseRunParked(value: unknown): RunParked | null {
+  if (!isRecord(value) || !isHumanInputRequestId(value.requestId)) return null;
+  return {
+    requestId: value.requestId,
+    expiresAt: typeof value.expiresAt === 'string' && value.expiresAt ? value.expiresAt : null,
+  };
 }
 
 function parseSchema(schema: unknown): Record<string, unknown> | null {

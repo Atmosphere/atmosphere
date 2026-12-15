@@ -12,6 +12,10 @@ import { AiWsClient, type StreamingEvent } from './helpers/ai-ws-client';
  */
 const PORT = 8116;
 const PATH = '/ai/human-input';
+/** ParkedHumanInputTestEndpoint: a 60s question on a 5s turn, so its durable run parks. */
+const PARKED_PATH = '/ai/human-input-parked';
+/** What that endpoint sends before it asks. */
+const PREFACE = 'Checking where to publish. ';
 let server: AiTestServer;
 
 test.beforeAll(async () => {
@@ -128,6 +132,66 @@ test.describe('HumanDesk question on an @AiEndpoint', () => {
       expect(turnText(client, sessionId)).toContain('keeping it as a draft for #changelog');
     } finally {
       client.close();
+    }
+  });
+});
+
+/**
+ * A question that outlives its turn parks the durable run (AiFeatureTestServer
+ * turns durable runs on, over the SQLite journal, with park timers): the client
+ * gets the question, then the `ai.run.parked` metadata frame, and no terminal
+ * frame, not even past the endpoint's 5 second timeout. The client leaves; a
+ * new connection of the same principal (TestPrincipalInterceptor's
+ * X-Test-Principal header) reattaches with the run id (X-Atmosphere-Run-Id),
+ * is replayed the question, answers it, and receives the woken run's reply.
+ */
+test.describe('HumanDesk question that outlives its turn', () => {
+
+  test('the run parks, a reattached connection answers it, and the woken run replies', async () => {
+    test.setTimeout(60_000);
+    const principal = { 'X-Test-Principal': 'alice' };
+    const first = new AiWsClient(server.wsUrl, PARKED_PATH, principal);
+    let second: AiWsClient | undefined;
+    try {
+      await first.connect();
+      first.sendResilient('launch post');
+
+      const asked = await question(first);
+      const requestId = asked.requestId as string;
+      expect(requestId).toMatch(/^hin_[A-Za-z0-9]+$/);
+      const parked = await first.waitForMetadata('ai.run.parked') as { requestId?: string; expiresAt?: string };
+      expect(parked.requestId).toBe(requestId);
+      // The park carries the question's own deadline, 60s out, past the 5s turn.
+      const expiresAt = Date.parse(parked.expiresAt ?? '');
+      expect(expiresAt - Date.now()).toBeGreaterThan(30_000);
+      const runId = await first.waitForMetadata('X-Atmosphere-Run-Id') as string;
+      expect(runId).toBeTruthy();
+
+      // Past the endpoint's timeout: a parked run gets no timeout frame, no end.
+      await new Promise(r => setTimeout(r, 7_000));
+      expect(first.events.filter(e => e.type === 'complete' || e.type === 'error')).toEqual([]);
+      first.close();
+
+      second = new AiWsClient(server.wsUrl, PARKED_PATH, { ...principal, 'X-Atmosphere-Run-Id': runId });
+      await second.connect();
+      // The reattach replays the run, the question it is parked on included.
+      const replayed = await question(second);
+      expect(replayed.requestId).toBe(requestId);
+      expect(second.fullResponse).toContain(PREFACE);
+
+      second.send(`/__approval/${requestId}/respond ${JSON.stringify({ channel: '#launch', publish: true })}`);
+
+      await until(() => second!.fullResponse.includes('publishing to #launch') ? true : undefined,
+        'the woken run\'s reply', 20_000);
+      await second.waitForDone(20_000);
+      // The connection follows the woken run once: its reply and its end are written once.
+      expect(second.fullResponse.split('publishing to #launch').length - 1).toBe(1);
+      expect(second.events.filter(e => e.type === 'complete').length).toBe(1);
+      // Neither a refusal of the answer nor an error of the run.
+      expect(second.events.filter(e => e.type === 'error')).toEqual([]);
+    } finally {
+      first.close();
+      second?.close();
     }
   });
 });

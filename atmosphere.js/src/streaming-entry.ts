@@ -34,4 +34,5 @@ export type {
   SendOptions,
   HumanInputQuestion,
   HumanInputError,
+  RunParked,
 } from './streaming/types';
