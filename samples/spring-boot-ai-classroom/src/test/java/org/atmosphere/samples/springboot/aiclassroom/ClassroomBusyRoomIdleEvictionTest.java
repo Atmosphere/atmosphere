@@ -89,24 +89,38 @@ class ClassroomBusyRoomIdleEvictionTest {
         var silentFrames = new CopyOnWriteArrayList<String>();
         var sseLines = new CopyOnWriteArrayList<String>();
 
-        var heartbeatingSocket = connectWebSocket(heartbeating, heartbeatingFrames);
-        awaitResource(heartbeating);
-        var silentSocket = connectWebSocket(silent, silentFrames);
-        awaitResource(silent);
-        var sseStream = connectSse(sse, sseLines);
-        awaitResource(sse);
-        awaitCount(heartbeatingFrames, f -> f.contains("\"action\":\"join\""), 3, 15);
-
+        var heartbeatFailures = new CopyOnWriteArrayList<Throwable>();
         ScheduledExecutorService clock = Executors.newScheduledThreadPool(2);
+        WebSocket heartbeatingSocket = null;
+        WebSocket silentSocket = null;
+        CompletableFuture<Void> sseStream = null;
         try {
+            // A write no longer refreshes a WebSocket's idle clock, so the
+            // heartbeats and the room's ticks start before anyone else connects:
+            // a slow setup must not evict the heartbeating member before its
+            // first heartbeat, nor the silent one before the room writes to it.
+            var hb = connectWebSocket(heartbeating, heartbeatingFrames);
+            heartbeatingSocket = hb;
             // What atmosphere.js does on its own over WebSocket: send the
             // heartbeat padding the handshake announced (X), well within the timeout.
-            clock.scheduleAtFixedRate(() -> heartbeatingSocket.sendText("X", true),
-                    0, 1_000, TimeUnit.MILLISECONDS);
+            clock.scheduleAtFixedRate(() -> {
+                try {
+                    hb.sendText("X", true).get(1, TimeUnit.SECONDS);
+                } catch (Exception e) {
+                    heartbeatFailures.add(e);
+                }
+            }, 0, 1_000, TimeUnit.MILLISECONDS);
+            awaitResource(heartbeating);
+            awaitCount(heartbeatingFrames, f -> f.contains("\"action\":\"join\""), 1, 15);
             Broadcaster room = framework.getBroadcasterFactory().lookup(ROOM, false);
             assertThat(room).as("the math room's broadcaster").isNotNull();
             clock.scheduleAtFixedRate(() -> room.broadcast(new RawMessage(tick())),
                     0, BROADCAST_EVERY_MILLIS, TimeUnit.MILLISECONDS);
+
+            silentSocket = connectWebSocket(silent, silentFrames);
+            awaitResource(silent);
+            sseStream = connectSse(sse, sseLines);
+            awaitResource(sse);
 
             String silentLeave = leaveOf(silent);
             awaitCount(heartbeatingFrames, f -> f.contains(silentLeave), 1, BUSY_FOR_MILLIS / 1_000 + 5);
@@ -132,11 +146,18 @@ class ClassroomBusyRoomIdleEvictionTest {
             assertThat(heartbeatingFrames)
                     .as("only the silent member left the room")
                     .noneMatch(f -> f.contains(leaveOf(heartbeating)) || f.contains(leaveOf(sse)));
+            assertThat(heartbeatFailures).as("every heartbeat was sent").isEmpty();
         } finally {
             clock.shutdownNow();
-            heartbeatingSocket.abort();
-            silentSocket.abort();
-            sseStream.cancel(true);
+            if (heartbeatingSocket != null) {
+                heartbeatingSocket.abort();
+            }
+            if (silentSocket != null) {
+                silentSocket.abort();
+            }
+            if (sseStream != null) {
+                sseStream.cancel(true);
+            }
         }
     }
 
