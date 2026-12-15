@@ -17,6 +17,7 @@ package org.atmosphere.samples.springboot.aiclassroom;
 
 import org.atmosphere.cpr.AtmosphereFramework;
 import org.atmosphere.cpr.AtmosphereResourceImpl;
+import org.atmosphere.cpr.RawMessage;
 import org.atmosphere.interceptor.HeartbeatInterceptor;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -79,10 +80,23 @@ class ClassroomIdleTimeoutHeartbeatTest {
         var classmateFrames = new CopyOnWriteArrayList<String>();
         var silent = UUID.randomUUID().toString();
         var classmate = connect(UUID.randomUUID().toString(), classmateFrames);
-        var member = connect(silent, new CopyOnWriteArrayList<>());
+        // The client's handshake completes before the server subscribes the
+        // classmate: a member joining earlier is never announced to it.
+        awaitFrame(classmateFrames, "\"action\":\"join\"", 1);
+        var memberFrames = new CopyOnWriteArrayList<String>();
+        var member = connect(silent, memberFrames);
         try {
             var resource = (AtmosphereResourceImpl) awaitResource(silent);
             awaitFrame(classmateFrames, "\"action\":\"join\"", 2);
+
+            // Every broadcast write stamps the connection as active, and the
+            // member's copies of the joins can still be queued after the
+            // classmate has both: drain them with a last write to the member
+            // alone (the broadcaster writes in order), so none restamps it
+            // after the clock is moved back below.
+            var drained = "{\"type\":\"idle-test-drain\",\"id\":\"" + UUID.randomUUID() + "\"}";
+            resource.getBroadcaster().broadcast(new RawMessage(drained), resource);
+            awaitFrame(memberFrames, drained, 1);
 
             // Nothing heard from the member for longer than the idle timeout.
             long maxInactiveMillis = Long.parseLong(framework.getAtmosphereConfig().getInitParameter(MAX_INACTIVE));
