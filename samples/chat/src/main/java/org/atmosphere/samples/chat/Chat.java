@@ -30,14 +30,20 @@ import jakarta.inject.Inject;
 import jakarta.inject.Named;
 import java.io.IOException;
 
+import static org.atmosphere.cpr.ApplicationConfig.CLIENT_HEARTBEAT_INTERVAL_IN_SECONDS;
 import static org.atmosphere.cpr.ApplicationConfig.MAX_INACTIVE;
 
 /**
  * Simple annotated class that demonstrate the power of Atmosphere. This class supports all transports, support
  * message length garantee, heart beat, message cache thanks to the {@link ManagedService}.
  */
+// A connection silent for MAX_INACTIVE ms is closed as dead, and a message the chat
+// writes to a WebSocket does not count as hearing from it: the handshake asks each
+// client for a heartbeat well within that window, so a quiet but live client stays.
 @Config
-@ManagedService(path = "/chat", atmosphereConfig = MAX_INACTIVE + "=120000")
+@ManagedService(path = "/chat", atmosphereConfig = {
+        MAX_INACTIVE + "=120000",
+        CLIENT_HEARTBEAT_INTERVAL_IN_SECONDS + "=30"})
 public class Chat {
     private final Logger logger = LoggerFactory.getLogger(Chat.class);
 

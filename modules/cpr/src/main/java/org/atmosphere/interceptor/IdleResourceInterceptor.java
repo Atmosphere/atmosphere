@@ -37,6 +37,12 @@ import static org.atmosphere.cpr.ApplicationConfig.MAX_INACTIVE;
  * An Interceptor that track idle {@link AtmosphereResource} and close it. This interceptor is useful for
  * tracking disconnected client that aren't detected by the network. A good example is a wireless connection
  * that goes down. In that case Tomcat and Jetty fail to detects the disconnect.
+ * <p>
+ * A WebSocket stays active while the client sends frames: each message and heartbeat passes through
+ * {@link #inspect(AtmosphereResource)}, and a message the server broadcasts to it does not count, so a
+ * half-open WebSocket is closed even when its room keeps broadcasting. SSE, long-polling and streaming
+ * clients send their messages and heartbeats on separate requests, which leave the clock of the connection
+ * the server writes to untouched, so for them a broadcast write counts as activity too.
  *
  * @author Jeanfrancois Arcand
  */

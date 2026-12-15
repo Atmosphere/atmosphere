@@ -17,7 +17,9 @@ A real-time chat application deployed as a standard WAR file. Uses `@ManagedServ
 The entire server is one annotated class:
 
 ```java
-@ManagedService(path = "/chat", atmosphereConfig = MAX_INACTIVE + "=120000")
+@ManagedService(path = "/chat", atmosphereConfig = {
+        MAX_INACTIVE + "=120000",
+        CLIENT_HEARTBEAT_INTERVAL_IN_SECONDS + "=30"})
 public class Chat {
 
     @Inject private BroadcasterFactory factory;
@@ -35,6 +37,12 @@ public class Chat {
     }
 }
 ```
+
+The chat closes a connection it has heard nothing from for two minutes
+(`MAX_INACTIVE=120000`), so a dead peer the network never reports does not stay subscribed.
+A message the chat writes to a WebSocket does not count as hearing from it, so its handshake
+asks every client for a heartbeat every 30 seconds (`CLIENT_HEARTBEAT_INTERVAL_IN_SECONDS=30`),
+which atmosphere.js sends on its own, and a quiet but live tab is never closed.
 
 ### web.xml
 

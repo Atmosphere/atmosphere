@@ -288,6 +288,10 @@ public interface ApplicationConfig {
      * The maximum time, in milliseconds, a connection gets idle or when the WIFI disconnection wasn't detected by the underlying container. This property works with the
      * {@link org.atmosphere.interceptor.IdleResourceInterceptor}, e.g you must install that interceptor in order to use the property.
      * <p/>
+     * A WebSocket counts as active only when the client sends something (a message or a heartbeat): a message the
+     * server writes to it does not, so a half-open WebSocket is closed even in a busy room. For the other transports
+     * a message written to the connection counts too, since their heartbeat travels on a separate request.
+     * <p/>
      * Default: -1 (not enabled)<br>
      * Value: org.atmosphere.cpr.CometSupport.maxInactiveActivity
      */

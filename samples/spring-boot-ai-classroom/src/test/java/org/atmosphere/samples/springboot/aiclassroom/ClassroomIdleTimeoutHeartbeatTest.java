@@ -89,11 +89,12 @@ class ClassroomIdleTimeoutHeartbeatTest {
             var resource = (AtmosphereResourceImpl) awaitResource(silent);
             awaitFrame(classmateFrames, "\"action\":\"join\"", 2);
 
-            // Every broadcast write stamps the connection as active, and the
-            // member's copies of the joins can still be queued after the
+            // The member's copies of the joins can still be queued after the
             // classmate has both: drain them with a last write to the member
-            // alone (the broadcaster writes in order), so none restamps it
-            // after the clock is moved back below.
+            // alone (the broadcaster writes in order) before the clock is moved
+            // back below. A write to a WebSocket no longer refreshes its idle
+            // clock (ClassroomBusyRoomIdleEvictionTest), so the drain only
+            // keeps this test independent of that rule.
             var drained = "{\"type\":\"idle-test-drain\",\"id\":\"" + UUID.randomUUID() + "\"}";
             resource.getBroadcaster().broadcast(new RawMessage(drained), resource);
             awaitFrame(memberFrames, drained, 1);
