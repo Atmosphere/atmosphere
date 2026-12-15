@@ -62,6 +62,15 @@ concurrency:
 
 env:
   MAVEN_OPTS: '-Xmx2g'
+  # Resolve Maven Central through Google's mirror (.github/maven-settings.xml):
+  # Central answers 429 to GitHub-hosted runners, which failed versions:set and
+  # the reactor builds of a release. -gs, not the -s of the CI workflows: it is
+  # read as the global settings and merged with ~/.m2/settings.xml, which keeps
+  # the servers setup-java (central, gpg.passphrase) and the GitHub Packages job
+  # write there. The mirror is for resolution only: the artifacts are staged to a
+  # file:// repository and JReleaser publishes them to Central.
+  MAVEN_ARGS: -gs ${{ github.workspace }}/.github/maven-settings.xml
+  MVNW_REPOURL: https://maven-central.storage-download.googleapis.com/maven2
   # Same pin as release-4x.yml; see the reason there.
   JRELEASER_VERSION: '1.24.0'
 
@@ -494,7 +503,12 @@ jobs:
       # downstream publish jobs and strand a partial release (the 4.0.52
       # failure mode); it turns the run red for the operator instead.
       # Generous retries absorb repo1.maven.org sync lag after the
-      # JReleaser upload.
+      # JReleaser upload. Only a 404 fails a claim (exit 1); a 429/5xx that
+      # outlasts the retries (Retry-After honoured) ends INCONCLUSIVE with
+      # exit 3: nothing was found missing, the claims were not checked,
+      # rerun this job once Central stops throttling. Worst case while
+      # throttled: about 35 min per artifact (backoff 30, 60, then 120 s,
+      # the default CENTRAL_MAX_DELAY).
       run: |
         CENTRAL_ATTEMPTS=20 CENTRAL_DELAY=30 \
           ./scripts/validate-blog-claims.sh --artifacts-only "${{ inputs.release_version }}"
