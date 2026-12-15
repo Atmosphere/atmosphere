@@ -473,7 +473,10 @@ jobs:
       # downstream publish jobs and strand a partial release (the 4.0.52
       # failure mode); it turns the run red for the operator instead.
       # Generous retries absorb repo1.maven.org sync lag after the
-      # JReleaser upload.
+      # JReleaser upload. Only a 404 fails a claim (exit 1); a 429/5xx that
+      # outlasts the retries (Retry-After honoured) ends INCONCLUSIVE with
+      # exit 3: nothing was found missing, the claims were not checked,
+      # rerun this job once Central stops throttling.
       run: |
         CENTRAL_ATTEMPTS=20 CENTRAL_DELAY=30 \
           ./scripts/validate-blog-claims.sh --artifacts-only "${{ inputs.release_version }}"

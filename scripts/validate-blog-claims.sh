@@ -13,7 +13,12 @@
 #      rejected outright for the same reason.
 #   2. Artifact half: for each "artifacts" GAV, HTTP-check the Maven
 #      Central pom at the version derived from the tag name
-#      (atmosphere-4.0.60 -> 4.0.60) and require HTTP 200.
+#      (atmosphere-4.0.60 -> 4.0.60) and require HTTP 200. Only a 404
+#      that outlasts the retries (publish-propagation lag) counts as "not on
+#      Central". A 429, a 5xx or a connection failure is Central not
+#      answering, not an answer: it is retried with backoff (Retry-After
+#      honoured, capped), and if Central still has not answered when the
+#      attempts run out the claim is INCONCLUSIVE, never PASS or FAIL.
 #
 # WHY THIS EXISTS: the Atmosphere-4 blog was audited claim-by-claim against
 # MAIN and passed, while the released artifact (4.0.59) lacked ~10
@@ -35,9 +40,21 @@
 #   ./scripts/validate-blog-claims.sh --artifacts-only 4.0.60  # Central existence half only (post-publish)
 #   ./scripts/validate-blog-claims.sh --manifest FILE ...   # alternate manifest
 #
+# Exit status:
+#   0  every checked claim verified
+#   1  at least one claim FAILED (evidence missing, or an artifact 404s)
+#   2  usage or configuration error
+#   3  no claim failed, but at least one is INCONCLUSIVE: Central kept
+#      answering 429/5xx or could not be reached, so the claim was NOT
+#      checked. Rerun the job once Central stops throttling.
+#
 # Environment:
-#   CENTRAL_ATTEMPTS (default 3)  — HTTP attempts per artifact
-#   CENTRAL_DELAY    (default 5)  — seconds between attempts
+#   CENTRAL_ATTEMPTS  (default 3)   — HTTP attempts per artifact
+#   CENTRAL_DELAY     (default 5)   — seconds between attempts after a 404, and
+#                                     the first backoff step after a 429/5xx/000
+#                                     that carries no usable Retry-After
+#   CENTRAL_MAX_DELAY (default 120) — cap on any single wait (Retry-After or
+#                                     doubled backoff)
 #
 # COVERAGE BOUNDS (no silent caps — what this gate does NOT check):
 #   - Only claims listed in the manifest are validated; blog prose not in
@@ -59,6 +76,7 @@ ARTIFACTS_ONLY=0
 ARTIFACTS_VERSION=""
 CENTRAL_ATTEMPTS="${CENTRAL_ATTEMPTS:-3}"
 CENTRAL_DELAY="${CENTRAL_DELAY:-5}"
+CENTRAL_MAX_DELAY="${CENTRAL_MAX_DELAY:-120}"
 
 usage() { grep '^#' "$0" | sed 's/^# \{0,1\}//'; }
 
@@ -152,19 +170,46 @@ check_evidence() { # $1=path $2=symbol -> prints failure reason, returns 1 on fa
   return 0
 }
 
-check_artifact() { # $1=gav -> prints failure reason, returns 1 on failure
-  local gav="$1" group artifact url code attempt
+# Prints the reason when the artifact is not verified. Returns 0 on HTTP 200,
+# 1 when the last answer is a 404 (not on Central), 3 when Central never gave
+# an answer (429, 5xx, connection failure, anything else): INCONCLUSIVE.
+check_artifact() { # $1=gav
+  local gav="$1" group artifact url code attempt headers retry_after wait backoff
   group="${gav%%:*}"
   artifact="${gav#*:}"
   url="https://repo1.maven.org/maven2/${group//./\/}/${artifact}/${VERSION}/${artifact}-${VERSION}.pom"
+  headers="$(mktemp)"
   code="000"
+  backoff="$CENTRAL_DELAY"
   for attempt in $(seq 1 "$CENTRAL_ATTEMPTS"); do
-    code="$(curl -sI -o /dev/null -w '%{http_code}' --max-time 20 "$url" || echo "000")"
-    [ "$code" = "200" ] && return 0
-    [ "$attempt" -lt "$CENTRAL_ATTEMPTS" ] && sleep "$CENTRAL_DELAY"
+    : > "$headers"
+    code="$(curl -sI -o /dev/null -D "$headers" -w '%{http_code}' --max-time 20 "$url")" || code="000"
+    [ "$code" = "200" ] && { rm -f "$headers"; return 0; }
+    [ "$attempt" -lt "$CENTRAL_ATTEMPTS" ] || break
+    if [ "$code" = "404" ]; then
+      # Publish-propagation lag after a fresh release: poll at a fixed pace.
+      wait="$CENTRAL_DELAY"
+    else
+      # Throttled or failing: honour a delta-seconds Retry-After, else back off.
+      retry_after="$(tr -d '\r' < "$headers" | awk -F: 'tolower($1) == "retry-after" { v = $2 } END { gsub(/[[:space:]]/, "", v); print v }')"
+      if [[ "$retry_after" =~ ^[0-9]+$ ]]; then
+        wait="$retry_after"
+      else
+        wait="$backoff"
+        backoff=$((backoff * 2))
+        [ "$backoff" -gt "$CENTRAL_MAX_DELAY" ] && backoff="$CENTRAL_MAX_DELAY"
+      fi
+    fi
+    [ "$wait" -gt "$CENTRAL_MAX_DELAY" ] && wait="$CENTRAL_MAX_DELAY"
+    sleep "$wait"
   done
-  echo "artifact not on Maven Central (HTTP $code): $gav:$VERSION ($url)"
-  return 1
+  rm -f "$headers"
+  if [ "$code" = "404" ]; then
+    echo "artifact not on Maven Central (HTTP 404): $gav:$VERSION ($url)"
+    return 1
+  fi
+  echo "INCONCLUSIVE — Maven Central did not answer in $CENTRAL_ATTEMPTS attempts (last HTTP $code): $gav:$VERSION ($url)"
+  return 3
 }
 
 echo "== validate-blog-claims =="
@@ -183,10 +228,12 @@ echo
 
 total=0
 failed=0
+inconclusive=0
 skipped=0
 current_id=""
 current_claim=""
 current_failures=""
+current_unknown=""
 current_checked=0
 
 flush_claim() {
@@ -199,12 +246,16 @@ flush_claim() {
     return 0
   fi
   total=$((total + 1))
-  if [ -z "$current_failures" ]; then
-    echo "[PASS] $current_id — $current_claim"
-  else
+  if [ -n "$current_failures" ]; then
     failed=$((failed + 1))
     echo "[FAIL] $current_id — $current_claim"
     printf '%s' "$current_failures"
+  elif [ -n "$current_unknown" ]; then
+    inconclusive=$((inconclusive + 1))
+    echo "[INCONCLUSIVE] $current_id — $current_claim"
+    printf '%s' "$current_unknown"
+  else
+    echo "[PASS] $current_id — $current_claim"
   fi
 }
 
@@ -215,6 +266,7 @@ while IFS=$'\t' read -r kind cid f1 f2; do
       current_id="$cid"
       current_claim="$f1"
       current_failures=""
+      current_unknown=""
       current_checked=0
       ;;
     E)
@@ -229,9 +281,13 @@ while IFS=$'\t' read -r kind cid f1 f2; do
         continue
       fi
       current_checked=$((current_checked + 1))
-      if ! reason="$(check_artifact "$f1")"; then
-        current_failures="${current_failures}       - ${reason}"$'\n'
-      fi
+      rc=0
+      reason="$(check_artifact "$f1")" || rc=$?
+      case "$rc" in
+        0) ;;
+        3) current_unknown="${current_unknown}       - ${reason}"$'\n' ;;
+        *) current_failures="${current_failures}       - ${reason}"$'\n' ;;
+      esac
       ;;
   esac
 done <<< "$records"
@@ -243,7 +299,14 @@ if [ "$skipped" -gt 0 ]; then
 fi
 if [ "$failed" -gt 0 ]; then
   echo "RESULT: $failed of $total checked claims FAILED against ${ARTIFACTS_VERSION:-$REF}."
+  [ "$inconclusive" -gt 0 ] && echo "        ($inconclusive more INCONCLUSIVE: Maven Central did not answer.)"
   echo "Do NOT promote/publish the blog until every claim passes against the cut release tag."
   exit 1
+fi
+if [ "$inconclusive" -gt 0 ]; then
+  echo "RESULT: INCONCLUSIVE — $inconclusive of $total checked claims could NOT be verified against ${ARTIFACTS_VERSION:-$REF}:"
+  echo "        Maven Central throttled (429), failed (5xx) or was unreachable; no artifact was found missing."
+  echo "Rerun this check once Central answers. Do NOT promote/publish the blog until it passes."
+  exit 3
 fi
 echo "RESULT: all $total checked claims verified against ${ARTIFACTS_VERSION:-$REF}."

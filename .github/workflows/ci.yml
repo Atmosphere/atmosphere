@@ -141,6 +141,12 @@ jobs:
     - name: Verify the release checksum file verifies from a download directory
       run: ./scripts/test-release-checksum.sh
 
+    # The release's "Verify blog-claim artifacts on Central" job once failed a
+    # claim on HTTP 429 while the pom was published. Only a 404 means missing;
+    # a throttle that outlasts the retries must end INCONCLUSIVE (exit 3).
+    - name: Verify the blog-claim Central check retries throttling and reports inconclusive
+      run: ./scripts/test-validate-blog-claims.sh
+
     # /?token=admin must open the Console with its token: a sample root that
     # redirects without the query string lands on the Console signed out.
     - name: Verify every sample root redirect keeps the query string
