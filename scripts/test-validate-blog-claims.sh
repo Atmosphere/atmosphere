@@ -23,7 +23,8 @@
 #
 #   429, 429, 200          -> PASS, exit 0
 #   429 forever            -> INCONCLUSIVE, exit 3, every attempt used
-#   Retry-After: 7         -> the wait is 7 s; a huge Retry-After is capped
+#   Retry-After: 7         -> the wait is 7 s; a huge Retry-After is capped,
+#                             an absurd one ignored, 0 still waits CENTRAL_DELAY
 #   503 / no answer, 200   -> retried, PASS
 #   404 forever            -> FAIL, exit 1 (the gate still bites)
 #   404, 200               -> PASS (publish-propagation lag)
@@ -131,9 +132,12 @@ expect "429 with no Retry-After backs off 5 10 20 (got '$SLEEPS')" '[ "$SLEEPS" 
 run_case retry-after "a=429 7,429 7,200"
 expect "Retry-After: 7 is honoured (waits '$SLEEPS', exit $RC)" '[ "$RC" -eq 0 ] && [ "$SLEEPS" = "7 7" ]'
 
-run_case retry-after-capped "a=503 3600,200"
-expect "a Retry-After over CENTRAL_MAX_DELAY is capped at 60 (waits '$SLEEPS', exit $RC)" \
-  '[ "$RC" -eq 0 ] && [ "$SLEEPS" = "60" ]'
+run_case retry-after-capped "a=503 3600,503 99999999999999999999,200"
+expect "a Retry-After over CENTRAL_MAX_DELAY is capped at 60, an absurd one ignored (waits '$SLEEPS', exit $RC)" \
+  '[ "$RC" -eq 0 ] && [ "$SLEEPS" = "60 5" ]'
+
+run_case retry-after-zero "a=429 0,200"
+expect "Retry-After: 0 still waits CENTRAL_DELAY (waits '$SLEEPS', exit $RC)" '[ "$RC" -eq 0 ] && [ "$SLEEPS" = "5" ]'
 
 run_case unreachable-then-ok "a=000,502,200"
 expect "no answer then 502 then 200 passes (exit $RC, $CURLS curls)" '[ "$RC" -eq 0 ] && [ "$CURLS" = "3" ]'
@@ -149,7 +153,7 @@ expect "404 then 200 passes (exit $RC)" '[ "$RC" -eq 0 ]'
 
 run_case mixed "a=404" "b=429"
 expect "a missing artifact beside a throttled one fails with exit 1 (exit $RC)" \
-  '[ "$RC" -eq 1 ] && has "^\[FAIL\] mixed"'
+  '[ "$RC" -eq 1 ] && has "^\[FAIL\] mixed" && has "INCONCLUSIVE .*org.example:b"'
 
 if [ "$failures" -ne 0 ]; then
   echo "test-validate-blog-claims: $failures failure(s)"

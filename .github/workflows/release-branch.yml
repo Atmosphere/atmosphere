@@ -497,7 +497,9 @@ jobs:
       # JReleaser upload. Only a 404 fails a claim (exit 1); a 429/5xx that
       # outlasts the retries (Retry-After honoured) ends INCONCLUSIVE with
       # exit 3: nothing was found missing, the claims were not checked,
-      # rerun this job once Central stops throttling.
+      # rerun this job once Central stops throttling. Worst case while
+      # throttled: about 35 min per artifact (backoff 30, 60, then 120 s,
+      # the default CENTRAL_MAX_DELAY).
       run: |
         CENTRAL_ATTEMPTS=20 CENTRAL_DELAY=30 \
           ./scripts/validate-blog-claims.sh --artifacts-only "${{ inputs.release_version }}"

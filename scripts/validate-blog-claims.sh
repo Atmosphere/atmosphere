@@ -190,10 +190,13 @@ check_artifact() { # $1=gav
       # Publish-propagation lag after a fresh release: poll at a fixed pace.
       wait="$CENTRAL_DELAY"
     else
-      # Throttled or failing: honour a delta-seconds Retry-After, else back off.
+      # Throttled or failing: honour a delta-seconds Retry-After (never below
+      # CENTRAL_DELAY, so a "Retry-After: 0" cannot burn the budget), else
+      # back off.
       retry_after="$(tr -d '\r' < "$headers" | awk -F: 'tolower($1) == "retry-after" { v = $2 } END { gsub(/[[:space:]]/, "", v); print v }')"
-      if [[ "$retry_after" =~ ^[0-9]+$ ]]; then
-        wait="$retry_after"
+      if [[ "$retry_after" =~ ^[0-9]{1,6}$ ]]; then
+        wait=$((10#$retry_after))
+        [ "$wait" -lt "$CENTRAL_DELAY" ] && wait="$CENTRAL_DELAY"
       else
         wait="$backoff"
         backoff=$((backoff * 2))
@@ -249,7 +252,7 @@ flush_claim() {
   if [ -n "$current_failures" ]; then
     failed=$((failed + 1))
     echo "[FAIL] $current_id — $current_claim"
-    printf '%s' "$current_failures"
+    printf '%s%s' "$current_failures" "$current_unknown"
   elif [ -n "$current_unknown" ]; then
     inconclusive=$((inconclusive + 1))
     echo "[INCONCLUSIVE] $current_id — $current_claim"
