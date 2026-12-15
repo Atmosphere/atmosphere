@@ -592,14 +592,16 @@ in-memory journal and logs that the deployment is **not** crash-durable
 (Spring bean / CDI bean) for crash survival, or keep `journal=memory` for
 same-process idempotency only.
 
-Both bundled journals also implement two optional `EffectJournal` methods:
+Both bundled journals also implement three optional `EffectJournal` methods:
 `commitIfPending` commits a step only if it is not committed already, as one
 atomic step (one conditional `UPDATE` in SQLite), and `pendingSteps(kind, limit,
-cursor)` pages through the pending steps of one kind in runs not marked terminal
-(at most 500 per page). A custom journal that does not override them reports
-`false` from `supportsCommitIfPending()` and `listsPendingSteps()`, and the
-methods throw `UnsupportedOperationException` rather than emulate the check with
-a lookup followed by a commit.
+cursor)` and `committedSteps(kind, limit, cursor)` page through the pending, or
+the committed, steps of one kind in runs not marked terminal (at most 500 per
+page; SQLite reads them through partial indexes, the committed ones for the
+human-input kind only). A custom journal that does not override them reports
+`false` from `supportsCommitIfPending()`, `listsPendingSteps()` and
+`listsCommittedSteps()`, and the methods throw `UnsupportedOperationException`
+rather than emulate the check with a lookup followed by a commit.
 
 **How it works.** When enabled, `DurableRunSpine` installs a per-run scope (a
 single-writer lease + the journal binding) on the live endpoint run path *before*
@@ -742,9 +744,9 @@ that run, not to a step already committed.
 - Each new step, and the end of each step, renews the run's lease
   (`DurableRunContext.renewLease`, which extends only a lease the drive still
   holds and never takes back a free one; the in-memory and SQLite journals
-  implement `EffectJournal.renewLease` as an atomic test-and-extend, while a
-  custom journal that does not override it falls back to `claimLease`, which
-  takes a free lease back). So does the drive itself while it lives: a virtual
+  implement `EffectJournal.renewLease` as an atomic test-and-extend and say so
+  with `renewsLeaseAtomically()`, while a custom journal that does not override
+  it falls back to `claimLease`, which takes a free lease back). So does the drive itself while it lives: a virtual
   thread per drive renews the lease every third of `leaseTtl`, so a drive
   blocked in one step (a long tool or agent call, an approval wait) is not
   taken over by a resume. The renewal stops when the drive ends
@@ -2108,7 +2110,10 @@ public void onPrompt(String message, StreamingSession session, HumanDesk desk) {
   it alone (the wait writes nothing; the question's deadline bounds it), and the
   idle clock restarts when it ends. Every ending removes the question. A question
   the turn has no time left to show (its deadline less two seconds already passed)
-  expires at once, unshown.
+  expires at once, unshown, and so does one asked by a turn that already ended
+  (completed, failed, timed out or handed off, asked from a thread the turn left
+  behind): no card is shown and nothing waits. An expiry nobody saw is not recorded
+  in a durable run, so a resume with time left asks the question.
 - **Bounds.** Each application holds at most 10,000 waiting questions
   (`HumanInputs.of(config)`); one over that throws `RejectedExecutionException`.
   The application's shutdown withdraws what waits.
@@ -2143,13 +2148,204 @@ public void onPrompt(String message, StreamingSession session, HumanDesk desk) {
   reason; it is stored as the effect journal stores every payload (the bundled
   SQLite journal encrypts it when `durable-runs.encryption-key` is set and stores
   it in clear otherwise, see *Encryption at rest* under *Durable Agent Runs*).
-- **Not covered.** A question is live only: it holds its turn's thread and the
-  run's lease while it waits, and cannot outlive the turn's deadline (a run is not
-  parked and released while it waits). Questions on A2A, AG-UI and in-process
+- **Not covered.** A question that does not park (see *Parked runs* below) is
+  live: it holds its turn's thread and the run's lease while it waits, and cannot
+  outlive the turn's deadline. Questions on A2A, AG-UI and in-process
   pipeline turns are not recorded for durable runs, A2A and AG-UI answers carry
   no principal, so they answer anonymous
   pipeline questions only, answers sent on a channel are dropped, and an answer
   that reaches another node than the one whose turn asked is not delivered.
+
+### Parked runs
+
+A question that outlives its turn can park its durable run instead of holding a
+thread: the run's state stays in the effect journal, the turn's thread and the
+run's lease are given back, and the question stays answerable with nothing
+waiting on it.
+
+- **When a run parks.** A `HumanDesk.ask` from a `@Prompt` body on `@AiEndpoint`
+  parks at once when its timeout reaches past the turn's deadline less two
+  seconds, and every one of these holds; otherwise the question waits live, as
+  above:
+  - the application has park timers installed (`DurableRuns.installParkTimers`)
+    whose timer service is running (started, not closed), and room for one more
+    parked run;
+  - the turn has not ended (timed out) already;
+  - durable runs are on for the application, over a journal that survives a
+    restart, lists pending and committed steps, commits atomically
+    (`commitIfPending`) and renews a lease without taking a free one
+    (`renewsLeaseAtomically()`); the
+    bundled SQLite journal does, the in-memory one does not;
+  - the run's principal is resolved and not anonymous;
+  - the run's prompt is recorded, so a later drive can run the body again (a
+    prompt over the seed's bound is not);
+  - the desk was bound for the `@Prompt` parameter and is used on that body's own
+    thread (`via(...)`, another thread, an `ask_human` tool call and a pipeline
+    turn never park);
+  - the turn is a durable drive of its own: not a resume that re-drives a
+    crashed run, not a run handed off from another endpoint, not a room's run
+    (`broadcastReply`).
+- **How it parks, in order.** The question's step is recorded pending, the
+  question's timer is armed (kind `human-input-park`, id
+  `human-input-park/<runId>`, at the question's own deadline), the question is
+  registered as parked, and a park record (its request id and deadline) is
+  committed to the journal, all while the run's lease is held. A step that
+  fails undoes the ones before it and the question waits live. Then the client
+  receives the `human-input-required` card and an `ai.run.parked` metadata frame
+  (`{"requestId":...,"expiresAt":"<ISO-8601>"}`), the turn's session leaves the
+  connection and run maps and closes its session-scoped resources, the body
+  unwinds, and the drive gives the lease back without ending the run: no
+  terminal frame, no error, the run's handle and its replay buffer stay open.
+- **A body that goes on.** The park unwinds the body with an `Error`
+  (`HumanInputParked`) so an ordinary `catch (Exception e)` does not stop it.
+  A body that catches it anyway reaches nothing: what it sends is dropped,
+  a model call, a handoff or another question throws the park again, the
+  journal refuses its writes, and its return neither completes nor fails the
+  run. A body still running when the endpoint's timeout hits is interrupted and
+  its drive is ended by the watchdog (logged at ERROR); a parked run outlives the
+  endpoint's timeout with no timeout frame.
+- **Disconnects and shutdown.** A client leaving withdraws nothing: the question
+  stays parked, its step pending and its timer armed, and the conversation memory
+  the run uses is kept. The application's shutdown drops its parked questions
+  without ending them (nothing is told `Withdrawn`, nothing is marked failed), so
+  the journal and the timer still hold the park.
+- **Bounds.** Each application parks at most 256 runs; the init parameter
+  `org.atmosphere.ai.human.maxParkedRuns` sets another bound, and `0` turns parking
+  off for new questions. When the bound is reached the question waits live, with
+  a WARN at most once a minute. A run that parked before (found after a restart,
+  or woken) parks again on its question whatever the bound, so turning parking
+  off does not expire a question that is already parked.
+- **Answering a parked question.** The answer is recorded on the answering
+  thread before it is acknowledged: the run's lease is claimed and the answer
+  committed to the question's pending step (`commitIfPending`), then the
+  question ends. While the drive that parks the run still holds its lease, the
+  answer renews that lease instead of claiming one of its own, so it never
+  leaves a lease behind nor gives back the drive's (parking needs a journal
+  whose `renewLease` is an atomic test-and-extend, see above). A sender then receives no
+  error on success, or an `error` frame (`recoverable: true`) with code `BUSY`
+  when the run's journal or lease could not be had now (including the instant
+  between the parking drive giving its lease back and the run reading as
+  parked), or while another answer, the expiry or a cancel of the question is
+  being recorded: nothing was recorded, so the same answer can be sent again. Once another answer, the expiry or a cancel ended the question,
+  it is no longer pending on the node, and an answer to it is ignored like an
+  answer to an unknown question (no frame), as it is after a restart until the
+  run is restored; `ALREADY_ANSWERED` comes back only while the question is
+  still pending here although it ended: the journal recorded another ending
+  first (its expiry, or an answer recorded elsewhere), or its run is already
+  being driven on. Who may answer is checked
+  as for a live question. When the run's owner answered, the connection follows
+  the woken run as a reattach by its id does; a reviewer who answered does not.
+- **Waking.** Once its question ended, the run wakes on the node that holds it:
+  the endpoint drives the `@Prompt` body again from its top, on its own
+  virtual thread, with no client connected, into the run its first drive
+  registered (its run id, its replay buffer, its execution handle). The body
+  reads back from the journal what its first drive recorded (completed model
+  turns, tool calls, the answer) instead of making those calls again; a model
+  turn that had not completed when the question was asked is not recorded, and
+  is called again. What the body sends before it reaches the answered question
+  again is dropped: its client was sent it by the first drive. Then its frames reach the run's buffer, and every client
+  following the run. A body that asks another question parks the run again,
+  in the place it holds. The drive has the endpoint's sessions, memory,
+  guardrails, interceptors and timeout, and the request attributes of the run's
+  first drive that are plain values (text, numbers, flags), never the caller's
+  roles (`ai.userRoles`): a role check in a woken drive fails closed. At most
+  16 drives of woken runs run at once per application; the others wait for a
+  place. A wake refused because another owner holds the run's lease (a process
+  that died holding it keeps it until its time to live runs out) is not a failed
+  start: the run waits on its timer, armed for the lease's time to live (between
+  5 seconds and 10 minutes), however many times that happens. So is a wake
+  whose endpoint is not deployed here. A run parked under an endpoint that is
+  destroyed stays registered (a client reattaching still finds its question),
+  and the endpoint deployed next at the same path in the application drives it
+  on when it wakes, into the run its first drive registered, which its clients
+  follow.
+- **Expiry.** A question's timer fires at its deadline. Handled off the timer
+  service's thread (at most 64 at once per application, the others armed again
+  5 seconds later): a question still pending past its deadline is answered
+  `Expired` at that deadline, recorded the same way, and the run wakes. A
+  timer that fires early is armed again for the deadline. A timer that fires
+  when nothing here can wake the run (no endpoint deployed for it, durable runs
+  off, the run being driven) is armed again 5 seconds later, doubling up to 10
+  minutes. The timer is kept until the run ends or parks on another question,
+  so a wake lost with its node is found again by it.
+- **Restart and other nodes.** When park timers are installed and when an
+  endpoint registers, then every 5 minutes, the application pages the journal's
+  pending human-input steps (500 at a time) and, for each run parked on one that
+  this node does not hold and an endpoint here can drive, arms the question's
+  timer again and, if its deadline is still ahead, drives the body until it
+  parks again on the same question, now answerable here. A question whose
+  deadline passed while no node held its run is expired by its timer. The same
+  pass pages the committed human-input steps of runs not finished, so a run
+  whose question was answered or expired but that was never driven on (its node
+  lost between the commit and the wake, or its timer lost) is driven on from the
+  journal, which replays the question's ending, and its timer is armed again; a
+  run is driven on only when its last park says so, not for the answer of an
+  earlier question it parked on. A host that rebuilds its run registry after a restart can leave
+  out a run `DurableRuns.of(config).parkedInJournal(runId)` reports parked: its
+  wake restores it.
+- **Reattaching.** A client that reattaches to a parked run, by reconnecting
+  with its run id, is replayed the run's frames including the question's
+  `human-input-required` card, although no thread waits on it; once the
+  question is answered, a reattach no longer shows it.
+- **Resume.** A parked run is not resumed by its owner's reconnect or by an
+  operator's `atmosphere_resume_run`: both decline it before its lease is
+  claimed, and only its question's end wakes it. A reconnect by anyone but
+  the run's principal is refused, as for any run, and changes nothing. A run declined so that this
+  node does not hold is handled as if its timer fired then, in case the timer
+  was lost: a run whose question ended is driven on, one still waiting is
+  restored here with its timer armed at its deadline, and one whose deadline
+  passed is expired. What cannot be done then (the run held or its lease
+  taken elsewhere, no place to handle it) is left to its timer as it was
+  armed: a declined resume never arms it later.
+- **Ending without an answer.** An operator ends a parked run with the admin
+  tool `atmosphere_cancel_parked_run` (or `DurableRuns.of(config).parkWakes()
+  .cancel(runId)`): its question's step and the run are recorded failed, its
+  timer is cancelled, and the run ends with a `cancelled` frame. A run whose
+  timer kept firing for 24 hours with nothing here to wake it (its re-arms add
+  up to that long), once 24 hours past its question's deadline, or whose wake
+  failed to start 3 times, is ended failed the same way with an `error` frame
+  (logged at ERROR). An outage, however long, gives nothing up by itself: on
+  the first fire after it, a run whose question was answered is driven on, and
+  a question whose deadline passed is expired at that deadline and its run
+  driven on. A give-up that cannot be recorded (its lease taken, the journal
+  failing) leaves the run parked with its timer armed to try again.
+- **Admin tools.** `atmosphere-admin` registers, on its authorizer-gated
+  surface, `atmosphere_list_parked_runs` (the runs this node holds parked),
+  `atmosphere_run_output` (a run's frames from its replay buffer, at most
+  64 KiB) and `atmosphere_cancel_parked_run`; see its README.
+- **Wiring.** No host installs park timers, so no run parks unless the
+  application installs them itself (Spring Boot and Quarkus do not yet). Over
+  `atmosphere-checkpoint`'s durable timers:
+
+  ```java
+  var store = new SqliteDurableTimerStore(path);
+  var timers = new DurableTimerService(store);
+  var parkTimers = new DurableParkTimers(timers);   // before timers.start()
+  DurableRuns.of(config).installParkTimers(parkTimers);
+  timers.start();
+  // on shutdown
+  DurableRuns.of(config).uninstallParkTimers(parkTimers);
+  timers.close();
+  store.close();
+  ```
+
+  Installing the timers also installs what answers parked questions and wakes
+  their runs; uninstalling them removes it. Each application needs a
+  `DurableTimerService` of its own: a second `DurableParkTimers` over the same
+  service throws `IllegalStateException`, as that service routes every
+  `human-input-park` fire to one of them. `DurableParkTimers` keeps one timer
+  per parked run in the service's store, so a timer armed before a restart
+  fires after it; one that fires before a handler is installed, or whose
+  handler throws, is armed again 5 seconds later. It closes nothing; the code
+  that built the store and the service closes them.
+- **Limitations.** A woken run is driven only on the node that holds it; an
+  answer sent to another node is not delivered (it is recorded there only once
+  that node restores the run). A run woken after a crash between its end being
+  recorded and its timer being cancelled may have its body driven once more in
+  replay, writing nothing new to its journal. A body that takes another path
+  on its wake (it reads something that changed) and neither reaches the
+  answered question again nor asks another one has what it sends dropped up to
+  its end; its `complete` or `error` still reaches the run.
 
 ### The model asks: `ask_human`
 

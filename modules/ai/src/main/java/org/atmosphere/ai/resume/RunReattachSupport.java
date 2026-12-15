@@ -663,8 +663,10 @@ public final class RunReattachSupport {
             }
             if (HUMAN_INPUT_REQUIRED.equals(event.type())
                     && !org.atmosphere.ai.AiStreamingSession.humanInputPending(handle.runId(),
-                            data.path("requestId").asString())) {
+                            data.path("requestId").asString())
+                    && !data.path("requestId").asString().equals(handle.replayBuffer().parkedOn())) {
                 // Answered, expired or withdrawn: no question to answer any more.
+                // A run parked on it has no session waiting, and still asks it.
                 return null;
             }
             var node = REPLAY_JSON.createObjectNode();

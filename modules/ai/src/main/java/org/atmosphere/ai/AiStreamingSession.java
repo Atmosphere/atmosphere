@@ -312,6 +312,22 @@ public class AiStreamingSession implements StreamingSession {
      */
     private volatile String runPrincipal;
     /**
+     * Where this turn's run may park on a human's question: set by the
+     * endpoint for a drive it can park (a first drive, or the wake or restore
+     * drive of a run that parked), {@code null} otherwise (a pipeline, a room,
+     * a handoff, a crash resume's re-drive).
+     */
+    private volatile org.atmosphere.ai.resume.ParkSite parkSite;
+    /** Set once the run parked: what the turn would still send is dropped. */
+    private volatile boolean parked;
+    /**
+     * The question whose answer woke this drive of a parked run: until its
+     * body reaches that question again, what it sends repeats what the run's
+     * client was sent before the question, and is dropped. {@code null}
+     * when nothing is muted.
+     */
+    private volatile String mutedUntil;
+    /**
      * What waits inside this turn for its cancel ({@code HumanDesk} questions):
      * told the reason of a cancel that ends the turn. Removed by the waiter
      * when its wait ends; bounded by the waits in progress.
@@ -991,6 +1007,117 @@ public class AiStreamingSession implements StreamingSession {
     /** The principal declared by {@link #setRunPrincipal}, if any. */
     public java.util.Optional<String> runPrincipal() {
         return java.util.Optional.ofNullable(runPrincipal);
+    }
+
+    /**
+     * Let the run of this turn park on a human's question that outlives the
+     * turn ({@code HumanDesk}), at {@code site}. Only the endpoint calls it,
+     * for a drive of a durable run that may park (its first drive, or the
+     * wake or restore drive of a run that parked) whose {@code @Prompt}
+     * method it dispatches itself; a session it was not called on never parks.
+     *
+     * @param site where the run parks
+     */
+    public void allowParking(org.atmosphere.ai.resume.ParkSite site) {
+        this.parkSite = java.util.Objects.requireNonNull(site, "site");
+    }
+
+    /** Where the run of this turn may park, when the endpoint allowed it ({@link #allowParking}). */
+    public java.util.Optional<org.atmosphere.ai.resume.ParkSite> parkSite() {
+        return java.util.Optional.ofNullable(parkSite);
+    }
+
+    /**
+     * The run of this turn parked on a human's question: from now on what the
+     * turn sends, emits or ends with is dropped, and a model call it starts
+     * ({@link #stream}) or a handoff throws
+     * {@link org.atmosphere.ai.human.HumanInputParked}. Sticky. The run's
+     * replay buffer is left open: the run is not over.
+     */
+    public void enterParked() {
+        parked = true;
+    }
+
+    /** Whether the run of this turn parked ({@link #enterParked}). */
+    public boolean isParked() {
+        return parked;
+    }
+
+    /**
+     * Whether this turn ended: it completed, failed, was handed off, timed
+     * out, or parked. Its deadline is gone with it
+     * ({@link #turnDeadline()} is empty), so this, not the deadline, tells a
+     * turn that ended from one that never had a deadline.
+     */
+    public boolean isTurnEnded() {
+        return terminated.get();
+    }
+
+    /**
+     * The parked turn leaves every place a live turn is reached through: its
+     * connections, its run id and its deadline, without a frame, its
+     * session-scoped resources closed, and its endpoint's own hold on it
+     * dropped ({@link org.atmosphere.ai.resume.ParkSite#detach()}). The run
+     * stays registered with its buffer open; a later drive of its body serves
+     * it.
+     */
+    public void detachParked() {
+        fireTerminate();
+        removeActiveSession(this);
+        var site = parkSite;
+        if (site != null && site.detach() != null) {
+            try {
+                site.detach().run();
+            } catch (RuntimeException e) {
+                logger.warn("Run {}: its endpoint could not let go of its parked turn: {}", runId, e.toString(), e);
+            }
+        }
+    }
+
+    /**
+     * This drive of a run that parked repeats, from the top, what its earlier
+     * drive sent before the question {@code requestId}, whose answer woke it:
+     * what it sends is dropped until its body reaches that question again
+     * ({@link #answerReplayed}) or asks a question live ({@link #unmute()}).
+     * The run's end, complete or error, always gets through.
+     */
+    public void muteUntilAnswered(String requestId) {
+        this.mutedUntil = java.util.Objects.requireNonNull(requestId, "requestId");
+    }
+
+    /**
+     * The body read back the recorded answer to {@code requestId}: when that
+     * is the question whose answer woke this drive, what it sends from now on
+     * reaches the run.
+     */
+    public void answerReplayed(String requestId) {
+        if (requestId != null && requestId.equals(mutedUntil)) {
+            mutedUntil = null;
+        }
+    }
+
+    /**
+     * What this drive sends reaches the run again, whatever it was muted until:
+     * its body asks a question live, so it went past what the earlier drive
+     * sent (it reached a new question, or took another path).
+     */
+    public void unmute() {
+        if (mutedUntil != null) {
+            logger.debug("Run {}: its body asks a question live; what it sends is no longer dropped", runId);
+            mutedUntil = null;
+        }
+    }
+
+    /** Whether what this drive sends is dropped until its body reaches the question that woke it. */
+    public boolean isMuted() {
+        return mutedUntil != null;
+    }
+
+    /** Throw the park signal when the run parked: a call that would start work must not. */
+    private void refuseWhenParked() {
+        if (parked) {
+            throw org.atmosphere.ai.human.HumanInputParked.signal();
+        }
     }
 
     /**
@@ -1774,6 +1901,7 @@ public class AiStreamingSession implements StreamingSession {
 
     @Override
     public void stream(String message, List<Content> inputParts) {
+        refuseWhenParked();
         int attachedBefore;
         synchronized (lineageLock) {
             attachedBefore = lineageAttachments;
@@ -2501,6 +2629,7 @@ public class AiStreamingSession implements StreamingSession {
 
     @Override
     public void handoff(String agentName, String message) {
+        refuseWhenParked();
         if (!handoffInProgress.compareAndSet(false, true)) {
             throw new IllegalStateException("Nested handoffs not supported");
         }
@@ -2623,6 +2752,9 @@ public class AiStreamingSession implements StreamingSession {
 
     @Override
     public void send(String text) {
+        if (parked || mutedUntil != null) {
+            return;
+        }
         lastActivityMillis = System.currentTimeMillis();
         delegate.send(text);
     }
@@ -2635,18 +2767,27 @@ public class AiStreamingSession implements StreamingSession {
         // wrong shape for an AiEndpoint-attached session where the delegate
         // is typically a DefaultStreamingSession that can emit the binary
         // frame on the wire.
+        if (parked || mutedUntil != null) {
+            return;
+        }
         lastActivityMillis = System.currentTimeMillis();
         delegate.sendContent(content);
     }
 
     @Override
     public void sendMetadata(String key, Object value) {
+        if (parked || mutedUntil != null) {
+            return;
+        }
         lastActivityMillis = System.currentTimeMillis();
         delegate.sendMetadata(key, value);
     }
 
     @Override
     public void progress(String message) {
+        if (parked || mutedUntil != null) {
+            return;
+        }
         lastActivityMillis = System.currentTimeMillis();
         delegate.progress(message);
     }
@@ -2735,6 +2876,9 @@ public class AiStreamingSession implements StreamingSession {
 
     @Override
     public void complete() {
+        if (parked) {
+            return;
+        }
         if (firingBeforeCompletion == Thread.currentThread()) {
             logger.warn("AiInterceptor.beforeCompletion invoked complete() on its session; "
                     + "ignoring — hooks must not invoke terminal methods");
@@ -2754,6 +2898,9 @@ public class AiStreamingSession implements StreamingSession {
 
     @Override
     public void complete(String summary) {
+        if (parked) {
+            return;
+        }
         if (firingBeforeCompletion == Thread.currentThread()) {
             logger.warn("AiInterceptor.beforeCompletion invoked complete(summary) on its session; "
                     + "ignoring — hooks must not invoke terminal methods");
@@ -2773,6 +2920,10 @@ public class AiStreamingSession implements StreamingSession {
 
     @Override
     public void error(Throwable t) {
+        if (parked) {
+            logger.trace("Dropping an error of parked run {}", runId, t);
+            return;
+        }
         if (firingBeforeCompletion == Thread.currentThread()) {
             logger.warn("AiInterceptor.beforeCompletion invoked error() on its session; "
                     + "ignoring — hooks must not invoke terminal methods");
@@ -2871,6 +3022,12 @@ public class AiStreamingSession implements StreamingSession {
 
     @Override
     public void emit(AiEvent event) {
+        if (parked) {
+            return;
+        }
+        if (mutedUntil != null && !(event instanceof AiEvent.Complete) && !(event instanceof AiEvent.Error)) {
+            return;
+        }
         lastActivityMillis = System.currentTimeMillis();
         if ((event instanceof AiEvent.Complete || event instanceof AiEvent.Error)
                 && (endCancelledCall() || afterOpenTurnEnded("terminal event"))) {

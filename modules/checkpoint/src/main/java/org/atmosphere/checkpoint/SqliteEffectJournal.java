@@ -265,8 +265,9 @@ public final class SqliteEffectJournal implements EffectJournal, AutoCloseable {
     }
 
     /**
-     * A partial index over the pending steps, which {@link #pendingSteps}
-     * pages through without scanning the history. Additive and outside the
+     * Partial indexes over the pending steps and the committed human-input
+     * steps, which {@link #pendingSteps} and {@link #committedSteps} page
+     * through without scanning the history. Additive and outside the
      * versioned schema, like the cipher marker table, so a build that
      * predates it still opens the file.
      */
@@ -274,6 +275,13 @@ public final class SqliteEffectJournal implements EffectJournal, AutoCloseable {
         try (var stmt = connection.createStatement()) {
             stmt.execute("CREATE INDEX IF NOT EXISTS idx_effect_journal_pending "
                     + "ON effect_journal(kind, run_id, seq) WHERE status = 'PENDING'");
+            // The committed human-input steps, which committedSteps pages through
+            // to find the runs whose question ended but that were never
+            // driven on. Narrowed to that kind: committed steps of every kind are
+            // most of the history.
+            stmt.execute("CREATE INDEX IF NOT EXISTS idx_effect_journal_committed_human_input "
+                    + "ON effect_journal(run_id, seq) WHERE status = 'COMMITTED' AND kind = '"
+                    + EffectKind.HUMAN_INPUT.name() + "'");
         }
     }
 
@@ -516,17 +524,44 @@ public final class SqliteEffectJournal implements EffectJournal, AutoCloseable {
     @Override
     public PendingPage pendingSteps(EffectKind kind, int limit, PendingCursor after) {
         Objects.requireNonNull(kind, "kind");
+        // The kind is bound: the partial index covers every pending step.
+        return steps("e.kind = ?", kind, EffectStatus.PENDING, limit, after);
+    }
+
+    @Override
+    public boolean listsCommittedSteps() {
+        return true;
+    }
+
+    @Override
+    public PendingPage committedSteps(EffectKind kind, int limit, PendingCursor after) {
+        Objects.requireNonNull(kind, "kind");
+        // The kind is written into the statement (an enum constant's name, never
+        // input): only then does SQLite use the partial index of the committed
+        // human-input steps for that kind. Any other kind is read without it.
+        return steps("e.kind = '" + kind.name() + "'", null, EffectStatus.COMMITTED, limit, after);
+    }
+
+    /**
+     * The steps of {@code status} of runs not marked terminal, the kind
+     * matched by {@code kindClause}, bound to {@code boundKind} when it holds
+     * a parameter. Keyset paging on (run_id, seq), the order the partial
+     * indexes keep; a run marked terminal (run_meta status other than
+     * RUNNING) is left out.
+     */
+    private PendingPage steps(String kindClause, EffectKind boundKind, EffectStatus status, int limit,
+                              PendingCursor after) {
         EffectJournal.checkPendingLimit(limit);
-        // Keyset paging on (run_id, seq), the order the partial index keeps;
-        // a run marked terminal (run_meta status other than RUNNING) is left out.
         var sql = "SELECT e.* FROM effect_journal e JOIN run_meta m ON m.run_id = e.run_id "
-                + "WHERE e.kind = ? AND e.status = 'PENDING' AND m.status = ? "
+                + "WHERE " + kindClause + " AND e.status = '" + status.name() + "' AND m.status = ? "
                 + (after == null ? "" : "AND (e.run_id > ? OR (e.run_id = ? AND e.seq > ?)) ")
                 + "ORDER BY e.run_id ASC, e.seq ASC LIMIT ?";
         lock.lock();
         try (var ps = connection.prepareStatement(sql)) {
             int i = 1;
-            ps.setString(i++, kind.name());
+            if (boundKind != null) {
+                ps.setString(i++, boundKind.name());
+            }
             ps.setString(i++, RUN_META_RUNNING);
             if (after != null) {
                 ps.setString(i++, after.runId());
@@ -542,7 +577,7 @@ public final class SqliteEffectJournal implements EffectJournal, AutoCloseable {
             }
             return PendingPage.of(out, limit);
         } catch (SQLException e) {
-            throw new IllegalStateException("Failed to list pending " + kind + " steps", e);
+            throw new IllegalStateException("Failed to list " + status + " steps", e);
         } finally {
             lock.unlock();
         }
@@ -586,6 +621,11 @@ public final class SqliteEffectJournal implements EffectJournal, AutoCloseable {
         } finally {
             lock.unlock();
         }
+    }
+
+    @Override
+    public boolean renewsLeaseAtomically() {
+        return true;
     }
 
     @Override

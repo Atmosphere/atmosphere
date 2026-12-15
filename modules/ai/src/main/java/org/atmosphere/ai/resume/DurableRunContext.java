@@ -67,6 +67,14 @@ public final class DurableRunContext {
     private volatile int modelTurn;
     private volatile boolean leaseLost;
     private volatile boolean ended;
+    // Set once, when the run parked on a human's question: from then on the
+    // scope hands out a journal that refuses every write.
+    private final java.util.concurrent.atomic.AtomicReference<ParkTicket> parked =
+            new java.util.concurrent.atomic.AtomicReference<>();
+    private volatile EffectJournal parkedJournal;
+    // Set when the run is known to have parked on a human's question (a wake
+    // drive, or this drive recorded a park): its end closes the park.
+    private volatile boolean parkRecorded;
     private boolean renewalStopped;
     private final ReentrantLock renewalLock = new ReentrantLock();
     private Runnable stopRenewal;
@@ -155,8 +163,60 @@ public final class DurableRunContext {
         return runId;
     }
 
+    /**
+     * The run's journal; once the run {@linkplain #markParked parked}, one
+     * that reads it and refuses every write with
+     * {@link org.atmosphere.ai.human.HumanInputParked}.
+     */
     public EffectJournal journal() {
-        return journal;
+        var guard = parkedJournal;
+        return guard != null ? guard : journal;
+    }
+
+    /**
+     * Mark the run parked on a human's question by {@code ticket}: sticky,
+     * the first call wins. From then on {@link #journal()} refuses every
+     * write, so a body that swallowed the park records nothing more; the
+     * spine still gives the drive's lease back
+     * ({@link DurableRunSpine#releaseDrive}).
+     *
+     * @return whether this call parked the run
+     */
+    public boolean markParked(ParkTicket ticket) {
+        Objects.requireNonNull(ticket, "ticket");
+        if (parked.get() != null) {
+            return false;
+        }
+        // The guard first: once the run reads as parked, no write gets through.
+        // Every guard refuses the same writes, so a second call setting it is harmless.
+        parkedJournal = new ParkedJournalGuard(journal);
+        return parked.compareAndSet(null, ticket);
+    }
+
+    /**
+     * Note that the run parked on a human's question, on this drive or an
+     * earlier one: when this drive finishes the run
+     * ({@link DurableRunSpine#completeDrive}), the park is closed in the
+     * journal before the run is marked terminal, so its timer finds nothing
+     * left to wake.
+     */
+    public void noteParkRecorded() {
+        parkRecorded = true;
+    }
+
+    /** Whether the run parked on a human's question ({@link #noteParkRecorded}). */
+    public boolean parkRecorded() {
+        return parkRecorded;
+    }
+
+    /** Whether the run parked on a human's question ({@link #markParked}). */
+    public boolean isParked() {
+        return parked.get() != null;
+    }
+
+    /** The park of the run, when it parked ({@link #markParked}). */
+    public java.util.Optional<ParkTicket> parkTicket() {
+        return java.util.Optional.ofNullable(parked.get());
     }
 
     /** Whether this scope is re-driving a recorded run (vs. driving it the first time). */

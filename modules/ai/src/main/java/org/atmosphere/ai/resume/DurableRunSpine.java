@@ -151,6 +151,16 @@ public final class DurableRunSpine {
         return journal;
     }
 
+    /** The lease owner of this node's drives. */
+    String owner() {
+        return owner;
+    }
+
+    /** How long a drive's lease lasts unless renewed. */
+    Duration leaseTtl() {
+        return config.leaseTtl();
+    }
+
     /**
      * Begin driving {@code runId} durably: claim the single-writer lease and
      * open the run scope the caller attaches to the run's session, so the
@@ -224,6 +234,11 @@ public final class DurableRunSpine {
             return;
         }
         try {
+            if (context.parkRecorded()) {
+                // Before the run reads as terminal: a park timer that fires later
+                // finds the park closed rather than a question to drive on.
+                closePark(runId);
+            }
             journal.markTerminal(runId, success ? EffectStatus.COMMITTED : EffectStatus.FAILED);
             if (success && !config.retainOnSuccess()) {
                 // Successful runs need no resume anchor; drop their history. A
@@ -349,7 +364,7 @@ public final class DurableRunSpine {
      */
     public ResumeOutcome beginResume(String runId, String requesterPrincipal) {
         Objects.requireNonNull(requesterPrincipal, "requesterPrincipal");
-        return beginResume(runId, requesterPrincipal::equals, true);
+        return beginResume(runId, requesterPrincipal::equals, "owner", true);
     }
 
     /**
@@ -362,19 +377,93 @@ public final class DurableRunSpine {
      * @param runId the run to resume
      */
     public ResumeOutcome beginResumeAsAdmin(String runId) {
-        return beginResume(runId, userId -> true, false);
+        return beginResume(runId, userId -> true, "admin", true);
+    }
+
+    /**
+     * Take over a run parked on a human's question to drive its body again,
+     * now that its question ended or its node restarted: what
+     * {@link #beginResume} does, without its principal check and without
+     * declining a parked run. Only the application's
+     * {@link ParkedRuns} mints the {@code token}, for a run it holds waking
+     * or restoring; the run's principal was checked when its answer was
+     * (Correctness Invariant #6).
+     *
+     * @param token the run to drive, from the application's parked runs
+     */
+    public ResumeOutcome beginWake(ParkedRuns.Token token) {
+        Objects.requireNonNull(token, "token");
+        var outcome = beginResume(token.runId(), userId -> true, "wake", false);
+        if (outcome instanceof ResumeOutcome.Resume resume) {
+            // The run parked: the drive that finishes it closes its park.
+            resume.context().noteParkRecorded();
+        }
+        return outcome;
+    }
+
+    /**
+     * Whether the journal records {@code runId} as held by a park
+     * ({@link ParkRecord#scan}, {@link ParkRecord.Scan#live()}): it waits on
+     * its question, or its question ended and the run is not finished yet.
+     * Such a run is driven on by its answer, its deadline or its park timer,
+     * never resumed.
+     */
+    boolean parkedInJournal(String runId) {
+        return ParkRecord.scan(journal.fold(runId)).map(ParkRecord.Scan::live).orElse(false);
+    }
+
+    /**
+     * Close the last park of {@code runId}, the run ending: a committed
+     * {@link EffectKeys#humanInputParkClosed} marker, so its timer, a
+     * reconcile or a resume finds nothing left to wake
+     * ({@link ParkRecord.Scan#closed()}). Called holding the run's lease,
+     * before it is marked terminal. A run that never parked, or whose park is
+     * closed already, is left as it is. A journal that refuses the marker
+     * (its effect cap, an I/O error) is logged: the run still ends.
+     *
+     * @return whether the park is closed (or there was none)
+     */
+    boolean closePark(String runId) {
+        try {
+            var scan = ParkRecord.scan(journal.fold(runId)).orElse(null);
+            if (scan == null || scan.closed()) {
+                return true;
+            }
+            var key = EffectKeys.humanInputParkClosed(scan.stepKey());
+            journal.appendPending(runId, EffectKind.HUMAN_INPUT, key,
+                    EffectKeys.sha256Hex("human-input-park-closed", scan.stepKey()));
+            journal.commit(runId, key, "{}");
+            return true;
+        } catch (RuntimeException e) {
+            logger.warn("Durable run {}: the end of its park could not be recorded ({}); a later fire of its "
+                    + "park timer may drive it again", runId, e.toString());
+            return false;
+        }
     }
 
     private ResumeOutcome beginResume(String runId,
                                       java.util.function.Predicate<String> principalOk,
-                                      boolean ownerChecked) {
+                                      String by, boolean declineParked) {
         Objects.requireNonNull(runId, "runId");
         if (!enabled()) {
             return new ResumeOutcome.None("durable runs disabled");
         }
+        if (declineParked && parkedInJournal(runId)) {
+            // Checked before the lease is claimed: a run parked on a question is
+            // its answer's or its timer's to wake, and no lease is taken from it.
+            // A requester other than the run's principal is refused first, as for
+            // any run (a seed that cannot be read refuses all but an admin), so
+            // it cannot make the park be looked at (DurableRunResumer#noteParked).
+            if (!principalOk.test(seedPrincipal(runId).orElse(null))) {
+                logger.warn("Durable run {}: resume refused — requester is not the run principal", runId);
+                return new ResumeOutcome.Refused(runId);
+            }
+            logger.info("Durable run {}: parked on a human's question; not resuming", runId);
+            return ResumeOutcome.None.parked();
+        }
         if (!journal.claimLease(runId, owner, config.leaseTtl())) {
             logger.info("Durable run {}: still leased by a live driver; not resuming", runId);
-            return new ResumeOutcome.None("run still leased");
+            return ResumeOutcome.None.leased();
         }
         var promptRecord = journal.lookupCommitted(runId, EffectKeys.promptInput(runId));
         var seedRecord = journal.lookupCommitted(runId, EffectKeys.runInput(runId));
@@ -423,9 +512,31 @@ public final class DurableRunSpine {
         // The model turns the run committed count against its budget
         // (ModelTurnMemo.MAX_RUN_BYTES) on this drive too.
         ctx.seedModelTurnBytes(committedModelTurnBytes(runId));
-        logger.info("Durable run {}: resuming in replay mode ({})", runId,
-                ownerChecked ? "owner" : "admin");
+        logger.info("Durable run {}: resuming in replay mode ({})", runId, by);
         return new ResumeOutcome.Resume(ctx, seed, prompt);
+    }
+
+    /**
+     * The principal the seeds of {@code runId} record, read with no lease
+     * held: its {@code @Prompt} input's, else its runtime request's; empty
+     * when neither can be read.
+     */
+    private Optional<String> seedPrincipal(String runId) {
+        try {
+            var prompt = journal.lookupCommitted(runId, EffectKeys.promptInput(runId));
+            if (prompt.isPresent()) {
+                return Optional.ofNullable(PromptSeeds.deserialize(prompt.get().resultPayload()).userId());
+            }
+        } catch (RuntimeException e) {
+            logger.debug("Durable run {}: unreadable @Prompt input seed", runId, e);
+        }
+        try {
+            return journal.lookupCommitted(runId, EffectKeys.runInput(runId))
+                    .map(record -> RunSeeds.deserialize(record.resultPayload()).userId());
+        } catch (RuntimeException e) {
+            logger.debug("Durable run {}: unreadable runtime request seed", runId, e);
+            return Optional.empty();
+        }
     }
 
     /**
@@ -566,8 +677,38 @@ public final class DurableRunSpine {
             }
         }
 
-        /** Nothing to resume (disabled, no seed, lease still live, or unreadable seed). */
+        /**
+         * Nothing to resume (disabled, no seed, lease still live, unreadable
+         * seed, or a park holds the run).
+         */
         record None(String reason) implements ResumeOutcome {
+
+            private static final String PARKED = "run parked";
+
+            private static final String LEASED = "run still leased";
+
+            /** Not resumed: a park holds the run ({@link DurableRunSpine#beginResume}). */
+            public static None parked() {
+                return new None(PARKED);
+            }
+
+            /** Whether a park holds the run ({@link #parked()}). */
+            public boolean isParked() {
+                return PARKED.equals(reason);
+            }
+
+            /**
+             * Not resumed: another owner holds the run's lease, live or not
+             * lapsed yet ({@link DurableRunSpine#beginResume}); nothing was claimed.
+             */
+            public static None leased() {
+                return new None(LEASED);
+            }
+
+            /** Whether another owner held the run's lease ({@link #leased()}). */
+            public boolean isLeased() {
+                return LEASED.equals(reason);
+            }
         }
 
         /** A run exists but the requester is not its principal — refused (Inv #6). */

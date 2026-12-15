@@ -138,6 +138,26 @@ public final class EffectKeys {
     }
 
     /**
+     * Key of the park record of the {@link EffectKind#HUMAN_INPUT} step
+     * {@code stepKey} ({@link #humanInput}): committed, with a
+     * {@link ParkRecord}, when the run parked on that question, so the run's
+     * question is known to outlive the drive that asked it.
+     */
+    public static String humanInputPark(String stepKey) {
+        return sha256Hex(stepKey, "park");
+    }
+
+    /**
+     * Key of the marker that closes the park of the {@link EffectKind#HUMAN_INPUT}
+     * step {@code stepKey} ({@link #humanInputPark}): committed when the run
+     * that parked on it ends, before the run is marked terminal, so a timer
+     * that fires later finds nothing left to wake.
+     */
+    public static String humanInputParkClosed(String stepKey) {
+        return sha256Hex(stepKey, "park-closed");
+    }
+
+    /**
      * Key for the {@code occurrence}-th step of {@code kind} identified by
      * {@code discriminator} in a run, the ordinal coming from
      * {@link DurableRunContext#nextOccurrence}. A step kind without a key

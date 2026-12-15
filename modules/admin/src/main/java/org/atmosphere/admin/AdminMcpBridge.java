@@ -202,7 +202,147 @@ public final class AdminMcpBridge {
         // other optional-module tools.
         registerTapeReadTool();
 
-        logger.info("Atmosphere Admin: registered 5 write MCP tools (authorizer-gated)");
+        // Parked-run tools — optional AI module, gated like the tape tool.
+        var parkedRunTools = registerParkedRunTools();
+
+        logger.info("Atmosphere Admin: registered {} write MCP tools (authorizer-gated){}", 5 + (parkedRunTools ? 1 : 0),
+                parkedRunTools ? ", and 2 parked-run read tools gated the same way" : "");
+    }
+
+    /** The most of a run's output {@code atmosphere_run_output} returns, in UTF-8 bytes. */
+    static final int MAX_RUN_OUTPUT_BYTES = 64 * 1024;
+
+    /**
+     * Register the tools over the runs of this admin's application parked on
+     * a human's question: {@code atmosphere_list_parked_runs} and
+     * {@code atmosphere_run_output}, which read, and
+     * {@code atmosphere_cancel_parked_run}, which ends a parked run as
+     * cancelled. All three are on the authorizer-gated surface (default deny,
+     * Correctness Invariant #6): a parked run's question and output are the
+     * run owner's, not the fleet's. Each reads the application this admin
+     * serves ({@code DurableRuns.of(config)}, {@code RunRegistries.of(config)}),
+     * never a process-wide default, and reports an application with no
+     * framework or no durable runs as such. Skipped when the optional AI module
+     * is not on the classpath; AI types appear only inside handler bodies.
+     *
+     * @return whether the tools were registered
+     */
+    private boolean registerParkedRunTools() {
+        try {
+            Class.forName("org.atmosphere.ai.resume.ParkWakes");
+        } catch (ClassNotFoundException e) {
+            logger.trace("Could not register parked-run MCP tools", e);
+            return false;
+        }
+
+        registry.registerTool("atmosphere_list_parked_runs",
+                "List the runs of this application held on this node while parked on a human's question: "
+                        + "run id, state, endpoint, question request id and deadline",
+                List.of(),
+                (McpRegistry.IdentityAwareToolHandler) (args, principal) -> {
+                    if (!authorizer.authorize("list_parked_runs", "*", principal)) {
+                        admin.auditLog().record(principal, "list_parked_runs.denied", "*", false, null);
+                        return Map.of("error", "unauthorized");
+                    }
+                    var application = application();
+                    if (application == null) {
+                        return Map.of("error", "no application");
+                    }
+                    var runs = org.atmosphere.ai.resume.DurableRuns.of(application);
+                    var rows = new java.util.ArrayList<Map<String, Object>>();
+                    for (var parked : runs.parkWakes().list()) {
+                        // The parked record has nullable fields (Map.of rejects nulls).
+                        var row = new java.util.LinkedHashMap<String, Object>();
+                        row.put("runId", parked.runId());
+                        row.put("state", parked.state().name());
+                        row.put("endpoint", parked.endpointPath());
+                        row.put("requestId", parked.requestId());
+                        row.put("deadline", parked.deadline() != null ? parked.deadline().toString() : null);
+                        rows.add(row);
+                    }
+                    admin.auditLog().record(principal, "list_parked_runs", "*", true, "runs=" + rows.size());
+                    return Map.of("parkingEnabled", runs.parkingAvailable(), "runs", rows);
+                });
+
+        registry.registerTool("atmosphere_run_output",
+                "Read what a run of this application sent, from its replay buffer on this node, "
+                        + "at most " + MAX_RUN_OUTPUT_BYTES + " bytes",
+                List.of(new ParamEntry("runId", "Run ID to read", true, String.class)),
+                (McpRegistry.IdentityAwareToolHandler) (args, principal) -> {
+                    var runId = (String) args.get("runId");
+                    if (runId == null || runId.isBlank()) {
+                        return Map.of("error", "invalid argument: runId is required");
+                    }
+                    if (!authorizer.authorize("run_output", runId, principal)) {
+                        admin.auditLog().record(principal, "run_output.denied", runId, false, null);
+                        return Map.of("error", "unauthorized");
+                    }
+                    var application = application();
+                    if (application == null) {
+                        return Map.of("error", "no application");
+                    }
+                    var run = org.atmosphere.ai.resume.RunRegistries.of(application).lookupReplayable(runId);
+                    if (run.isEmpty()) {
+                        admin.auditLog().record(principal, "run_output", runId, false, "not found");
+                        return Map.of("error", "no run " + runId + " on this node");
+                    }
+                    var buffer = run.get().replayBuffer();
+                    var events = new java.util.ArrayList<Map<String, Object>>();
+                    var bytes = 0;
+                    var truncated = false;
+                    for (var event : buffer.snapshot()) {
+                        var payload = event.payload() != null ? event.payload() : "";
+                        var size = event.type().length()
+                                + payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+                        if (bytes + size > MAX_RUN_OUTPUT_BYTES) {
+                            truncated = true;
+                            break;
+                        }
+                        bytes += size;
+                        events.add(Map.of("seq", event.sequence(), "type", event.type(), "payload", payload));
+                    }
+                    var result = new java.util.LinkedHashMap<String, Object>();
+                    result.put("runId", runId);
+                    result.put("done", run.get().isDone());
+                    result.put("parkedOn", buffer.parkedOn());
+                    result.put("events", events);
+                    result.put("truncated", truncated);
+                    admin.auditLog().record(principal, "run_output", runId, true,
+                            "events=" + events.size() + (truncated ? ", truncated" : ""));
+                    return result;
+                });
+
+        registry.registerTool("atmosphere_cancel_parked_run",
+                "End a run of this application parked on a human's question as cancelled: its question "
+                        + "and the run are recorded failed, its client is sent a cancelled frame",
+                List.of(new ParamEntry("runId", "Parked run ID to cancel", true, String.class)),
+                (McpRegistry.IdentityAwareToolHandler) (args, principal) -> {
+                    var runId = (String) args.get("runId");
+                    if (runId == null || runId.isBlank()) {
+                        return Map.of("error", "invalid argument: runId is required");
+                    }
+                    if (!authorizer.authorize("cancel_parked_run", runId, principal)) {
+                        admin.auditLog().record(principal, "cancel_parked_run.denied", runId, false, null);
+                        return Map.of("error", "unauthorized");
+                    }
+                    var application = application();
+                    if (application == null) {
+                        return Map.of("error", "no application");
+                    }
+                    var outcome = org.atmosphere.ai.resume.DurableRuns.of(application).parkWakes().cancel(runId);
+                    var success = outcome == org.atmosphere.ai.resume.ParkWakes.CancelOutcome.CANCELLED;
+                    admin.auditLog().record(principal, "cancel_parked_run", runId, success, outcome.name());
+                    return Map.of("status", outcome.name());
+                });
+
+        logger.debug("Atmosphere Admin: registered 3 parked-run MCP tools (authorizer-gated)");
+        return true;
+    }
+
+    /** The configuration of the application this admin serves, {@code null} without a framework. */
+    private org.atmosphere.cpr.AtmosphereConfig application() {
+        var framework = admin.atmosphereFramework();
+        return framework != null ? framework.getAtmosphereConfig() : null;
     }
 
     /**

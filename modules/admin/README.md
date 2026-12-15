@@ -434,6 +434,14 @@ When `atmosphere-verifier` is on the classpath, the static plan-and-verify ("Gua
 
 **Write tools** (opt-in via `atmosphere.admin.mcp-write-tools=true`): `atmosphere_broadcast`, `atmosphere_disconnect_resource`, `atmosphere_destroy_broadcaster`, `atmosphere_cancel_task`. Gated by `ControlAuthorizer` SPI.
 
+**Parked-run tools** (registered with the write tools when `atmosphere-ai` is on the classpath, each gated by `ControlAuthorizer` and audit-logged, a denied call included). They act on the application the admin serves. The list shows the runs this node holds; `atmosphere_run_output` reads the replay buffer of a run registered on this node; `atmosphere_cancel_parked_run` also ends a run its journal records parked that no node here holds (one whose node restarted, say), and on a journal shared by several nodes that includes a run another node holds: the cancel records the run ended in the journal, but does not end that node's parked question, its hold of the run or its replay buffer. See *Parked runs* in the AI module's README:
+
+| Tool | Authorizer action | What it does |
+|------|-------------------|--------------|
+| `atmosphere_list_parked_runs` | `list_parked_runs` (target `*`) | The runs parked on a human's question, with their state, endpoint, question request id and deadline (not the connection their memory is kept for), and whether parking is on |
+| `atmosphere_run_output` | `run_output` (target the run id) | A run's frames from its replay buffer, whole events up to 64 KiB, `truncated` when more were left out, and the question it is parked on |
+| `atmosphere_cancel_parked_run` | `cancel_parked_run` (target the run id) | Ends a parked run as cancelled: its question and the run are recorded failed and its client is sent a `cancelled` frame. Returns `CANCELLED`, `NOT_PARKED` (nothing parked under that id) or `BUSY` (the run is being answered, woken or driven, or its journal refused: nothing changed) |
+
 ## Configuration
 
 ```properties

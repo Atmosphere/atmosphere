@@ -75,6 +75,17 @@ final class DefaultHumanDesk implements HumanDesk {
         return new TurnDesk(this, session);
     }
 
+    /**
+     * The desk of the turn, bound to the calling thread, the turn's
+     * {@code @Prompt} thread: asked on it, a question that outlives the turn
+     * may park the turn's durable run ({@link HumanInputPark}).
+     */
+    @Override
+    public HumanDesk forPromptTurn(StreamingSession session) {
+        Objects.requireNonNull(session, "session");
+        return new TurnDesk(this, session, session, Thread.currentThread());
+    }
+
     /** The desk of one turn. */
     static final class TurnDesk implements HumanDesk {
 
@@ -82,15 +93,23 @@ final class DefaultHumanDesk implements HumanDesk {
         private final StreamingSession session;
         /** Where the question's card is emitted: the turn's session, or what a tool call writes to. */
         private final StreamingSession emitTo;
+        /**
+         * The {@code @Prompt} thread this desk was bound on, when the
+         * {@code @Prompt} parameter binding bound it ({@link #forPromptTurn});
+         * {@code null} for a desk that never parks its run (a tool call's).
+         */
+        private final Thread promptThread;
 
         TurnDesk(DefaultHumanDesk desk, StreamingSession session) {
-            this(desk, session, session);
+            this(desk, session, session, null);
         }
 
-        private TurnDesk(DefaultHumanDesk desk, StreamingSession session, StreamingSession emitTo) {
+        private TurnDesk(DefaultHumanDesk desk, StreamingSession session, StreamingSession emitTo,
+                         Thread promptThread) {
             this.desk = desk;
             this.session = session;
             this.emitTo = emitTo;
+            this.promptThread = promptThread;
         }
 
         /**
@@ -100,7 +119,12 @@ final class DefaultHumanDesk implements HumanDesk {
          * turn. Cancellation, deadline, principal and durability stay the turn's.
          */
         TurnDesk via(StreamingSession dispatch) {
-            return dispatch == null || dispatch == emitTo ? this : new TurnDesk(desk, session, dispatch);
+            // A tool call's desk never parks: the call runs inside a model turn
+            // the framework cannot unwind.
+            if (dispatch == null) {
+                return promptThread == null ? this : new TurnDesk(desk, session, emitTo, null);
+            }
+            return dispatch == emitTo && promptThread == null ? this : new TurnDesk(desk, session, dispatch, null);
         }
 
         HumanInputs inputs() {
@@ -130,6 +154,10 @@ final class DefaultHumanDesk implements HumanDesk {
         /** {@link #ask}, telling an expiry nobody saw from one that was shown. */
         <T> Asked<T> askTracked(HumanQuestion<T> question) {
             Objects.requireNonNull(question, "question");
+            if (session instanceof AiStreamingSession parkedTurn && parkedTurn.isParked()) {
+                // The run parked on an earlier question: nothing more is asked in this drive.
+                throw HumanInputParked.signal();
+            }
             var inputs = desk.inputs();
             if (inputs.isClosed()) {
                 return new Asked<>(new HumanAnswer.Withdrawn<>(RunCancelledException.Reason.OPERATOR), true);
@@ -145,10 +173,36 @@ final class DefaultHumanDesk implements HumanDesk {
             if (durable != null) {
                 var replayed = durable.replay(question.answerType());
                 if (replayed.isPresent()) {
+                    if (session instanceof AiStreamingSession woken) {
+                        // The drive a recorded answer woke reaches the run again from here.
+                        woken.answerReplayed(durable.requestId());
+                    }
                     return new Asked<>(replayed.get(), true);
                 }
             }
+            if (turnEnded()) {
+                // Asked by a turn that ended (on a thread it left behind, after its
+                // end): nobody can be shown the card, and the turn's deadline is
+                // gone, so it would wait its whole timeout. It expires at once,
+                // unseen, so not recorded: a resume with time left asks it.
+                return new Asked<>(new HumanAnswer.Expired<>(Instant.now()), false);
+            }
+            if (session instanceof AiStreamingSession live) {
+                // Asked live: this drive went past what an earlier one sent.
+                live.unmute();
+            }
             var requestId = durable != null ? durable.requestId() : HumanInputs.randomRequestId();
+            var parking = parkable() && durable != null && session instanceof AiStreamingSession ai
+                    && ai.parkSite().isPresent()
+                    && HumanInputPark.outlivesTurn(ai, question.timeout(), TURN_MARGIN)
+                    ? HumanInputPark.park(ai, ai.parkSite().get(), durable, question, inputs, this::cancelReason)
+                    : null;
+            if (parking != null) {
+                if (parking.settle()) {
+                    durable.settle(parking.answer());
+                }
+                return new Asked<>(parking.answer(), true);
+            }
             var deadline = deadline(question);
             if (!deadline.isAfter(Instant.now())) {
                 // No time left in the turn to ask: expired without asking. Not
@@ -246,6 +300,11 @@ final class DefaultHumanDesk implements HumanDesk {
                     ? Optional.of(RunCancelledException.Reason.OPERATOR) : Optional.empty();
         }
 
+        /** Whether the turn this desk asks for ended ({@link AiStreamingSession#isTurnEnded()}). */
+        private boolean turnEnded() {
+            return session instanceof AiStreamingSession ai ? ai.isTurnEnded() : session.isClosed();
+        }
+
         /** The earlier of the question's timeout and the turn's deadline less {@link #TURN_MARGIN}. */
         private Instant deadline(HumanQuestion<?> question) {
             var deadline = Instant.now().plus(question.timeout());
@@ -253,7 +312,16 @@ final class DefaultHumanDesk implements HumanDesk {
             return bound.isPresent() && bound.get().isBefore(deadline) ? bound.get() : deadline;
         }
 
-        private static long expiresIn(Instant deadline) {
+        /**
+         * Whether a question asked through this desk may park the turn's run:
+         * the {@code @Prompt} parameter binding bound it, and it is asked on
+         * the thread it was bound on.
+         */
+        private boolean parkable() {
+            return promptThread != null && promptThread == Thread.currentThread();
+        }
+
+        static long expiresIn(Instant deadline) {
             var millis = Duration.between(Instant.now(), deadline).toMillis();
             return Math.max(1, (millis + 999) / 1000);
         }

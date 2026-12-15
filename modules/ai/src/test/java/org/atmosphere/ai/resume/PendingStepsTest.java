@@ -30,7 +30,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@link EffectJournal#pendingSteps} on the {@link InMemoryEffectJournal}:
  * only {@code PENDING} steps of the asked kind in runs not marked terminal,
  * in run id then {@code seq} order, paged by a cursor that visits each step
- * once, with a bounded page size.
+ * once, with a bounded page size; {@link EffectJournal#committedSteps} the
+ * same for {@code COMMITTED} steps.
  */
 class PendingStepsTest {
 
@@ -134,5 +135,54 @@ class PendingStepsTest {
         assertFalse(plain.listsPendingSteps());
         assertThrows(UnsupportedOperationException.class, () -> plain.pendingSteps(EffectKind.HUMAN_INPUT, 10));
         assertFalse(EffectJournal.NOOP.listsPendingSteps());
+        assertFalse(plain.listsCommittedSteps());
+        assertThrows(UnsupportedOperationException.class,
+                () -> plain.committedSteps(EffectKind.HUMAN_INPUT, 10, null));
+        assertFalse(EffectJournal.NOOP.listsCommittedSteps());
+    }
+
+    @Test
+    void committedStepsListsOnlyCommittedStepsOfTheKindInRunsNotTerminal() {
+        assertTrue(journal.listsCommittedSteps());
+        journal.appendPending("b", EffectKind.HUMAN_INPUT, "q1", "d");         // pending
+        journal.appendPending("b", EffectKind.TOOL_CALL, "t1", "d");
+        journal.commit("b", "t1", "r");                                        // another kind
+        journal.appendPending("b", EffectKind.HUMAN_INPUT, "q2", "d");
+        journal.commit("b", "q2", "answer");
+        journal.appendPending("b", EffectKind.HUMAN_INPUT, "q3", "d");
+        journal.markFailed("b", "q3", "withdrawn");                            // failed
+        journal.appendPending("a", EffectKind.HUMAN_INPUT, "q1", "d");
+        journal.commit("a", "q1", "answer");
+        journal.appendPending("done", EffectKind.HUMAN_INPUT, "q1", "d");
+        journal.commit("done", "q1", "x");
+        journal.markTerminal("done", EffectStatus.COMMITTED);                  // terminal run
+
+        var page = journal.committedSteps(EffectKind.HUMAN_INPUT, 10, null);
+
+        assertEquals(List.of("a/q1", "b/q2"), keys(page), "run id order, committed human inputs only");
+        assertFalse(page.hasNext());
+        page.steps().forEach(e -> assertEquals(EffectStatus.COMMITTED, e.status()));
+        assertEquals(List.of("b/t1"), keys(journal.committedSteps(EffectKind.TOOL_CALL, 10, null)));
+        assertThrows(IllegalArgumentException.class, () -> journal.committedSteps(EffectKind.HUMAN_INPUT, 0, null));
+    }
+
+    @Test
+    void committedStepsPageEveryStepOnce() {
+        var expected = new ArrayList<String>();
+        for (var run : List.of("r1", "r2", "r3")) {
+            for (int i = 0; i < 3; i++) {
+                journal.appendPending(run, EffectKind.HUMAN_INPUT, "q" + i, "d");
+                journal.commit(run, "q" + i, "a");
+                expected.add(run + "/q" + i);
+            }
+        }
+        var seen = new ArrayList<String>();
+        var page = journal.committedSteps(EffectKind.HUMAN_INPUT, 2, null);
+        seen.addAll(keys(page));
+        while (page.hasNext()) {
+            page = journal.committedSteps(EffectKind.HUMAN_INPUT, 2, page.next());
+            seen.addAll(keys(page));
+        }
+        assertEquals(expected, seen, "every step once, in order");
     }
 }

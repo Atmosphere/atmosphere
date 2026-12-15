@@ -59,14 +59,22 @@ public final class DurableRuns {
     /** The configuration property that holds an application's durable-run state. */
     static final String PROPERTY = DurableRuns.class.getName();
 
+    // Disabled: no journal, no lease, nothing of any application.
+    private static final DurableRunSpine NO_SPINE = DurableRunSpine.disabled();
+
     private final AtomicReference<DurableRunSpine> spine = new AtomicReference<>();
     private final ConcurrentHashMap<String, ResumableEndpointRegistry.EndpointContext> endpoints =
             new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Set<EffectKind>> endpointSteps = new ConcurrentHashMap<>();
     private final AtomicBoolean started = new AtomicBoolean();
     private final AtomicBoolean reported = new AtomicBoolean();
+    private final AtomicReference<ParkTimers> parkTimers = new AtomicReference<>();
+    private final ParkedRuns parkedRuns;
+    private final ParkWakes parkWakes;
 
-    private DurableRuns() {
+    private DurableRuns(int maxParkedRuns, AtmosphereConfig config) {
+        this.parkedRuns = new ParkedRuns(maxParkedRuns);
+        this.parkWakes = new ParkWakes(this, config);
     }
 
     /**
@@ -81,7 +89,7 @@ public final class DurableRuns {
     public static DurableRuns of(AtmosphereConfig config) {
         Objects.requireNonNull(config, "config");
         return ApplicationProperties.<DurableRuns>computeIfAbsent(config, PROPERTY, () -> {
-            var created = new DurableRuns();
+            var created = new DurableRuns(ParkedRuns.capacityOf(config), config);
             // The application's shutdown drops its spine and endpoints, not only
             // the published reference: a handler still holding it finds nothing.
             config.shutdownHook(created::clear);
@@ -89,7 +97,17 @@ public final class DurableRuns {
             // the steps its durable runs can record (Correctness Invariant #5).
             config.startupHook(framework -> created.started());
             return created;
-        }, DurableRuns::clear).orElseGet(DurableRuns::new);
+        }, DurableRuns::clear).orElseGet(() -> new DurableRuns(0, null));
+    }
+
+    /**
+     * The spine this application installed ({@link #install}), else a
+     * disabled one: never the process default, which can hold the runs of
+     * another application. What parks and wakes runs reads this one.
+     */
+    DurableRunSpine ownSpine() {
+        var own = spine.get();
+        return own != null ? own : NO_SPINE;
     }
 
     /**
@@ -105,6 +123,7 @@ public final class DurableRuns {
     public void install(DurableRunSpine installed) {
         spine.set(Objects.requireNonNull(installed, "spine"));
         reportSteps();
+        parkWakes.reconcileSoon();
     }
 
     /**
@@ -197,15 +216,192 @@ public final class DurableRuns {
         return own != null ? Optional.of(own) : ResumableEndpointRegistry.lookup(endpointPath);
     }
 
+    /**
+     * Install the application's park timers (the host that owns the timer
+     * service), so a run whose question outlives its turn can park: every fire
+     * is routed here. Timers installed before are replaced, their fires no
+     * longer routed here; nothing is closed (the host owns them).
+     */
+    public void installParkTimers(ParkTimers timers) {
+        Objects.requireNonNull(timers, "timers");
+        var previous = parkTimers.getAndSet(timers);
+        if (previous != null && previous != timers) {
+            previous.onFire(null);
+        }
+        timers.onFire(this::parkTimerFired);
+        parkWakes.start();
+        logger.debug("Durable runs: park timers installed ({} parked runs at most)", parkedRuns.capacity());
+    }
+
+    /**
+     * Remove the application's park timers, when they are still
+     * {@code installed}: their fires are no longer routed here. Nothing is
+     * closed, and no run parks from now on.
+     *
+     * @return whether {@code installed} was removed
+     */
+    public boolean uninstallParkTimers(ParkTimers installed) {
+        if (installed == null || !parkTimers.compareAndSet(installed, null)) {
+            return false;
+        }
+        installed.onFire(null);
+        parkWakes.stop();
+        return true;
+    }
+
+    /** The application's park timers, when its host installed them. */
+    public Optional<ParkTimers> parkTimers() {
+        return Optional.ofNullable(parkTimers.get());
+    }
+
+    /** The application's runs parked on a human's question, or on their way in or out of it. */
+    public ParkedRuns parkedRuns() {
+        return parkedRuns;
+    }
+
+    /**
+     * Whether a run of this application can park on a question now, as far
+     * as what is running tells (Correctness Invariant #5): park timers are
+     * installed and running ({@link ParkTimers#running()}), parking is not
+     * turned off ({@link ParkedRuns#capacity()}), and the application's own
+     * spine drives runs durably over a journal that survives a restart, lists
+     * the pending and the committed steps of runs it does not hold, commits
+     * conditionally and renews a lease atomically.
+     * The process default's spine never parks a run.
+     */
+    public boolean parkingAvailable() {
+        return parkedRuns.capacity() > 0 && parkingRunning();
+    }
+
+    /**
+     * Whether the run {@code runId} can park on a question now:
+     * {@link #parkingAvailable()}, or, for a run this application holds
+     * already, being woken or restored ({@link ParkedRuns#reenter}), whatever
+     * the cap: such a run parked before and is durable, so turning parking
+     * off ({@code 0}) does not expire its question.
+     */
+    public boolean parkingAvailable(String runId) {
+        if (parkingAvailable()) {
+            return true;
+        }
+        var state = parkedRuns.state(runId).orElse(null);
+        return (state == ParkedRuns.State.WAKING || state == ParkedRuns.State.RESTORING) && parkingRunning();
+    }
+
+    private boolean parkingRunning() {
+        var own = spine.get();
+        var timers = parkTimers.get();
+        if (timers == null || !timers.running() || own == null || !own.enabled()) {
+            return false;
+        }
+        var journal = own.journal();
+        return journal.durable() && journal.listsPendingSteps() && journal.listsCommittedSteps()
+                && journal.supportsCommitIfPending() && journal.renewsLeaseAtomically();
+    }
+
+    /**
+     * A park timer fired, on the timer service's thread: handed to
+     * {@link ParkWakes}, which does its work on a thread of its own.
+     */
+    void parkTimerFired(ParkTimers.Armed armed) {
+        if (armed == null || parkTimers.get() == null) {
+            return;
+        }
+        parkWakes.fired(armed);
+    }
+
+    /**
+     * What wakes this application's parked runs: their answers, their timers'
+     * fires, the reconcile pass after a restart, an operator's cancel.
+     */
+    public ParkWakes parkWakes() {
+        return parkWakes;
+    }
+
+    /**
+     * Register what drives the {@code @Prompt} body of a parked run of the
+     * endpoint at {@code endpointPath} again (the endpoint, at deploy): its
+     * parked runs can be woken from now on.
+     */
+    public void registerParkDriver(String endpointPath, ParkDriver driver) {
+        parkWakes.registerDriver(endpointPath, driver);
+    }
+
+    /** Remove the park driver of the endpoint at {@code endpointPath}, when it is still {@code driver}. */
+    public void removeParkDriver(String endpointPath, ParkDriver driver) {
+        parkWakes.removeDriver(endpointPath, driver);
+    }
+
+    /**
+     * Whether this application's journal records {@code runId} as held by a
+     * park ({@link ParkRecord.Scan#live()}): parked on a human's question it
+     * still waits on, or whose question ended while the run is not finished
+     * yet. A host that rebuilds its run registry after a restart leaves such
+     * a run out, for its park timer or reconcile drives it
+     * ({@code RunRegistry.rehydrate}). {@code false} when the journal
+     * cannot be read or no spine of this application drives runs durably.
+     */
+    public boolean parkedInJournal(String runId) {
+        var own = spine.get();
+        if (runId == null || own == null || !own.enabled()) {
+            return false;
+        }
+        try {
+            return own.parkedInJournal(runId);
+        } catch (RuntimeException e) {
+            logger.debug("Durable run {}: its journal could not be read", runId, e);
+            return false;
+        }
+    }
+
+    /** The first delay a park timer that could not be handled is armed again after. */
+    static final java.time.Duration PARK_REARM_FIRST = java.time.Duration.ofSeconds(5);
+
+    /** The longest delay a park timer that could not be handled is armed again after. */
+    static final java.time.Duration PARK_REARM_MAX = java.time.Duration.ofMinutes(10);
+
+    /** The delay before the {@code attempt}-th re-arm: doubling from {@link #PARK_REARM_FIRST}, at most {@link #PARK_REARM_MAX}. */
+    static java.time.Duration parkRearmDelay(int attempt) {
+        var shift = Math.min(Math.max(attempt, 0), 16);
+        var delay = PARK_REARM_FIRST.multipliedBy(1L << shift);
+        return delay.compareTo(PARK_REARM_MAX) > 0 ? PARK_REARM_MAX : delay;
+    }
+
+    /**
+     * How long a park timer re-armed {@code attempts} times after firing has
+     * at least been firing: the sum of the {@link #parkRearmDelay delays}
+     * of its first {@code attempts} re-arms.
+     */
+    static java.time.Duration parkBackedOff(int attempts) {
+        var total = java.time.Duration.ZERO;
+        var growing = 0;
+        while (growing < attempts && parkRearmDelay(growing).compareTo(PARK_REARM_MAX) < 0) {
+            total = total.plus(parkRearmDelay(growing));
+            growing++;
+        }
+        return total.plus(PARK_REARM_MAX.multipliedBy(Math.max(attempts - growing, 0)));
+    }
+
     /** A resumer over the application's spine and endpoints. */
     public DurableRunResumer resumer() {
-        return new DurableRunResumer(spine(), this::endpoint);
+        // A run its park holds is not resumed: its park timer is looked at
+        // instead, in case it was lost (ParkWakes#resumeRefused).
+        return new DurableRunResumer(spine(), this::endpoint, parkWakes::resumeRefused);
     }
 
     private void clear() {
         spine.set(null);
         endpoints.clear();
         endpointSteps.clear();
+        // The host owns the timers: their fires are no longer routed here, and
+        // what the journal and the timer store hold survives the shutdown.
+        var timers = parkTimers.getAndSet(null);
+        if (timers != null) {
+            timers.onFire(null);
+        }
+        parkWakes.stop();
+        parkWakes.clearDrivers();
+        parkedRuns.clear();
     }
 
     /** The application started: its endpoints are deployed. */

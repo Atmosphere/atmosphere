@@ -183,6 +183,39 @@ public interface EffectJournal {
     }
 
     /**
+     * Whether {@link #committedSteps(EffectKind, int, PendingCursor)} is
+     * implemented. {@code false} by default, and a caller that needs to find
+     * the runs it does not hold whose step was committed but that were never
+     * driven on (a crash between the commit and the drive) must not rely on a
+     * journal that reports {@code false}: it cannot list them.
+     */
+    default boolean listsCommittedSteps() {
+        return false;
+    }
+
+    /**
+     * The {@code COMMITTED} effects of {@code kind} in runs not marked
+     * terminal ({@link #markTerminal}), in the order and with the paging of
+     * {@link #pendingSteps(EffectKind, int, PendingCursor)}: by run id, then
+     * {@code seq}, starting after {@code after} ({@code null} for the first
+     * page). A step of a terminal run is not listed. The page and the cursor
+     * are those of {@link #pendingSteps(EffectKind, int, PendingCursor)}.
+     *
+     * <p>The default throws {@link UnsupportedOperationException}: a journal
+     * that implements it also returns {@code true} from
+     * {@link #listsCommittedSteps()}.</p>
+     *
+     * @param kind  the effect kind to list
+     * @param limit the page size, from 1 to {@link #MAX_PENDING_PAGE}
+     * @param after where the previous page ended, or {@code null}
+     * @throws IllegalArgumentException if {@code limit} is out of range
+     * @throws UnsupportedOperationException if the journal cannot list committed steps
+     */
+    default PendingPage committedSteps(EffectKind kind, int limit, PendingCursor after) {
+        throw new UnsupportedOperationException(name() + " effect journal does not list committed steps");
+    }
+
+    /**
      * Checks a {@link #pendingSteps(EffectKind, int, PendingCursor)} page
      * size, for implementations.
      *
@@ -260,12 +293,23 @@ public interface EffectJournal {
      * <p>The default delegates to {@link #claimLease}, which also takes a free
      * or expired lease: it cannot tell a run that was taken over and released
      * from one never taken over. A journal shared by several writers overrides
-     * it with an atomic test-and-extend.</p>
+     * it with an atomic test-and-extend, and returns {@code true} from
+     * {@link #renewsLeaseAtomically()}.</p>
      *
      * @return whether {@code owner} holds the lease now
      */
     default boolean renewLease(String runId, String owner, Duration ttl) {
         return claimLease(runId, owner, ttl);
+    }
+
+    /**
+     * Whether {@link #renewLease} is implemented as one atomic test-and-extend
+     * that never takes a lease that is free. {@code false} by default, as the
+     * default {@link #renewLease} claims the lease: a caller that must not
+     * take a lease it does not hold checks this first.
+     */
+    default boolean renewsLeaseAtomically() {
+        return false;
     }
 
     /** Release the lease on {@code runId} iff currently held by {@code owner}. */
@@ -300,9 +344,10 @@ public interface EffectJournal {
      * nothing, folds nothing, reports {@link #durable()} as {@code false}, and is
      * selected by identity on the hot path so the common (non-durable) case adds
      * zero work. {@link #claimLease} returns {@code true} so a non-durable drive
-     * always proceeds. It keeps the defaults of {@link #commitIfPending} and
-     * {@link #pendingSteps(EffectKind, int, PendingCursor)}: it neither commits
-     * conditionally nor lists pending steps, since it records none.
+     * always proceeds. It keeps the defaults of {@link #commitIfPending},
+     * {@link #pendingSteps(EffectKind, int, PendingCursor)} and
+     * {@link #committedSteps(EffectKind, int, PendingCursor)}: it neither
+     * commits conditionally nor lists steps, since it records none.
      */
     EffectJournal NOOP = new EffectJournal() {
         @Override

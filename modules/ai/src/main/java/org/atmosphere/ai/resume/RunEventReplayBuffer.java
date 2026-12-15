@@ -520,6 +520,24 @@ public final class RunEventReplayBuffer {
         return roomId;
     }
 
+    /** The question this run is parked on, or {@code null}. */
+    private volatile String parkedOn;
+
+    /**
+     * Record that this run is parked on the question {@code requestId} (a
+     * {@code HumanDesk} question that outlives its turn), or no longer is
+     * ({@code null}): a client that reattaches is shown that question's card
+     * although no live session waits on it.
+     */
+    public void parkedOn(String requestId) {
+        this.parkedOn = requestId;
+    }
+
+    /** The request id of the question this run is parked on, or {@code null}. */
+    public String parkedOn() {
+        return parkedOn;
+    }
+
     /** The run this run handed its turn off to, or {@code null}. */
     private volatile String handedOffTo;
 

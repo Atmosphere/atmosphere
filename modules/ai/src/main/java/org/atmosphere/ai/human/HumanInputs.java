@@ -83,6 +83,16 @@ import java.util.regex.Pattern;
  * {@link RejectedExecutionException} rather than dropped. Every way a
  * question ends removes it.
  *
+ * <h2>Parked questions</h2>
+ * A question a durable run parked on ({@link HumanDesk}: it outlives its turn)
+ * is pending here with no thread waiting for it. Who may answer it is checked
+ * as for any question, and its answer is read as its type, but the answer is
+ * accepted only once the application's {@link ParkedSettler} recorded it: with
+ * none installed, or past the question's deadline, the answer is
+ * {@link AnswerOutcome#UNKNOWN} and nothing is acknowledged. The application's
+ * shutdown drops a parked question without ending it: the run's journal and
+ * its timer keep it.
+ *
  * @since 4.0
  */
 public final class HumanInputs {
@@ -123,7 +133,22 @@ public final class HumanInputs {
         /** The answer does not read as the question's type, or its action is unknown; it stays pending. */
         MALFORMED,
         /** The answer is over {@link #MAX_ANSWER_BYTES}; it stays pending. */
-        TOO_LARGE
+        TOO_LARGE,
+        /**
+         * The question a durable run parked on ended already while it was
+         * still pending here: its journal recorded another ending first (its
+         * expiry, or an answer recorded elsewhere), or its run is being driven
+         * on already; this one is not recorded. Once the question ended here it
+         * is no longer pending, and a later answer is {@link #UNKNOWN}.
+         */
+        ALREADY_ANSWERED,
+        /**
+         * The answer to a question a durable run parked on could not be
+         * recorded now: its run's journal or lease refused or failed, or
+         * another answer, its expiry or a cancel is being recorded and may
+         * still fail. Nothing was acknowledged: send it again.
+         */
+        BUSY
     }
 
     /**
@@ -162,10 +187,47 @@ public final class HumanInputs {
     record Asker(String principal, Predicate<String> connection) {
     }
 
+    /**
+     * A question a durable run parked on.
+     *
+     * @param requestId the question's request id
+     * @param runId     the parked run
+     * @param stepKey   the key of the question's {@code HUMAN_INPUT} step in the run's journal
+     * @param deadline  when the question expires
+     */
+    public record ParkedQuestion(String requestId, String runId, String stepKey, Instant deadline) {
+        public ParkedQuestion {
+            Objects.requireNonNull(requestId, "requestId");
+            Objects.requireNonNull(runId, "runId");
+            Objects.requireNonNull(stepKey, "stepKey");
+            Objects.requireNonNull(deadline, "deadline");
+        }
+    }
+
+    /**
+     * Records the answer to a parked question in its run's journal, so the run
+     * wakes with it. Called on the answering thread, after the answerer was
+     * authorized and the answer read as the question's type.
+     */
+    @FunctionalInterface
+    public interface ParkedSettler {
+
+        /**
+         * Record {@code answer} to {@code question}.
+         *
+         * @return {@link AnswerOutcome#ACCEPTED} only once the answer is
+         *         recorded; the question then ends
+         *         ({@link HumanInputs#endParked}). Anything else leaves it
+         *         pending, and nothing was acknowledged
+         */
+        AnswerOutcome settle(ParkedQuestion question, HumanAnswer<?> answer);
+    }
+
     private final ConcurrentHashMap<String, Pending<?>> pending = new ConcurrentHashMap<>();
     private final ReentrantLock registration = new ReentrantLock();
     private final AtomicBoolean closed = new AtomicBoolean();
     private final int capacity;
+    private volatile ParkedSettler parkedSettler;
 
     private HumanInputs(int capacity, boolean closed) {
         if (capacity < 1) {
@@ -275,14 +337,58 @@ public final class HumanInputs {
             return;
         }
         var withdrawn = 0;
+        var dropped = 0;
         for (var entry : List.copyOf(pending.values())) {
-            if (entry.withdraw(RunCancelledException.Reason.OPERATOR)) {
+            if (entry.parked != null) {
+                // Its run is parked: the journal and the timer keep the question,
+                // which a later start of the application asks again. Not ended.
+                if (pending.remove(entry.requestId, entry)) {
+                    dropped++;
+                }
+            } else if (entry.withdraw(RunCancelledException.Reason.OPERATOR)) {
                 withdrawn++;
             }
         }
         if (withdrawn > 0) {
             logger.info("Withdrew {} pending human input question(s) on shutdown", withdrawn);
         }
+        if (dropped > 0) {
+            logger.info("Dropped {} parked human input question(s) on shutdown; their runs stay parked", dropped);
+        }
+    }
+
+    /**
+     * Install what records the answers to this registry's parked questions,
+     * replacing the one installed before; {@code null} removes it, after which
+     * an answer to a parked question is {@link AnswerOutcome#UNKNOWN}.
+     */
+    public void parkedSettler(ParkedSettler settler) {
+        this.parkedSettler = settler;
+    }
+
+    /** The run parked on the question {@code requestId}, when it is pending here for a parked run. */
+    public java.util.Optional<String> parkedRunOf(String requestId) {
+        var entry = requestId != null ? pending.get(requestId) : null;
+        return entry != null && entry.parked != null ? java.util.Optional.of(entry.parked.runId())
+                : java.util.Optional.empty();
+    }
+
+    /**
+     * What a durable run's journal records for {@code answer}, the ending of
+     * one of its questions: the payload its {@code HUMAN_INPUT} step is
+     * committed with, which the run's body reads back on its next drive.
+     *
+     * @throws IllegalArgumentException for a {@link HumanAnswer.Withdrawn},
+     *         which is never recorded as an answer
+     */
+    public static String recordedAnswer(HumanAnswer<?> answer) {
+        return AnswerCodec.encode(Objects.requireNonNull(answer, "answer"));
+    }
+
+    /** Whether the question {@code requestId} is pending here for a parked run. */
+    public boolean isParked(String requestId) {
+        var entry = requestId != null ? pending.get(requestId) : null;
+        return entry != null && entry.parked != null;
     }
 
     /**
@@ -309,6 +415,11 @@ public final class HumanInputs {
             logger.warn("Human input answer for {}, which is not pending here; ignored", requestId);
             return AnswerOutcome.UNKNOWN;
         }
+        if (entry.parked != null && !Instant.now().isBefore(entry.parked.deadline())) {
+            // Its deadline passed: the run's timer ends it, not this answer.
+            logger.warn("Human input answer for {}, whose deadline passed; ignored", requestId);
+            return AnswerOutcome.UNKNOWN;
+        }
         if (!authorized(entry, answerer)) {
             logger.warn("Human input answer for {} refused: {} may not answer it", requestId,
                     answerer.principal());
@@ -333,8 +444,7 @@ public final class HumanInputs {
                 var reason = payload.isEmpty() ? null
                         : payload.length() > MAX_REASON_CHARS ? payload.substring(0, MAX_REASON_CHARS).strip()
                         : payload;
-                yield entry.complete(new HumanAnswer.Declined<>(by, reason))
-                        ? AnswerOutcome.ACCEPTED : AnswerOutcome.UNKNOWN;
+                yield end(entry, new HumanAnswer.Declined<>(by, reason));
             }
             default -> {
                 logger.warn("Human input answer for {} with unknown action '{}'; the question stays pending",
@@ -344,7 +454,7 @@ public final class HumanInputs {
         };
     }
 
-    private static <T> AnswerOutcome respond(Pending<T> entry, String payload, String by) {
+    private <T> AnswerOutcome respond(Pending<T> entry, String payload, String by) {
         T value;
         try {
             value = AnswerCodec.read(payload, entry.question.answerType());
@@ -353,7 +463,52 @@ public final class HumanInputs {
                     entry.question.answerType().getSimpleName());
             return AnswerOutcome.MALFORMED;
         }
-        return entry.complete(new HumanAnswer.Given<>(value, by)) ? AnswerOutcome.ACCEPTED : AnswerOutcome.UNKNOWN;
+        return end(entry, new HumanAnswer.Given<>(value, by));
+    }
+
+    /**
+     * End {@code entry} with {@code ending}: a live question at once; a parked
+     * one only once the application's {@link ParkedSettler} recorded it.
+     */
+    private <T> AnswerOutcome end(Pending<T> entry, HumanAnswer<T> ending) {
+        if (entry.parked == null) {
+            return entry.complete(ending) ? AnswerOutcome.ACCEPTED : AnswerOutcome.UNKNOWN;
+        }
+        var settler = parkedSettler;
+        if (settler == null) {
+            // Nothing here can record the answer: nothing is acknowledged.
+            logger.warn("Human input answer for {}, whose run is parked: nothing records it here; ignored",
+                    entry.requestId);
+            return AnswerOutcome.UNKNOWN;
+        }
+        return settler.settle(entry.parked, ending);
+    }
+
+    /**
+     * End the parked question {@code requestId} with {@code ending}, which its
+     * run's journal recorded, and remove it.
+     *
+     * @return whether it was pending here, parked, and not ended before
+     */
+    public boolean endParked(String requestId, HumanAnswer<?> ending) {
+        var entry = requestId != null ? pending.get(requestId) : null;
+        if (entry == null || entry.parked == null) {
+            return false;
+        }
+        var ended = entry.completeAny(ending);
+        pending.remove(requestId, entry);
+        return ended;
+    }
+
+    /**
+     * Remove the parked question {@code requestId} without ending it: its run
+     * parks no more (it ended, or asks the question live).
+     *
+     * @return whether it was pending here, parked
+     */
+    public boolean dropParked(String requestId) {
+        var entry = requestId != null ? pending.get(requestId) : null;
+        return entry != null && entry.parked != null && pending.remove(requestId, entry);
     }
 
     private static int indexOfWhitespace(String s) {
@@ -413,7 +568,25 @@ public final class HumanInputs {
      * @throws IllegalStateException      when this registry is closed
      */
     <T> Pending<T> register(String requestId, HumanQuestion<T> question, Asker asker, Instant deadline) {
-        var entry = new Pending<>(requestId, question, asker, deadline);
+        return register(new Pending<>(requestId, question, asker, deadline, null));
+    }
+
+    /**
+     * Register {@code question}, which the run {@code parked} names parked on,
+     * pending under its request id with no thread waiting for it: its answer
+     * is recorded by the application's {@link ParkedSettler}. It counts toward
+     * {@link #capacity()}.
+     *
+     * @throws RejectedExecutionException when {@link #capacity()} questions are pending
+     * @throws IllegalStateException      when this registry is closed
+     */
+    <T> Pending<T> registerParked(HumanQuestion<T> question, Asker asker, ParkedQuestion parked) {
+        Objects.requireNonNull(parked, "parked");
+        return register(new Pending<>(parked.requestId(), question, asker, parked.deadline(), parked));
+    }
+
+    private <T> Pending<T> register(Pending<T> entry) {
+        var requestId = entry.requestId;
         registration.lock();
         try {
             if (closed.get()) {
@@ -425,7 +598,11 @@ public final class HumanInputs {
                         + " pending human input questions");
             }
             pending.put(requestId, entry);
-            if (stale != null) {
+            if (stale != null && stale.parked != null) {
+                // The run that parked on it asks it again: nothing waits on the
+                // parked entry, which is replaced, not ended.
+                logger.debug("Human input {} parked earlier is asked again", requestId);
+            } else if (stale != null) {
                 logger.warn("Human input {} was asked again while still pending; the earlier wait is withdrawn",
                         requestId);
                 stale.withdraw(RunCancelledException.Reason.OPERATOR);
@@ -435,6 +612,10 @@ public final class HumanInputs {
         }
         // Closed while registering: the shutdown may have walked the map before the put.
         if (closed.get()) {
+            if (entry.parked != null) {
+                pending.remove(requestId, entry);
+                throw new IllegalStateException("The application's human input registry is closed");
+            }
             entry.withdraw(RunCancelledException.Reason.OPERATOR);
         }
         return entry;
@@ -452,18 +633,39 @@ public final class HumanInputs {
         final HumanQuestion<T> question;
         final Asker asker;
         final Instant deadline;
+        /** The run that parked on it, or {@code null} for a question a thread waits for. */
+        final ParkedQuestion parked;
         final CompletableFuture<HumanAnswer<T>> answer = new CompletableFuture<>();
 
-        Pending(String requestId, HumanQuestion<T> question, Asker asker, Instant deadline) {
+        Pending(String requestId, HumanQuestion<T> question, Asker asker, Instant deadline, ParkedQuestion parked) {
             this.requestId = requestId;
             this.question = question;
             this.asker = asker;
             this.deadline = deadline;
+            this.parked = parked;
         }
 
         /** End the question with {@code ending}, unless it ended already. */
         boolean complete(HumanAnswer<T> ending) {
             return answer.complete(ending);
+        }
+
+        /**
+         * {@link #complete} with an ending its run's journal recorded, read as
+         * this question's answer type.
+         *
+         * @throws ClassCastException when a given answer is not of that type
+         */
+        boolean completeAny(HumanAnswer<?> ending) {
+            HumanAnswer<T> typed = switch (ending) {
+                case HumanAnswer.Given<?> given ->
+                        new HumanAnswer.Given<>(question.answerType().cast(given.answer()), given.answeredBy());
+                case HumanAnswer.Declined<?> declined ->
+                        new HumanAnswer.Declined<>(declined.answeredBy(), declined.reason());
+                case HumanAnswer.Expired<?> expired -> new HumanAnswer.Expired<>(expired.deadline());
+                case HumanAnswer.Withdrawn<?> withdrawn -> new HumanAnswer.Withdrawn<>(withdrawn.reason());
+            };
+            return answer.complete(typed);
         }
 
         boolean withdraw(RunCancelledException.Reason reason) {

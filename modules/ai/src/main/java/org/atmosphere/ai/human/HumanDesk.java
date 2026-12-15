@@ -44,7 +44,8 @@ import java.util.Set;
  * run's principal or a holder of one of the question's reviewer roles; see
  * {@link HumanInputs#answer}. The wait ends with the answer, at the
  * question's deadline, or when the turn is cancelled; {@link HumanAnswer}
- * tells which.</p>
+ * tells which. A question asked by a turn that already ended is not asked: it
+ * is {@link HumanAnswer.Expired} at once.</p>
  *
  * <p>In a durable run the answer is recorded as an
  * {@link EffectKind#HUMAN_INPUT} step, so a resumed run receives the recorded
@@ -72,6 +73,19 @@ public interface HumanDesk extends TurnScoped {
     /** The desk of the turn {@code session} runs, asking through the same application. */
     @Override
     HumanDesk forTurn(StreamingSession session);
+
+    /**
+     * The desk the {@code @Prompt} method of the turn {@code session} runs
+     * receives, bound to that method's thread. Asked on that thread, in a
+     * drive of a durable run that may park (its first drive, or the wake or
+     * restore drive of a run that parked), a question that outlives the turn
+     * parks the run instead of waiting (see {@link HumanInputParked}); asked
+     * from any other thread it waits live, as a desk of {@link #forTurn} does.
+     */
+    @Override
+    default HumanDesk forPromptTurn(StreamingSession session) {
+        return forTurn(session);
+    }
 
     /** A desk records its answers as {@link EffectKind#HUMAN_INPUT} steps of a durable run. */
     @Override

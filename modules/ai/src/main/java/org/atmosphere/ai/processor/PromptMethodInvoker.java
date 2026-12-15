@@ -123,9 +123,10 @@ public final class PromptMethodInvoker {
                     }
                 }
                 if (injectable instanceof org.atmosphere.ai.TurnScoped turnScoped && session != null) {
-                    // Bound to this turn (a coordinator's fleet stops
-                    // delegating once the turn is cancelled).
-                    injectable = turnScoped.forTurn(session);
+                    // Bound to this turn on its @Prompt thread (a coordinator's
+                    // fleet stops delegating once the turn is cancelled; a
+                    // human desk may park the turn's durable run).
+                    injectable = turnScoped.forPromptTurn(session);
                 }
                 if (injectable != null) {
                     args[i] = injectable;

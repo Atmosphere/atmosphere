@@ -34,7 +34,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code pendingSteps} on the {@link SqliteEffectJournal}: only
  * {@code PENDING} steps of the asked kind in runs not marked terminal, in run
  * id then {@code seq} order, paged by a cursor that visits each step once,
- * with a bounded page size, and listed again after a reopen.
+ * with a bounded page size, and listed again after a reopen; and
+ * {@code committedSteps} the same for {@code COMMITTED} steps, the committed
+ * human inputs read through their partial index.
  */
 class SqlitePendingStepsTest {
 
@@ -122,6 +124,78 @@ class SqlitePendingStepsTest {
             var page = journal.pendingSteps(EffectKind.HUMAN_INPUT, EffectJournal.MAX_PENDING_PAGE);
             assertEquals(EffectJournal.MAX_PENDING_PAGE, page.steps().size());
             assertEquals(10, journal.pendingSteps(EffectKind.HUMAN_INPUT, 500, page.next()).steps().size());
+        }
+    }
+
+    @Test
+    void committedStepsListsOnlyCommittedStepsOfTheKindInRunsNotTerminalAcrossAReopen() {
+        var db = tempDir.resolve("committed.db");
+        try (var journal = new SqliteEffectJournal(db)) {
+            assertTrue(journal.listsCommittedSteps());
+            journal.appendPending("b", EffectKind.HUMAN_INPUT, "q1", "d");
+            journal.appendPending("b", EffectKind.TOOL_CALL, "t1", "d");
+            journal.commit("b", "t1", "r");
+            journal.appendPending("b", EffectKind.HUMAN_INPUT, "q2", "d");
+            journal.commit("b", "q2", "answer");
+            journal.appendPending("b", EffectKind.HUMAN_INPUT, "q3", "d");
+            journal.markFailed("b", "q3", "withdrawn");
+            journal.appendPending("a", EffectKind.HUMAN_INPUT, "q1", "d");
+            journal.commit("a", "q1", "answer");
+            journal.appendPending("done", EffectKind.HUMAN_INPUT, "q1", "d");
+            journal.commit("done", "q1", "x");
+            journal.markTerminal("done", EffectStatus.FAILED);
+        }
+        try (var reopened = new SqliteEffectJournal(db)) {
+            var page = reopened.committedSteps(EffectKind.HUMAN_INPUT, 10, null);
+            assertEquals(List.of("a/q1", "b/q2"), keys(page));
+            assertFalse(page.hasNext());
+            page.steps().forEach(e -> assertEquals(EffectStatus.COMMITTED, e.status()));
+            assertEquals("answer", page.steps().get(0).resultPayload(), "the payload is read back");
+            assertEquals(List.of("b/t1"), keys(reopened.committedSteps(EffectKind.TOOL_CALL, 10, null)));
+            assertThrows(IllegalArgumentException.class,
+                    () -> reopened.committedSteps(EffectKind.HUMAN_INPUT, EffectJournal.MAX_PENDING_PAGE + 1, null));
+        }
+    }
+
+    @Test
+    void committedStepsPageEveryStepOnce() {
+        try (var journal = new SqliteEffectJournal(tempDir.resolve("committed-paging.db"))) {
+            var expected = new ArrayList<String>();
+            for (var run : List.of("r1", "r2", "r3")) {
+                for (int i = 0; i < 3; i++) {
+                    journal.appendPending(run, EffectKind.HUMAN_INPUT, "q" + i, "d");
+                    journal.commit(run, "q" + i, "a");
+                    expected.add(run + "/q" + i);
+                }
+            }
+            var seen = new ArrayList<String>();
+            var page = journal.committedSteps(EffectKind.HUMAN_INPUT, 2, null);
+            seen.addAll(keys(page));
+            while (page.hasNext()) {
+                page = journal.committedSteps(EffectKind.HUMAN_INPUT, 2, page.next());
+                seen.addAll(keys(page));
+            }
+            assertEquals(expected, seen);
+        }
+    }
+
+    @Test
+    void committedHumanInputsAreReadThroughTheirPartialIndex() throws Exception {
+        var db = tempDir.resolve("plan.db");
+        try (var journal = new SqliteEffectJournal(db)) {
+            journal.appendPending("r", EffectKind.HUMAN_INPUT, "q", "d");
+            journal.commit("r", "q", "a");
+        }
+        try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + db);
+             var stmt = connection.createStatement();
+             var rs = stmt.executeQuery("EXPLAIN QUERY PLAN SELECT e.* FROM effect_journal e JOIN run_meta m "
+                     + "ON m.run_id = e.run_id WHERE e.kind = 'HUMAN_INPUT' AND e.status = 'COMMITTED' "
+                     + "AND m.status = 'RUNNING' ORDER BY e.run_id ASC, e.seq ASC LIMIT 10")) {
+            var plan = new StringBuilder();
+            while (rs.next()) {
+                plan.append(rs.getString("detail")).append('\n');
+            }
+            assertTrue(plan.toString().contains("idx_effect_journal_committed_human_input"), plan.toString());
         }
     }
 }

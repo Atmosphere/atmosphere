@@ -507,6 +507,27 @@ public final class RunRegistry {
         return removed;
     }
 
+    /**
+     * Remove {@code handle}, when it is still the run registered under its id,
+     * without ending it: its execution and replay buffer are left as they are,
+     * for a run that goes on outside this registration and registers again
+     * when it is driven (a run parked on a human's question whose endpoint is
+     * destroyed). It is not kept as a finished run either.
+     *
+     * @return whether {@code handle} was registered and is removed
+     */
+    public boolean release(AgentResumeHandle handle) {
+        var runId = handle.runId();
+        synchronized (completed) {
+            if (!runs.remove(runId, handle)) {
+                return false;
+            }
+        }
+        openAfterPrompt.remove(runId);
+        removeFromJournal(runId);
+        return true;
+    }
+
     /** Explicit removal — typically used when the owning session is closed. */
     public void unregister(String runId) {
         var removed = runs.remove(runId);

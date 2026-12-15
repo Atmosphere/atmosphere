@@ -245,6 +245,21 @@ public final class InMemoryEffectJournal implements EffectJournal {
      */
     @Override
     public PendingPage pendingSteps(EffectKind kind, int limit, PendingCursor after) {
+        return steps(kind, EffectStatus.PENDING, limit, after);
+    }
+
+    @Override
+    public boolean listsCommittedSteps() {
+        return true;
+    }
+
+    /** Walks the retained runs as {@link #pendingSteps} does. */
+    @Override
+    public PendingPage committedSteps(EffectKind kind, int limit, PendingCursor after) {
+        return steps(kind, EffectStatus.COMMITTED, limit, after);
+    }
+
+    private PendingPage steps(EffectKind kind, EffectStatus status, int limit, PendingCursor after) {
         Objects.requireNonNull(kind, "kind");
         EffectJournal.checkPendingLimit(limit);
         var runIds = runs.keySet().stream()
@@ -265,7 +280,7 @@ public final class InMemoryEffectJournal implements EffectJournal {
                     if (after != null && runId.equals(after.runId()) && record.seq() <= after.seq()) {
                         continue;
                     }
-                    if (record.kind() == kind && record.status() == EffectStatus.PENDING) {
+                    if (record.kind() == kind && record.status() == status) {
                         out.add(record);
                         if (out.size() == limit) {
                             return PendingPage.of(out, limit);
@@ -290,6 +305,11 @@ public final class InMemoryEffectJournal implements EffectJournal {
             return reclaimable ? new Lease(owner, now.plus(ttl)) : cur;
         });
         return result.owner().equals(owner);
+    }
+
+    @Override
+    public boolean renewsLeaseAtomically() {
+        return true;
     }
 
     @Override

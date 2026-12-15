@@ -58,6 +58,8 @@ final class DurableHumanInput {
     private boolean recordable = true;
     /** Whether the step was recorded pending by this drive. */
     private boolean recorded;
+    /** Whether {@link #record()} ran: it records the step once. */
+    private boolean recordTried;
 
     private DurableHumanInput(DurableRunContext context, HumanQuestion<?> question) {
         this.context = context;
@@ -82,6 +84,21 @@ final class DurableHumanInput {
     /** The request digest of a question: its key, its answer type and the run's principal. */
     static String digest(String questionKey, Class<?> answerType, String userId) {
         return EffectKeys.sha256Hex("human-input", questionKey, answerType.getName(), userId);
+    }
+
+    /** The key of the question's step in the run's journal. */
+    String key() {
+        return key;
+    }
+
+    /** The scope of the run that asks. */
+    DurableRunContext context() {
+        return context;
+    }
+
+    /** Whether {@link #record()} recorded the step pending. */
+    boolean recorded() {
+        return recorded;
     }
 
     /** The request id the client sees, the same on every drive of the run. */
@@ -119,11 +136,15 @@ final class DurableHumanInput {
         }
     }
 
-    /** Record the step pending before it is asked; it is asked live, unrecorded, when that fails. */
+    /**
+     * Record the step pending before it is asked; it is asked live, unrecorded,
+     * when that fails. Once per question: a later call does nothing.
+     */
     void record() {
-        if (!recordable) {
+        if (!recordable || recordTried) {
             return;
         }
+        recordTried = true;
         var runId = context.runId();
         try {
             if (!context.renewLease(context.leaseTtl())) {

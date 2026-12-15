@@ -71,6 +71,7 @@ public final class DurableRunResumer {
     private final DurableRunSpine spine;
     private final java.util.function.Function<String, java.util.Optional<ResumableEndpointRegistry.EndpointContext>>
             endpoints;
+    private final java.util.function.Consumer<String> parked;
 
     /**
      * A resumer whose admin re-drive resolves endpoints in the process
@@ -89,8 +90,36 @@ public final class DurableRunResumer {
     public DurableRunResumer(DurableRunSpine spine,
                              java.util.function.Function<String,
                                      java.util.Optional<ResumableEndpointRegistry.EndpointContext>> endpoints) {
+        this(spine, endpoints, runId -> { });
+    }
+
+    /**
+     * @param spine     the spine the runs are resumed through
+     * @param endpoints the live re-drive context of an endpoint path, for an
+     *                  admin re-drive
+     * @param parked    told the id of a run that is not resumed because a park
+     *                  holds it ({@link DurableRunSpine.ResumeOutcome.None#parked()}),
+     *                  so what wakes parked runs can make sure it will be
+     */
+    public DurableRunResumer(DurableRunSpine spine,
+                             java.util.function.Function<String,
+                                     java.util.Optional<ResumableEndpointRegistry.EndpointContext>> endpoints,
+                             java.util.function.Consumer<String> parked) {
         this.spine = Objects.requireNonNull(spine, "spine");
         this.endpoints = Objects.requireNonNull(endpoints, "endpoints");
+        this.parked = Objects.requireNonNull(parked, "parked");
+    }
+
+    /** Tell {@link #parked} about {@code runId} when a park holds it, then hand {@code outcome} back. */
+    private DurableRunSpine.ResumeOutcome noteParked(String runId, DurableRunSpine.ResumeOutcome outcome) {
+        if (outcome instanceof DurableRunSpine.ResumeOutcome.None none && none.isParked()) {
+            try {
+                parked.accept(runId);
+            } catch (RuntimeException e) {
+                logger.warn("Resume of run {}: its park could not be looked at ({})", runId, e.toString(), e);
+            }
+        }
+        return outcome;
     }
 
     /**
@@ -132,7 +161,7 @@ public final class DurableRunResumer {
                          AgentRuntime runtime, StreamingSession freshSession,
                          PromptRedriver redriver, org.atmosphere.cpr.AtmosphereResource resource) {
         Objects.requireNonNull(freshSession, "freshSession");
-        return drive(spine.beginResume(runId, requesterPrincipal),
+        return drive(noteParked(runId, spine.beginResume(runId, requesterPrincipal)),
                 liveTools, approvalStrategy, runtime, freshSession, redriver, resource);
     }
 
@@ -153,7 +182,7 @@ public final class DurableRunResumer {
      */
     public Status resumeAsAdmin(String runId, StreamingSession freshSession) {
         Objects.requireNonNull(freshSession, "freshSession");
-        var outcome = spine.beginResumeAsAdmin(runId);
+        var outcome = noteParked(runId, spine.beginResumeAsAdmin(runId));
         if (outcome instanceof DurableRunSpine.ResumeOutcome.Resume resume) {
             java.util.Optional<ResumableEndpointRegistry.EndpointContext> endpoint;
             List<ToolDefinition> tools;
