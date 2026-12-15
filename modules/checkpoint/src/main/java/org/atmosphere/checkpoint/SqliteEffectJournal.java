@@ -260,7 +260,21 @@ public final class SqliteEffectJournal implements EffectJournal, AutoCloseable {
                         + "ON run_meta(status, created_at)");
             }
         }));
+        createPendingIndex();
         checkPayloadCipherMarker();
+    }
+
+    /**
+     * A partial index over the pending steps, which {@link #pendingSteps}
+     * pages through without scanning the history. Additive and outside the
+     * versioned schema, like the cipher marker table, so a build that
+     * predates it still opens the file.
+     */
+    private void createPendingIndex() throws SQLException {
+        try (var stmt = connection.createStatement()) {
+            stmt.execute("CREATE INDEX IF NOT EXISTS idx_effect_journal_pending "
+                    + "ON effect_journal(kind, run_id, seq) WHERE status = 'PENDING'");
+        }
     }
 
     /**
@@ -388,6 +402,39 @@ public final class SqliteEffectJournal implements EffectJournal, AutoCloseable {
     }
 
     @Override
+    public boolean supportsCommitIfPending() {
+        return true;
+    }
+
+    /**
+     * One conditional {@code UPDATE ... WHERE status <> 'COMMITTED'}, so the
+     * check and the commit are atomic for every process sharing the file, not
+     * only under this instance's lock. The payload is encrypted as
+     * {@link #commit} encrypts it; a cipher failure propagates and leaves the
+     * row untouched.
+     */
+    @Override
+    public boolean commitIfPending(String runId, String idempotencyKey, String resultPayload) {
+        Objects.requireNonNull(runId, "runId");
+        Objects.requireNonNull(idempotencyKey, "idempotencyKey");
+        lock.lock();
+        try (var ps = connection.prepareStatement("UPDATE effect_journal "
+                + "SET status = ?, result_payload = ? "
+                + "WHERE run_id = ? AND idempotency_key = ? AND status <> ?")) {
+            ps.setString(1, EffectStatus.COMMITTED.name());
+            ps.setString(2, cipher.encrypt(resultPayload));
+            ps.setString(3, runId);
+            ps.setString(4, idempotencyKey);
+            ps.setString(5, EffectStatus.COMMITTED.name());
+            return ps.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to commit effect for run " + runId, e);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Override
     public void markFailed(String runId, String idempotencyKey, String reason) {
         lock.lock();
         try {
@@ -456,6 +503,46 @@ public final class SqliteEffectJournal implements EffectJournal, AutoCloseable {
             return out;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to fold run " + runId, e);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Override
+    public boolean listsPendingSteps() {
+        return true;
+    }
+
+    @Override
+    public PendingPage pendingSteps(EffectKind kind, int limit, PendingCursor after) {
+        Objects.requireNonNull(kind, "kind");
+        EffectJournal.checkPendingLimit(limit);
+        // Keyset paging on (run_id, seq), the order the partial index keeps;
+        // a run marked terminal (run_meta status other than RUNNING) is left out.
+        var sql = "SELECT e.* FROM effect_journal e JOIN run_meta m ON m.run_id = e.run_id "
+                + "WHERE e.kind = ? AND e.status = 'PENDING' AND m.status = ? "
+                + (after == null ? "" : "AND (e.run_id > ? OR (e.run_id = ? AND e.seq > ?)) ")
+                + "ORDER BY e.run_id ASC, e.seq ASC LIMIT ?";
+        lock.lock();
+        try (var ps = connection.prepareStatement(sql)) {
+            int i = 1;
+            ps.setString(i++, kind.name());
+            ps.setString(i++, RUN_META_RUNNING);
+            if (after != null) {
+                ps.setString(i++, after.runId());
+                ps.setString(i++, after.runId());
+                ps.setLong(i++, after.seq());
+            }
+            ps.setInt(i, limit);
+            var out = new ArrayList<EffectRecord>();
+            try (var rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(fromRow(rs));
+                }
+            }
+            return PendingPage.of(out, limit);
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to list pending " + kind + " steps", e);
         } finally {
             lock.unlock();
         }

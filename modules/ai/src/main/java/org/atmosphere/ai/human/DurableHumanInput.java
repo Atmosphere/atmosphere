@@ -145,7 +145,9 @@ final class DurableHumanInput {
     /**
      * Record how the question ended: a given, declined or expired answer is
      * committed, unless the step is committed already (never overwritten); a
-     * withdrawn question is marked failed, so a resume asks it again.
+     * withdrawn question is marked failed, so a resume asks it again. On a
+     * journal that {@linkplain EffectJournal#supportsCommitIfPending commits
+     * conditionally} the check and the commit are one atomic step.
      */
     void settle(HumanAnswer<?> answer) {
         if (!recorded) {
@@ -161,12 +163,25 @@ final class DurableHumanInput {
                 journal.markFailed(runId, key, "withdrawn: " + withdrawn.reason().wire());
                 return;
             }
+            var payload = AnswerCodec.encode(answer);
+            if (journal.supportsCommitIfPending()) {
+                // One compare-and-set: of two endings racing (an answer, an
+                // expiry), the one committed first is the one kept.
+                if (!journal.commitIfPending(runId, key, payload)) {
+                    logger.warn("Durable run {}: human input '{}' (occurrence {}) is committed already or no "
+                            + "longer in the journal; its record is kept, not overwritten",
+                            runId, questionKey, occurrence);
+                }
+                return;
+            }
+            // A journal that cannot commit conditionally: a lookup, then a
+            // commit, which a concurrent writer can interleave.
             if (journal.lookupCommitted(runId, key).isPresent()) {
                 logger.warn("Durable run {}: human input '{}' (occurrence {}) is committed already; its record "
                         + "is kept, not overwritten", runId, questionKey, occurrence);
                 return;
             }
-            journal.commit(runId, key, AnswerCodec.encode(answer));
+            journal.commit(runId, key, payload);
         } catch (RuntimeException e) {
             if (context.ended()) {
                 logger.debug("Durable run {}: human input '{}' ended after its drive ended; not recorded",

@@ -592,6 +592,15 @@ in-memory journal and logs that the deployment is **not** crash-durable
 (Spring bean / CDI bean) for crash survival, or keep `journal=memory` for
 same-process idempotency only.
 
+Both bundled journals also implement two optional `EffectJournal` methods:
+`commitIfPending` commits a step only if it is not committed already, as one
+atomic step (one conditional `UPDATE` in SQLite), and `pendingSteps(kind, limit,
+cursor)` pages through the pending steps of one kind in runs not marked terminal
+(at most 500 per page). A custom journal that does not override them reports
+`false` from `supportsCommitIfPending()` and `listsPendingSteps()`, and the
+methods throw `UnsupportedOperationException` rather than emulate the check with
+a lookup followed by a commit.
+
 **How it works.** When enabled, `DurableRunSpine` installs a per-run scope (a
 single-writer lease + the journal binding) on the live endpoint run path *before*
 the `@Prompt` body dispatches. From there:
@@ -2128,10 +2137,12 @@ public void onPrompt(String message, StreamingSession session, HumanDesk desk) {
   question live and unrecorded (WARN). While a question waits, the drive's lease
   renewal keeps the run on its node, as it does for an approval wait; an answer
   given after the drive lost its run is delivered to the body but not recorded.
-  The record holds the answer itself, who gave it and a decline's reason; it is
-  stored as the effect journal stores every payload (the bundled SQLite journal
-  encrypts it when `durable-runs.encryption-key` is set and stores it in clear
-  otherwise, see *Encryption at rest* under *Durable Agent Runs*).
+  On a journal that supports `commitIfPending` (both bundled ones), the answer is
+  committed in one atomic step, so an answer never overwrites an ending committed
+  before it. The record holds the answer itself, who gave it and a decline's
+  reason; it is stored as the effect journal stores every payload (the bundled
+  SQLite journal encrypts it when `durable-runs.encryption-key` is set and stores
+  it in clear otherwise, see *Encryption at rest* under *Durable Agent Runs*).
 - **Not covered.** A question is live only: it holds its turn's thread and the
   run's lease while it waits, and cannot outlive the turn's deadline (a run is not
   parked and released while it waits). Questions on A2A, AG-UI and in-process

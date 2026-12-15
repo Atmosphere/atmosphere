@@ -195,6 +195,8 @@ var journal = new SqliteEffectJournal(Path.of("runs.db"), 10_000, 2_000, cipher)
   `metadata_json`. The effect journal encrypts `result_payload`: committed
   payloads (prompt and run seeds, LLM rounds, tool results, raw model turns,
   memory-write markers, agent-call results) and the reason `markFailed` records.
+  `commitIfPending`, which commits a step only if it is not committed already
+  with one conditional `UPDATE`, encrypts its payload the same way.
 - **What is not.** Ids, coordination ids, agent names, state types and
   timestamps in the checkpoint store. In the effect journal: run ids,
   sequence numbers, effect kinds, statuses, timestamps, idempotency keys and

@@ -29,6 +29,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 
 /**
  * In-memory registry of in-flight {@link AgentResumeHandle}s keyed by
@@ -552,11 +553,28 @@ public final class RunRegistry {
      * registry has no durable journal.</p>
      */
     public int rehydrate() {
+        return rehydrate(runId -> false);
+    }
+
+    /**
+     * {@link #rehydrate()}, leaving out the runs {@code skip} accepts: a run
+     * the host will continue itself is not registered as a run that did not
+     * survive the restart. A skipped run is neither counted nor removed from
+     * the journal.
+     *
+     * @param skip tested with each persisted run id; {@code true} leaves the run out
+     * @return the number of runs rehydrated
+     */
+    public int rehydrate(Predicate<String> skip) {
+        Objects.requireNonNull(skip, "skip");
         if (journal == RunJournal.NOOP) {
             return 0;
         }
         var count = 0;
         for (var record : journal.loadAll()) {
+            if (skip.test(record.runId())) {
+                continue;
+            }
             var buffer = new RunEventReplayBuffer(record.runId(), RunEventReplayBuffer.DEFAULT_CAPACITY);
             buffer.restore(journal.loadEvents(record.runId()));
             // Nothing writes to this buffer again: end it, so a client that

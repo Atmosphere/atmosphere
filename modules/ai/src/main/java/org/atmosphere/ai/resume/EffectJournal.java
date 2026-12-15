@@ -17,6 +17,7 @@ package org.atmosphere.ai.resume;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -86,6 +87,41 @@ public interface EffectJournal {
     void commit(String runId, String idempotencyKey, String resultPayload);
 
     /**
+     * Whether {@link #commitIfPending} is implemented, as one atomic
+     * compare-and-set. {@code false} by default: a journal that does not
+     * override both methods cannot commit conditionally, and a caller that
+     * must never overwrite a committed result checks this first rather than
+     * fall back to a lookup followed by a {@link #commit}, which another
+     * writer can interleave.
+     */
+    default boolean supportsCommitIfPending() {
+        return false;
+    }
+
+    /**
+     * Flip a previously-appended effect to {@code COMMITTED} with its recorded
+     * result only if it is not committed already, as one atomic step: a
+     * {@code PENDING} or {@code FAILED} effect is committed and {@code true}
+     * returned; a {@code COMMITTED} effect keeps its recorded result and
+     * {@code false} is returned, as it is for a run or key the journal does
+     * not hold. Of several writers racing to commit the same effect, exactly
+     * one gets {@code true}. The payload is stored as {@link #commit} stores
+     * it (encrypted by a journal that encrypts its payloads).
+     *
+     * <p>The default throws {@link UnsupportedOperationException}: a lookup
+     * followed by a {@link #commit} is not atomic, and emulating the method
+     * that way would let a second writer overwrite the first. A journal that
+     * implements it also returns {@code true} from
+     * {@link #supportsCommitIfPending()}.</p>
+     *
+     * @return whether this call committed the effect
+     * @throws UnsupportedOperationException if the journal does not support it
+     */
+    default boolean commitIfPending(String runId, String idempotencyKey, String resultPayload) {
+        throw new UnsupportedOperationException(name() + " effect journal does not commit conditionally");
+    }
+
+    /**
      * Mark a previously-appended effect {@code FAILED}, retaining the reason for
      * audit. A {@code FAILED} effect is not a replay hit and re-runs on resume.
      */
@@ -100,6 +136,108 @@ public interface EffectJournal {
 
     /** All effects for a run, oldest first by {@code seq} (never by wall-clock). */
     List<EffectRecord> fold(String runId);
+
+    /** The largest page {@link #pendingSteps(EffectKind, int, PendingCursor)} returns. */
+    int MAX_PENDING_PAGE = 500;
+
+    /**
+     * Whether {@link #pendingSteps(EffectKind, int, PendingCursor)} is
+     * implemented. {@code false} by default, and a caller that needs to find
+     * the pending steps of runs it does not hold (after a restart, say) must
+     * not rely on a journal that reports {@code false}: it cannot list them.
+     */
+    default boolean listsPendingSteps() {
+        return false;
+    }
+
+    /**
+     * The first page of {@link #pendingSteps(EffectKind, int, PendingCursor)}.
+     *
+     * @throws UnsupportedOperationException if {@link #listsPendingSteps()} is {@code false}
+     */
+    default PendingPage pendingSteps(EffectKind kind, int limit) {
+        return pendingSteps(kind, limit, null);
+    }
+
+    /**
+     * The {@code PENDING} effects of {@code kind} in runs not marked terminal
+     * ({@link #markTerminal}), ordered by run id, then {@code seq}, starting
+     * after {@code after} ({@code null} for the first page). A step marked
+     * {@code FAILED} is not listed, nor is any step of a terminal run. The
+     * order is stable, so paging with {@link PendingPage#next()} visits every
+     * step that stays pending while it pages exactly once; a step appended
+     * behind the cursor meanwhile is seen on the next pass.
+     *
+     * <p>The default throws {@link UnsupportedOperationException}: a journal
+     * that implements it also returns {@code true} from
+     * {@link #listsPendingSteps()}.</p>
+     *
+     * @param kind  the effect kind to list
+     * @param limit the page size, from 1 to {@link #MAX_PENDING_PAGE}
+     * @param after where the previous page ended, or {@code null}
+     * @throws IllegalArgumentException if {@code limit} is out of range
+     * @throws UnsupportedOperationException if the journal cannot list pending steps
+     */
+    default PendingPage pendingSteps(EffectKind kind, int limit, PendingCursor after) {
+        throw new UnsupportedOperationException(name() + " effect journal does not list pending steps");
+    }
+
+    /**
+     * Checks a {@link #pendingSteps(EffectKind, int, PendingCursor)} page
+     * size, for implementations.
+     *
+     * @throws IllegalArgumentException if {@code limit} is not from 1 to {@link #MAX_PENDING_PAGE}
+     */
+    static int checkPendingLimit(int limit) {
+        if (limit < 1 || limit > MAX_PENDING_PAGE) {
+            throw new IllegalArgumentException("pending-step page size must be 1.." + MAX_PENDING_PAGE
+                    + ", got " + limit);
+        }
+        return limit;
+    }
+
+    /**
+     * Where a page of {@link #pendingSteps(EffectKind, int, PendingCursor)}
+     * ended: the run id and {@code seq} of its last step.
+     *
+     * @param runId the run of the page's last step
+     * @param seq   the {@code seq} of the page's last step
+     */
+    record PendingCursor(String runId, long seq) {
+        public PendingCursor {
+            Objects.requireNonNull(runId, "runId");
+            if (seq < 0) {
+                throw new IllegalArgumentException("seq must be >= 0, got " + seq);
+            }
+        }
+    }
+
+    /**
+     * One page of pending steps.
+     *
+     * @param steps the steps, in run id then {@code seq} order
+     * @param next  where to resume, or {@code null} when the page was not
+     *              full; a full page is followed by a page that may be empty
+     */
+    record PendingPage(List<EffectRecord> steps, PendingCursor next) {
+        public PendingPage {
+            steps = List.copyOf(steps);
+        }
+
+        /** A page of {@code steps} of size {@code limit}: it has a next page when it is full. */
+        public static PendingPage of(List<EffectRecord> steps, int limit) {
+            if (steps.size() < limit || steps.isEmpty()) {
+                return new PendingPage(steps, null);
+            }
+            var last = steps.get(steps.size() - 1);
+            return new PendingPage(steps, new PendingCursor(last.runId(), last.seq()));
+        }
+
+        /** Whether another page may follow. */
+        public boolean hasNext() {
+            return next != null;
+        }
+    }
 
     /**
      * Atomically claim the single-writer lease on {@code runId} for {@code owner}
@@ -162,7 +300,9 @@ public interface EffectJournal {
      * nothing, folds nothing, reports {@link #durable()} as {@code false}, and is
      * selected by identity on the hot path so the common (non-durable) case adds
      * zero work. {@link #claimLease} returns {@code true} so a non-durable drive
-     * always proceeds.
+     * always proceeds. It keeps the defaults of {@link #commitIfPending} and
+     * {@link #pendingSteps(EffectKind, int, PendingCursor)}: it neither commits
+     * conditionally nor lists pending steps, since it records none.
      */
     EffectJournal NOOP = new EffectJournal() {
         @Override

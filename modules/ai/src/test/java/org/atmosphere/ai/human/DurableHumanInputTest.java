@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.AdditionalAnswers;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -46,8 +47,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 /**
  * A durable run records each answer to a human as a {@code HUMAN_INPUT} step:
@@ -364,6 +369,7 @@ class DurableHumanInputTest {
     void aJournalFailingAtSettleNeverChangesTheAnswer() throws Exception {
         journal = mock(EffectJournal.class, AdditionalAnswers.delegatesTo(new InMemoryEffectJournal()));
         doThrow(new IllegalStateException("disk full")).when(journal).commit(eq(RUN), anyString(), any());
+        doThrow(new IllegalStateException("disk full")).when(journal).commitIfPending(eq(RUN), anyString(), any());
         var first = drive("alice");
         var asking = asking(() -> {
             try {
@@ -376,6 +382,58 @@ class DurableHumanInputTest {
 
         assertEquals(new HumanAnswer.Given<>(new Refund(4, "y"), "alice"), asking.await());
         assertEquals(EffectStatus.PENDING, record().status());
+    }
+
+    @Test
+    void anEndingCommittedFirstIsKeptWhenTheAnswerSettlesAfterIt() throws Exception {
+        var real = new InMemoryEffectJournal();
+        journal = mock(EffectJournal.class, AdditionalAnswers.delegatesTo(real));
+        var expired = AnswerCodec.encode(new HumanAnswer.Expired<Refund>(Instant.parse("2026-12-01T00:00:00Z")));
+        // Another writer (an expiry) commits the step between the answer and
+        // its commit: the conditional commit must keep the first ending.
+        doAnswer(call -> {
+            real.commit(RUN, call.getArgument(1), expired);
+            return real.commitIfPending(RUN, call.getArgument(1), call.getArgument(2));
+        }).when(journal).commitIfPending(eq(RUN), anyString(), anyString());
+        var first = drive("alice");
+        var asking = asking(() -> {
+            try {
+                return ask(first);
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        inputs.answer(respond(first.nextQuestion().requestId(), "{\"amount\":6,\"reason\":\"w\"}"), as("alice"));
+
+        assertEquals(new HumanAnswer.Given<>(new Refund(6, "w"), "alice"), asking.await(),
+                "the body still receives the answer it was given");
+        assertEquals(EffectStatus.COMMITTED, record().status());
+        assertEquals(expired, record().resultPayload(), "the ending committed first is not overwritten");
+        var key = record().idempotencyKey();
+        verify(journal, never()).commit(eq(RUN), eq(key), eq(AnswerCodec.encode(
+                new HumanAnswer.Given<>(new Refund(6, "w"), "alice"))));
+    }
+
+    @Test
+    void aJournalThatCannotCommitConditionallyStillRecordsTheAnswer() throws Exception {
+        var real = new InMemoryEffectJournal();
+        journal = mock(EffectJournal.class, AdditionalAnswers.delegatesTo(real));
+        doReturn(false).when(journal).supportsCommitIfPending();
+        doThrow(new UnsupportedOperationException("no")).when(journal)
+                .commitIfPending(anyString(), anyString(), any());
+        var first = drive("alice");
+        var asking = asking(() -> {
+            try {
+                return ask(first);
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        inputs.answer(respond(first.nextQuestion().requestId(), "{\"amount\":8,\"reason\":\"v\"}"), as("alice"));
+
+        assertEquals(new HumanAnswer.Given<>(new Refund(8, "v"), "alice"), asking.await());
+        assertEquals(EffectStatus.COMMITTED, record().status(), "the lookup-then-commit path records it");
+        verify(journal, never()).commitIfPending(anyString(), anyString(), any());
     }
 
     @Test

@@ -147,6 +147,35 @@ public final class InMemoryEffectJournal implements EffectJournal {
     }
 
     @Override
+    public boolean supportsCommitIfPending() {
+        return true;
+    }
+
+    @Override
+    public boolean commitIfPending(String runId, String idempotencyKey, String resultPayload) {
+        Objects.requireNonNull(runId, "runId");
+        Objects.requireNonNull(idempotencyKey, "idempotencyKey");
+        var state = runs.get(runId);
+        if (state == null) {
+            return false;
+        }
+        synchronized (state) {
+            var idx = state.keyIndex.get(idempotencyKey);
+            if (idx == null) {
+                return false;
+            }
+            var existing = state.bySeq.get(idx);
+            if (existing.status() == EffectStatus.COMMITTED) {
+                return false;
+            }
+            state.bySeq.set(idx, new EffectRecord(existing.runId(), existing.seq(),
+                    existing.kind(), existing.idempotencyKey(), EffectStatus.COMMITTED,
+                    existing.requestDigest(), resultPayload, existing.recordedAt()));
+            return true;
+        }
+    }
+
+    @Override
     public void markFailed(String runId, String idempotencyKey, String reason) {
         var state = runs.get(runId);
         if (state == null) {
@@ -202,6 +231,50 @@ public final class InMemoryEffectJournal implements EffectJournal {
             // bySeq is maintained in append (seq) order.
             return List.copyOf(state.bySeq);
         }
+    }
+
+    @Override
+    public boolean listsPendingSteps() {
+        return true;
+    }
+
+    /**
+     * Walks every retained run under its monitor, one at a time, and keeps the
+     * first {@code limit} matches in run id then {@code seq} order; the walk
+     * stops at the first full page.
+     */
+    @Override
+    public PendingPage pendingSteps(EffectKind kind, int limit, PendingCursor after) {
+        Objects.requireNonNull(kind, "kind");
+        EffectJournal.checkPendingLimit(limit);
+        var runIds = runs.keySet().stream()
+                .filter(id -> after == null || id.compareTo(after.runId()) >= 0)
+                .sorted()
+                .toList();
+        var out = new ArrayList<EffectRecord>();
+        for (var runId : runIds) {
+            var state = runs.get(runId);
+            if (state == null) {
+                continue;
+            }
+            synchronized (state) {
+                if (state.terminal != null) {
+                    continue;
+                }
+                for (var record : state.bySeq) {
+                    if (after != null && runId.equals(after.runId()) && record.seq() <= after.seq()) {
+                        continue;
+                    }
+                    if (record.kind() == kind && record.status() == EffectStatus.PENDING) {
+                        out.add(record);
+                        if (out.size() == limit) {
+                            return PendingPage.of(out, limit);
+                        }
+                    }
+                }
+            }
+        }
+        return PendingPage.of(out, limit);
     }
 
     @Override
