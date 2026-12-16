@@ -229,9 +229,9 @@ class DurableTurnFleetTest {
     }
 
     @Test
-    void aFleetReportsTheAgentCallsItsDurableTurnsRecord() {
+    void aFleetReportsTheAgentCallsAndPlanStepsItsDurableTurnsRecord() {
         // What the application's startup log lists for an endpoint whose @Prompt receives the fleet.
-        assertEquals(java.util.Set.of(EffectKind.AGENT_CALL),
+        assertEquals(java.util.Set.of(EffectKind.AGENT_CALL, EffectKind.PLAN_STEP),
                 fleetOf(new Agents(), "a").durableSteps());
     }
 

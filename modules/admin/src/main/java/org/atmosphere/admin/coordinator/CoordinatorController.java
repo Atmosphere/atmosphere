@@ -336,6 +336,14 @@ public final class CoordinatorController {
                     info.put("reason", e.reason());
                 }
             }
+            case CoordinationEvent.StepEntered e -> {
+                info.put("stepPath", e.stepPath());
+                info.put("kind", e.kind());
+            }
+            case CoordinationEvent.StepSettled e -> {
+                info.put("stepPath", e.stepPath());
+                info.put("outcome", e.outcome());
+            }
         }
         return info;
     }

@@ -142,6 +142,15 @@ public class CoordinatorProcessor implements Processor<Object> {
     public static final String COORDINATION_JOURNAL_PROPERTY =
             "org.atmosphere.coordinator.journal";
 
+    /**
+     * Framework property holding the application's plan
+     * {@link org.atmosphere.verifier.policy.Policy}: what
+     * {@code AgentFleet.execute} merges with the coordinator's roster to
+     * verify a plan. Absent, a plan is verified against the roster alone, in
+     * the linear control-flow mode.
+     */
+    public static final String PLAN_POLICY_PROPERTY = "org.atmosphere.verifier.policy";
+
     private final Map<String, Set<String>> dependencyGraph = new ConcurrentHashMap<>();
 
     /**
@@ -300,9 +309,14 @@ public class CoordinatorProcessor implements Processor<Object> {
             var evaluators = resolveEvaluators(aiEnvironment);
             var journalResolution = resolveJournal(framework);
             var journal = journalResolution.journal();
+            // The application's desk: the @Prompt method's HumanDesk parameter
+            // and the human gates of the plans the fleet executes ask through it.
+            var humanDesk = org.atmosphere.ai.human.HumanDesk.of(framework.getAtmosphereConfig());
             AgentFleet fleet = new DefaultAgentFleet(proxies, evaluators,
                     DefaultAgentFleet.DEFAULT_PARALLEL_TIMEOUT_MS, activityListeners,
-                    fleetAnnotation.maxParallel());
+                    fleetAnnotation.maxParallel())
+                    .withPlanSupport(org.atmosphere.coordinator.plan.PlanSupport.of(
+                            coordinatorName, resolvePlanPolicy(framework, coordinatorName), humanDesk));
             // Governance wraps INSIDE journaling (journal(intercepting(base)))
             // so a policy denial is recorded in the journaled event stream as
             // the failed dispatch it is — Decision.Deny's documented audit
@@ -355,8 +369,7 @@ public class CoordinatorProcessor implements Processor<Object> {
                     org.atmosphere.ai.invoke.AgentDirectory.of(framework.getAtmosphereConfig()));
             // A @Prompt method may declare a HumanDesk to ask a human a typed
             // question, through this application's pending questions.
-            injectables.put(org.atmosphere.ai.human.HumanDesk.class,
-                    org.atmosphere.ai.human.HumanDesk.of(framework.getAtmosphereConfig()));
+            injectables.put(org.atmosphere.ai.human.HumanDesk.class, humanDesk);
             if (responseType != null) {
                 injectables.put(Class.class, responseType);
             }
@@ -1176,6 +1189,25 @@ public class CoordinatorProcessor implements Processor<Object> {
      *   <li>{@link CoordinationJournal#NOOP NOOP} fallback.</li>
      * </ol>
      */
+    /**
+     * The plan policy the application published under
+     * {@link #PLAN_POLICY_PROPERTY}, or {@code null}; a value of another type
+     * is ignored with a warning.
+     */
+    static org.atmosphere.verifier.policy.Policy resolvePlanPolicy(AtmosphereFramework framework,
+                                                                   String coordinatorName) {
+        var published = framework.getAtmosphereConfig().properties().get(PLAN_POLICY_PROPERTY);
+        if (published == null) {
+            return null;
+        }
+        if (published instanceof org.atmosphere.verifier.policy.Policy policy) {
+            return policy;
+        }
+        logger.warn("Coordinator '{}': {} holds a {}, not a Policy; plans are verified against the "
+                + "fleet roster alone", coordinatorName, PLAN_POLICY_PROPERTY, published.getClass().getName());
+        return null;
+    }
+
     ResolvedJournal resolveJournal(AtmosphereFramework framework) {
         // 1. Externally-bridged (Spring bean, manual setProperty, etc.).
         var bridged = framework.getAtmosphereConfig()

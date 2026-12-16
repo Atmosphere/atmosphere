@@ -220,7 +220,9 @@ public final class FileCoordinationJournal implements CoordinationJournal {
             @JsonSubTypes.Type(value = CoordinationEvent.AgentActivityChanged.class, name = "AgentActivityChanged"),
             @JsonSubTypes.Type(value = CoordinationEvent.CircuitStateChanged.class, name = "CircuitStateChanged"),
             @JsonSubTypes.Type(value = CoordinationEvent.CommitmentRecorded.class, name = "CommitmentRecorded"),
-            @JsonSubTypes.Type(value = CoordinationEvent.ForkCreated.class, name = "ForkCreated")
+            @JsonSubTypes.Type(value = CoordinationEvent.ForkCreated.class, name = "ForkCreated"),
+            @JsonSubTypes.Type(value = CoordinationEvent.StepEntered.class, name = "StepEntered"),
+            @JsonSubTypes.Type(value = CoordinationEvent.StepSettled.class, name = "StepSettled")
     })
     private abstract static class CoordinationEventMixIn {
     }

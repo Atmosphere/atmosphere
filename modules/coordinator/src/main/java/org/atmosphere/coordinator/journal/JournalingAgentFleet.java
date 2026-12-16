@@ -121,6 +121,23 @@ public final class JournalingAgentFleet implements AgentFleet, AutoCloseable {
                 evalExecutor, false, coordinationIdOverride);
     }
 
+    /** The delegate's plan support, journaling the plan's steps under this fleet's coordination id. */
+    @Override
+    public org.atmosphere.coordinator.plan.PlanSupport planSupport() {
+        return delegate.planSupport().withCoordinationId(coordinationId());
+    }
+
+    @Override
+    public AgentFleet withPlanSupport(org.atmosphere.coordinator.plan.PlanSupport support) {
+        var delegated = delegate.withPlanSupport(support);
+        if (delegated == delegate) {
+            return this;
+        }
+        // Share (not own) the eval executor, like withCancellation.
+        return new JournalingAgentFleet(delegated, journal, coordinatorName,
+                evalExecutor, false, coordinationIdOverride);
+    }
+
     @Override
     public AgentFleet withParentRun(String parentRunId) {
         var delegated = delegate.withParentRun(parentRunId);

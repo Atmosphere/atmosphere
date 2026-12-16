@@ -160,6 +160,8 @@ public final class CoordinationProjection {
             case CoordinationEvent.CoordinationStarted ignored -> null;
             case CoordinationEvent.CoordinationCompleted ignored -> null;
             case CoordinationEvent.ForkCreated ignored -> null;
+            case CoordinationEvent.StepEntered ignored -> null;
+            case CoordinationEvent.StepSettled ignored -> null;
         };
     }
 

@@ -895,8 +895,10 @@ a `PROMPT_INPUT` seed is not resumable there), and runs the run's model turns an
 agent calls again live, writing their exchanges to the conversation memory
 again. Reading a whole run on such a node (`EffectJournal.fold`, which that
 framework itself does not call) fails on a step of a kind it does not know: the
-SQLite journal reads each step's kind back by name. Upgrade every node that
-shares a journal.
+SQLite journal reads each step's kind back by name. A node on 4.0.80 or
+earlier does not know `PLAN_STEP` (the marker of a step of a plan a fleet runs
+with `AgentFleet.execute`) either: reading a whole run that holds one fails the
+same way. Upgrade every node that shares a journal.
 
 A node on a version before the journal's encryption support reads an encrypted
 payload as the ciphertext string (`enc:v1:…`) and does not fail: it replays a
@@ -939,10 +941,10 @@ Quarkus integrations no longer install into them.
 its durable runs are on (`DurableRuns`): the journal, whether it is
 crash-durable, and the steps each deployed endpoint can record, as the endpoint
 wired them, for example
-`Durable runs on (journal sqlite, crash-durable): steps each endpoint can record {/chat=[RUN_INPUT, PROMPT_INPUT, LLM_ROUND, TOOL_CALL, APPROVAL, MODEL_TURN], /fleet=[PROMPT_INPUT, TOOL_CALL, APPROVAL, AGENT_CALL, MODEL_TURN]}`.
+`Durable runs on (journal sqlite, crash-durable): steps each endpoint can record {/chat=[RUN_INPUT, PROMPT_INPUT, LLM_ROUND, TOOL_CALL, APPROVAL, MODEL_TURN], /fleet=[PROMPT_INPUT, TOOL_CALL, APPROVAL, AGENT_CALL, MODEL_TURN, PLAN_STEP]}`.
 `LLM_ROUND` and `RUN_INPUT` are listed for an endpoint on the BuiltIn runtime
 only (recorded when its calls go through the OpenAI-compatible client),
-`AGENT_CALL` for one whose `@Prompt` method receives a coordinator's
+`AGENT_CALL` and `PLAN_STEP` for one whose `@Prompt` method receives a coordinator's
 `AgentFleet`, `HUMAN_INPUT` for one whose `@Prompt` method receives a `HumanDesk`,
 `MEMORY_WRITE` for one with a conversation memory. `TOOL_CALL` and `APPROVAL` are listed for every endpoint: its
 tools come from a registry that can change while it runs, or from an

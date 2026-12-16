@@ -115,9 +115,29 @@ final class DurableTurnFleet implements AgentFleet {
         return view == delegate ? this : new DurableTurnFleet(view, context, session);
     }
 
+    /** The durable scope of the run this turn belongs to. */
+    DurableRunContext context() {
+        return context;
+    }
+
     @Override
     public AgentFleet forTurn(StreamingSession turn) {
         return this;
+    }
+
+    @Override
+    public AgentFleet forPromptTurn(StreamingSession turn) {
+        return this;
+    }
+
+    @Override
+    public org.atmosphere.coordinator.plan.PlanSupport planSupport() {
+        return delegate.planSupport();
+    }
+
+    @Override
+    public AgentFleet withPlanSupport(org.atmosphere.coordinator.plan.PlanSupport support) {
+        return rewrap(delegate.withPlanSupport(support));
     }
 
     @Override

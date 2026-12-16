@@ -95,6 +95,8 @@ public final class DefaultAgentFleet implements AgentFleet {
     private final Semaphore dispatchPermits;
     /** Whether the run this fleet works for was cancelled; never for a shared fleet. */
     private final java.util.function.BooleanSupplier cancelled;
+    /** What {@link #execute} needs from the application owning this fleet. */
+    private final org.atmosphere.coordinator.plan.PlanSupport planSupport;
 
     /** How often an evaluation in flight looks at its run's cancellation. */
     private static final long CANCEL_POLL_MS = 50;
@@ -136,7 +138,8 @@ public final class DefaultAgentFleet implements AgentFleet {
                              List<AgentActivityListener> activityListeners,
                              int maxParallel) {
         this(proxies, evaluators, parallelTimeoutMs, activityListeners,
-                resolveMaxParallel(maxParallel), null, NEVER_CANCELLED);
+                resolveMaxParallel(maxParallel), null, NEVER_CANCELLED,
+                org.atmosphere.coordinator.plan.PlanSupport.none());
     }
 
     private DefaultAgentFleet(Map<String, AgentProxy> proxies,
@@ -145,8 +148,10 @@ public final class DefaultAgentFleet implements AgentFleet {
                               List<AgentActivityListener> activityListeners,
                               int maxParallel,
                               Semaphore sharedPermits,
-                              java.util.function.BooleanSupplier cancelled) {
+                              java.util.function.BooleanSupplier cancelled,
+                              org.atmosphere.coordinator.plan.PlanSupport planSupport) {
         this.cancelled = cancelled;
+        this.planSupport = planSupport;
         this.proxies = Map.copyOf(proxies);
         this.evaluators = List.copyOf(evaluators);
         this.parallelTimeoutMs = parallelTimeoutMs;
@@ -205,7 +210,7 @@ public final class DefaultAgentFleet implements AgentFleet {
             }
         }
         return new DefaultAgentFleet(newProxies, evaluators, parallelTimeoutMs, combined,
-                maxParallel, dispatchPermits, cancelled);
+                maxParallel, dispatchPermits, cancelled, planSupport);
     }
 
     @Override
@@ -220,7 +225,26 @@ public final class DefaultAgentFleet implements AgentFleet {
         var previous = this.cancelled;
         return new DefaultAgentFleet(newProxies, evaluators, parallelTimeoutMs,
                 activityListeners, maxParallel, dispatchPermits,
-                () -> previous.getAsBoolean() || cancelled.getAsBoolean());
+                () -> previous.getAsBoolean() || cancelled.getAsBoolean(), planSupport);
+    }
+
+    @Override
+    public org.atmosphere.coordinator.plan.PlanSupport planSupport() {
+        return planSupport;
+    }
+
+    /**
+     * This fleet answering {@code support} from {@link #planSupport()}: same
+     * proxies, permits and cancellation.
+     */
+    @Override
+    public AgentFleet withPlanSupport(org.atmosphere.coordinator.plan.PlanSupport support) {
+        java.util.Objects.requireNonNull(support, "support");
+        if (support == planSupport) {
+            return this;
+        }
+        return new DefaultAgentFleet(proxies, evaluators, parallelTimeoutMs,
+                activityListeners, maxParallel, dispatchPermits, cancelled, support);
     }
 
     @Override
@@ -243,7 +267,7 @@ public final class DefaultAgentFleet implements AgentFleet {
             newProxies.put(entry.getKey(), entry.getValue().withDispatchMetadata(md));
         }
         return new DefaultAgentFleet(newProxies, evaluators, parallelTimeoutMs,
-                activityListeners, maxParallel, dispatchPermits, cancelled);
+                activityListeners, maxParallel, dispatchPermits, cancelled, planSupport);
     }
 
     @Override

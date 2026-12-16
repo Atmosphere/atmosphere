@@ -116,6 +116,8 @@ class CoordinationEventTest {
             case CoordinationEvent.CommitmentRecorded ignored -> false;
             case CoordinationEvent.CoordinationCompleted ignored -> false;
             case CoordinationEvent.ForkCreated ignored -> false;
+            case CoordinationEvent.StepEntered ignored -> false;
+            case CoordinationEvent.StepSettled ignored -> false;
         };
         assertTrue(matched);
     }

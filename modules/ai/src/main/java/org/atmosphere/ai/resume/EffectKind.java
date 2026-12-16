@@ -104,5 +104,18 @@ public enum EffectKind {
      * pending. A question withdrawn (its turn cancelled) is marked failed and
      * asked again on resume.
      */
-    HUMAN_INPUT
+    HUMAN_INPUT,
+
+    /**
+     * One step of a plan a {@code @Coordinator}'s fleet ran
+     * ({@code AgentFleet.execute}), keyed by the step's label path and its
+     * occurrence in the run. Pending once the step's {@code StepEntered} is in
+     * the coordination journal, committed once its {@code StepSettled} is
+     * (payload: the step's outcome), failed when the step stopped the plan. A
+     * marker, not a memo: a run driven again runs the step again (its calls
+     * replay as {@link #AGENT_CALL} steps, its question as a
+     * {@link #HUMAN_INPUT} step) and journals only the events of the step it
+     * did not journal already.
+     */
+    PLAN_STEP
 }
