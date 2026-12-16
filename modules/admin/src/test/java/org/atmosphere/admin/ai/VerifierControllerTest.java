@@ -163,7 +163,7 @@ class VerifierControllerTest {
         var fanOut = (Map<?, ?>) steps.get(1);
         assertEquals("fanOut", fanOut.get("kind"));
         assertEquals("research", fanOut.get("binding"));
-        assertEquals(Map.of("kind", "atLeast", "n", 1, "deadlineSeconds", 30L), fanOut.get("gather"));
+        assertEquals(Map.of("kind", "atLeast", "n", 1, "deadlineMillis", 30_000L), fanOut.get("gather"));
         assertEquals(List.of(Map.of("tool", "market.analyze", "agent", "market", "skill", "analyze",
                 "arguments", Map.of("c", "@input.company"), "binding", "market")), fanOut.get("branches"));
 
@@ -179,8 +179,29 @@ class VerifierControllerTest {
         var gate = (Map<?, ?>) ((List<?>) conditional.get("then")).get(0);
         assertEquals("gate", gate.get("kind"));
         assertEquals("Proceed?", gate.get("prompt"));
-        assertEquals(600L, gate.get("timeoutSeconds"));
+        assertEquals(600_000L, gate.get("timeoutMillis"));
         assertEquals(List.of("alice"), gate.get("reviewers"));
+    }
+
+    /**
+     * A literal string that starts with {@code @} renders escaped, so it never
+     * reads as a reference; a deadline keeps its milliseconds.
+     */
+    @Test
+    void renderWorkflowEscapesAtLiteralsAndKeepsSubSecondDeadlines() {
+        Workflow plan = Workflow.of("g")
+                .delegate("mailer", "send", Map.of("to", "@alice", "nested", List.of(Map.of("cc", "@bob")),
+                        "ref", Workflow.ref("input.to")), "sent")
+                .fanOut("quick", FanOutNode.Rule.first().within(Duration.ofMillis(1500)),
+                        Workflow.branch("a", "go", Map.of(), "k"))
+                .build();
+
+        var steps = (List<?>) VerifierController.renderWorkflow(plan).get("steps");
+        var delegate = (Map<?, ?>) steps.get(0);
+        assertEquals(Map.of("to", "@@alice", "nested", List.of(Map.of("cc", "@@bob")), "ref", "@input.to"),
+                delegate.get("arguments"));
+        var fanOut = (Map<?, ?>) steps.get(1);
+        assertEquals(Map.of("kind", "first", "deadlineMillis", 1500L), fanOut.get("gather"));
     }
 
     // ── fixtures ────────────────────────────────────────────────────────

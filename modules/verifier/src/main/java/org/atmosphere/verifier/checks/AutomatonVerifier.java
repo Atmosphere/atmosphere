@@ -25,6 +25,7 @@ import org.atmosphere.verifier.ast.Workflow;
 import org.atmosphere.verifier.ast.WorkflowStep;
 import org.atmosphere.verifier.policy.AutomatonState;
 import org.atmosphere.verifier.policy.AutomatonTransition;
+import org.atmosphere.verifier.policy.CallNames;
 import org.atmosphere.verifier.policy.Condition;
 import org.atmosphere.verifier.policy.Policy;
 import org.atmosphere.verifier.policy.SecurityAutomaton;
@@ -75,7 +76,8 @@ import java.util.Set;
  *
  * <h3>Delegates and fan-outs</h3>
  * <p>A {@link DelegateNode} is a call named {@code agent.skill}; transitions
- * match it like a tool. The branches of a {@link FanOutNode} run
+ * match it like a tool, and a transition on {@code agent.*} matches every
+ * delegate of that agent ({@link CallNames}). The branches of a {@link FanOutNode} run
  * concurrently, so their calls may happen in any order, and a rule that
  * settles early may cancel some before they run. The walk therefore
  * explores every subset of the branches in every order: the state set after
@@ -191,7 +193,7 @@ public final class AutomatonVerifier implements PlanVerifier {
                                    List<Violation> out) {
         var relevant = new ArrayList<Integer>();
         for (int j = 0; j < fanOut.branches().size(); j++) {
-            if (hasTransitionOn(automaton, fanOut.branches().get(j).toolName())) {
+            if (hasTransitionOn(automaton, PlanWalk.Call.of(fanOut.branches().get(j)))) {
                 relevant.add(j);
             }
         }
@@ -240,9 +242,9 @@ public final class AutomatonVerifier implements PlanVerifier {
         return any;
     }
 
-    private static boolean hasTransitionOn(SecurityAutomaton automaton, String toolName) {
+    private static boolean hasTransitionOn(SecurityAutomaton automaton, PlanWalk.Call call) {
         for (AutomatonTransition t : automaton.transitions()) {
-            if (t.toolName().equals(toolName)) {
+            if (CallNames.matches(t.toolName(), call.toolName(), call.delegate())) {
                 return true;
             }
         }
@@ -255,7 +257,7 @@ public final class AutomatonVerifier implements PlanVerifier {
                                        PlanWalk.Call call) {
         Set<String> next = new HashSet<>();
         for (String state : current) {
-            List<AutomatonTransition> matching = matchingTransitions(automaton, state, call.toolName());
+            List<AutomatonTransition> matching = matchingTransitions(automaton, state, call);
             if (matching.isEmpty()) {
                 next.add(state);
                 continue;
@@ -320,10 +322,11 @@ public final class AutomatonVerifier implements PlanVerifier {
 
     private static List<AutomatonTransition> matchingTransitions(SecurityAutomaton automaton,
                                                                  String fromState,
-                                                                 String toolName) {
+                                                                 PlanWalk.Call call) {
         var matches = new ArrayList<AutomatonTransition>();
         for (AutomatonTransition t : automaton.transitions()) {
-            if (t.fromState().equals(fromState) && t.toolName().equals(toolName)) {
+            if (t.fromState().equals(fromState)
+                    && CallNames.matches(t.toolName(), call.toolName(), call.delegate())) {
                 matches.add(t);
             }
         }

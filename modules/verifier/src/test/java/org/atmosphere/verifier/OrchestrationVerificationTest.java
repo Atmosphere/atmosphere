@@ -245,6 +245,37 @@ class OrchestrationVerificationTest {
             var plan = wf(step("t", new ToolCallNode(PlanFixtures.SEND, Map.of("b", new SymRef("input..x")), null)));
             assertEquals(List.of("steps[0].arguments.b"), paths(verifier.verify(plan, policy, REGISTRY)));
         }
+
+        /** A dotted read of a fan-out's binding names one of its branch keys. */
+        @Test
+        void aFanOutKeyThatNoBranchBindsIsRefused() {
+            var plan = Workflow.of("g")
+                    .fanOut("research", FanOutNode.Rule.all(),
+                            branch("a", "x", Map.of(), "market"),
+                            branch("b", "y", Map.of(), "finance"))
+                    .delegate("w", "write", Map.of(
+                            "ok", ref("research.market.score"),
+                            "whole", ref("research"),
+                            "typo", ref("research.markt")), "report")
+                    .build();
+            assertEquals(List.of("steps[1].arguments.typo"), paths(verifier.verify(plan, policy, REGISTRY)));
+
+            var predicate = Workflow.of("g")
+                    .fanOut("research", FanOutNode.Rule.all(), branch("a", "x", Map.of(), "market"))
+                    .when("research.finance == high", then -> then.approve("go?", null))
+                    .build();
+            assertEquals(List.of("steps[1].predicate"), paths(verifier.verify(predicate, policy, REGISTRY)));
+        }
+
+        @Test
+        void aBindingThatReplacesAFanOutDropsItsKeys() {
+            var plan = Workflow.of("g")
+                    .fanOut("research", FanOutNode.Rule.all(), branch("a", "x", Map.of(), "market"))
+                    .delegate("r", "redo", Map.of(), "research")
+                    .delegate("w", "write", Map.of("any", ref("research.anything")), "report")
+                    .build();
+            assertTrue(verifier.verify(plan, policy, REGISTRY).isOk());
+        }
     }
 
     @Nested
@@ -422,6 +453,82 @@ class OrchestrationVerificationTest {
                     step("login", delegate("auth", "login", Map.of(), null)),
                     step("post", delegate("feed", "post", Map.of(), null)));
             assertTrue(verifier.verify(plan, policy(), REGISTRY).isOk());
+        }
+
+        /**
+         * JSON text with a duplicate key has no single value to prove a guard
+         * over: the guard is unknown, so the error state stays reachable.
+         */
+        @Test
+        void aGuardOverJsonWithADuplicateKeyIsNotProvenFalse() {
+            var automaton = new SecurityAutomaton("cap",
+                    List.of(new AutomatonState("ok", false), new AutomatonState("error", true)),
+                    List.of(new AutomatonTransition("ok", "error", "payments.transfer", "order.amount > 1000")),
+                    "ok");
+            var policy = new Policy("p", Set.of(), List.of(), List.of(automaton));
+            var safe = wf(step("pay", delegate("payments", "transfer",
+                    Map.of("order", "{\"amount\":1}"), null)));
+            assertTrue(verifier.verify(safe, policy, REGISTRY).isOk());
+            var smuggled = wf(step("pay", delegate("payments", "transfer",
+                    Map.of("order", "{\"amount\":5000,\"amount\":1}"), null)));
+            assertEquals(List.of("steps[0].agent"), paths(verifier.verify(smuggled, policy, REGISTRY)));
+        }
+    }
+
+    /**
+     * A rule keyed {@code agent.*} applies to every delegate of that agent in
+     * every verifier, not only the allowlist: a wildcard rule that matched
+     * nothing would be ignored, fail-open.
+     */
+    @Nested
+    class AgentWildcard {
+
+        @Test
+        void aCapabilityRequirementKeyedOnTheAgentWildcardApplies() {
+            var policy = Policy.allowlist("p", "crm.*")
+                    .withCapabilities(Set.of(), Map.of("crm.*", Set.of("net")));
+            var plan = wf(
+                    step("s", delegate("crm", "send", Map.of(), null)),
+                    step("f", new FanOutNode(List.of(branch("crm", "sync", Map.of(), "k")),
+                            FanOutNode.Rule.all(), "g")));
+            var result = new CapabilityVerifier().verify(plan, policy, REGISTRY);
+            assertEquals(List.of("steps[0].agent", "steps[1].branches[0].agent"), paths(result));
+        }
+
+        @Test
+        void anAgentWildcardDoesNotMatchAToolCall() {
+            var policy = Policy.allowlist("p", "crm.send")
+                    .withCapabilities(Set.of(), Map.of("crm.*", Set.of("net")));
+            var plan = wf(step("t", new ToolCallNode("crm.send", Map.of(), "e")));
+            assertTrue(new CapabilityVerifier().verify(plan, policy, REGISTRY).isOk());
+        }
+
+        @Test
+        void aTaintRuleKeyedOnAgentWildcardsRefusesTheLeak() {
+            var policy = new Policy("p", Set.of(),
+                    List.of(new TaintRule("no-leak", "inbox.*", "mailer.*", "body")), List.of());
+            var plan = wf(
+                    step("read", delegate("inbox", "read", Map.of(), "mail")),
+                    step("send", delegate("mailer", "send", Map.of("body", ref("mail.body")), null)));
+            assertEquals(List.of("steps[1].arguments.body"),
+                    paths(new TaintVerifier().verify(plan, policy, REGISTRY)));
+        }
+
+        @Test
+        void anAutomatonTransitionKeyedOnAnAgentWildcardFires() {
+            var automaton = new SecurityAutomaton("no-feed",
+                    List.of(new AutomatonState("ok", false), new AutomatonState("error", true)),
+                    List.of(new AutomatonTransition("ok", "error", "feed.*", null)),
+                    "ok");
+            var policy = new Policy("p", Set.of(), List.of(), List.of(automaton));
+            var direct = wf(step("post", delegate("feed", "post", Map.of(), null)));
+            assertEquals(List.of("steps[0].agent"), paths(new AutomatonVerifier().verify(direct, policy, REGISTRY)));
+            var branched = wf(step("fan", new FanOutNode(List.of(
+                    branch("web", "search", Map.of(), "a"),
+                    branch("feed", "post", Map.of(), "b")),
+                    FanOutNode.Rule.all(), "g")));
+            assertEquals(List.of("steps[0].branches[1].agent"),
+                    paths(new AutomatonVerifier().verify(branched, policy, REGISTRY)));
         }
     }
 

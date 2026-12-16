@@ -90,19 +90,28 @@ public final class WorkflowExecutor {
      *
      * @param workflow   the verified plan to run.
      * @param initialEnv pre-populated bindings (e.g. user input). May be
-     *                   empty; never null. Defensive copy is taken.
-     * @return immutable map of all bindings produced (initial + per-step).
+     *                   empty; never null. Defensive copy is taken. The
+     *                   caller's input is bound under
+     *                   {@value Workflow#INPUT_BINDING}; when it holds no
+     *                   such entry an empty map is bound there, since the
+     *                   verifier holds {@code input} always in scope.
+     * @return immutable map of all bindings produced (initial, the
+     *         {@value Workflow#INPUT_BINDING} binding, and per-step).
      * @throws WorkflowExecutionException on tool failure; carries the
      *         partial env up to the failing step.
-     * @throws UnresolvedSymRefException  when a SymRef cannot be resolved
-     *         (signals a verifier bug — well-formedness should have
-     *         caught it).
+     * @throws UnresolvedSymRefException  when a SymRef cannot be resolved:
+     *         a field of the caller's input it did not give, or a path into
+     *         a result that does not hold it.
      */
     public Map<String, Object> run(Workflow workflow, Map<String, Object> initialEnv) {
         Objects.requireNonNull(workflow, "workflow");
         Objects.requireNonNull(initialEnv, "initialEnv");
 
         Map<String, Object> env = new LinkedHashMap<>(initialEnv);
+        // The verifier holds `input` always in scope: bind it, so a plan
+        // reading a field of it the caller did not give fails as an
+        // unresolved reference.
+        env.putIfAbsent(Workflow.INPUT_BINDING, Map.of());
         refuseFleetOnlySteps(workflow.steps(), env);
         executeSteps(workflow.steps(), env);
         return Map.copyOf(env);

@@ -53,9 +53,12 @@ import java.util.Objects;
  *
  * <h2>Step shapes</h2>
  * <p>The fields a step sets select its shape; a step that sets the fields of
- * two shapes is refused rather than guessed. A field counts as set when it is
- * a non-blank string or a non-empty list, so a model that fills unused fields
- * with {@code null}, {@code ""} or {@code []} still parses.</p>
+ * two shapes is refused rather than guessed. Every field of a shape counts,
+ * not only the one that names it: a tool step that also sets
+ * {@code timeoutSeconds} or {@code then} is refused. A field counts as set
+ * when it is a non-blank string, a non-empty list, or a present number or
+ * object, so a model that fills unused fields with {@code null}, {@code ""}
+ * or {@code []} still parses.</p>
  * <ul>
  *   <li>{@code agent} + {@code skill}: a {@link DelegateNode}
  *       ({@code arguments}, {@code resultBinding}, {@code outputType});</li>
@@ -146,16 +149,19 @@ public final class WorkflowJsonParser {
                     "Workflow JSON step is null");
         }
         boolean delegateShape = present(step.agent()) || present(step.skill());
-        boolean fanOutShape = step.branches() != null && !step.branches().isEmpty();
-        boolean gateShape = present(step.approvalPrompt());
-        boolean conditionalShape = present(step.condition());
+        boolean fanOutShape = present(step.branches()) || step.gather() != null;
+        boolean gateShape = present(step.approvalPrompt()) || step.timeoutSeconds() != null
+                || present(step.reviewers());
+        boolean conditionalShape = present(step.condition()) || present(step.then())
+                || present(step.otherwise());
         boolean toolShape = present(step.toolName());
         int shapes = (delegateShape ? 1 : 0) + (fanOutShape ? 1 : 0) + (gateShape ? 1 : 0)
                 + (conditionalShape ? 1 : 0) + (toolShape ? 1 : 0);
         if (shapes > 1) {
             throw new StructuredOutputParser.StructuredOutputException(
                     "Workflow step '" + step.label() + "' sets the fields of more than one step "
-                            + "shape (toolName, agent/skill, branches, approvalPrompt, condition)");
+                            + "shape (toolName; agent/skill; branches/gather; "
+                            + "approvalPrompt/timeoutSeconds/reviewers; condition/then/otherwise)");
         }
         if (shapes == 0) {
             throw new StructuredOutputParser.StructuredOutputException(
@@ -168,6 +174,9 @@ public final class WorkflowJsonParser {
                         convertArguments(step.arguments()), step.resultBinding(), step.outputType()));
             }
             if (fanOutShape) {
+                if (!present(step.branches())) {
+                    throw new IllegalArgumentException("a fan-out needs at least one branch");
+                }
                 var branches = new ArrayList<DelegateNode>(step.branches().size());
                 for (BranchJsonRecord branch : step.branches()) {
                     if (branch == null) {
@@ -181,10 +190,16 @@ public final class WorkflowJsonParser {
                         new FanOutNode(branches, toRule(step.gather()), step.resultBinding()));
             }
             if (gateShape) {
+                if (!present(step.approvalPrompt())) {
+                    throw new IllegalArgumentException("a human gate needs an approvalPrompt");
+                }
                 return new WorkflowStep(step.label(), new HumanGateNode(step.approvalPrompt(),
                         seconds(step.timeoutSeconds()), step.reviewers()));
             }
             if (conditionalShape) {
+                if (!present(step.condition())) {
+                    throw new IllegalArgumentException("a conditional needs a condition");
+                }
                 return new WorkflowStep(step.label(), new ConditionalNode(
                         step.condition(), toSteps(step.then()), toSteps(step.otherwise())));
             }
@@ -200,6 +215,10 @@ public final class WorkflowJsonParser {
 
     private static boolean present(String value) {
         return value != null && !value.isBlank();
+    }
+
+    private static boolean present(List<?> value) {
+        return value != null && !value.isEmpty();
     }
 
     private static Duration seconds(Long seconds) {

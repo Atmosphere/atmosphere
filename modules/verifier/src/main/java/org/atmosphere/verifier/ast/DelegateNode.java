@@ -28,8 +28,9 @@ import java.util.Objects;
  * {@link #toolName() agent.skill}: the allowlist admits it when the policy
  * lists {@code agent.skill} or {@code agent.*} (a fleet agent is not a
  * registered tool, so no {@code ToolRegistry} lookup applies), and the
- * capability, taint, automaton and SMT checks key their rules on that
- * name.</p>
+ * capability, taint, automaton and SMT checks apply a rule keyed on that
+ * name or on {@code agent.*} alike
+ * ({@link org.atmosphere.verifier.policy.CallNames}).</p>
  *
  * <p>The {@code WorkflowExecutor} does not run delegates; a plan holding one
  * runs through {@code AgentFleet.execute} in {@code atmosphere-coordinator}.

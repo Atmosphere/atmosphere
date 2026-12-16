@@ -19,6 +19,7 @@ import org.atmosphere.verifier.ast.DelegateNode;
 import org.atmosphere.verifier.ast.FanOutNode;
 import org.atmosphere.verifier.ast.HumanGateNode;
 import org.atmosphere.verifier.ast.SymRef;
+import org.atmosphere.verifier.ast.ToolCallNode;
 import org.atmosphere.verifier.ast.Workflow;
 import org.atmosphere.verifier.ast.WorkflowStep;
 import org.atmosphere.verifier.policy.NumericInvariant;
@@ -74,6 +75,21 @@ class OrchestrationSmtTest {
         VerificationResult result = checker.check(plan, policy());
         assertEquals(1, result.violations().size(), () -> "expected a counterexample: " + result);
         assertEquals("payments.transfer.amount", result.violations().get(0).astPath());
+    }
+
+    /** An invariant keyed {@code agent.*} constrains every delegate of the agent, never a tool call. */
+    @Test
+    void anInvariantKeyedOnAnAgentWildcardIsProven() {
+        var wildcard = new Policy("smt", Set.of(), List.of(), List.of())
+                .withNumericInvariants(List.of(new NumericInvariant("payments.*", "amount",
+                        NumericInvariant.Op.LE, new NumericInvariant.RefBound("limits.max"))));
+        var unsafe = plan(new WorkflowStep("pay", new DelegateNode("payments", "transfer",
+                Map.of("amount", 1_000_000), null)));
+        assertEquals(1, checker.check(unsafe, wildcard).violations().size());
+
+        var tool = plan(new WorkflowStep("pay", new ToolCallNode("payments.transfer",
+                Map.of("amount", 1_000_000), null)));
+        assertTrue(checker.check(tool, wildcard).isOk(), "a wildcard names an agent's delegates only");
     }
 
     @Test

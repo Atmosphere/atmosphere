@@ -25,6 +25,7 @@ import org.atmosphere.verifier.ast.SymRefPath;
 import org.atmosphere.verifier.ast.ToolCallNode;
 import org.atmosphere.verifier.ast.Workflow;
 import org.atmosphere.verifier.ast.WorkflowStep;
+import org.atmosphere.verifier.policy.CallNames;
 import org.atmosphere.verifier.policy.Policy;
 import org.atmosphere.verifier.policy.TaintRule;
 import org.atmosphere.verifier.spi.PlanVerifier;
@@ -83,7 +84,9 @@ import java.util.Set;
  *
  * <h3>Delegates, fan-outs and paths</h3>
  * <p>A {@link DelegateNode} is a call named {@code agent.skill}: it can be
- * a source or a sink of a rule exactly like a tool. Each branch of a
+ * a source or a sink of a rule exactly like a tool, and a rule whose source
+ * or sink is {@code agent.*} applies to every delegate of that agent
+ * ({@link CallNames}). Each branch of a
  * {@link FanOutNode} is processed over its own copy of the taint state at
  * the fan-out (branches never see each other's output), and the fan-out's
  * binding carries the union of every branch's outgoing taint. A reference
@@ -188,7 +191,7 @@ public final class TaintVerifier implements PlanVerifier {
         // BEFORE propagation so a tool that is both a source for one rule
         // and a sink for another is checked on its inbound flow first.
         for (TaintRule rule : rules) {
-            if (!call.toolName().equals(rule.sinkTool())) {
+            if (!CallNames.matches(rule.sinkTool(), call.toolName(), call.delegate())) {
                 continue;
             }
             Object sinkValue = call.arguments().get(rule.sinkParam());
@@ -220,7 +223,7 @@ public final class TaintVerifier implements PlanVerifier {
                     outgoing.addAll(taintOf(ref, bindingTaint)));
         }
         for (TaintRule rule : rules) {
-            if (call.toolName().equals(rule.sourceTool())) {
+            if (CallNames.matches(rule.sourceTool(), call.toolName(), call.delegate())) {
                 outgoing.add(rule.sourceTool());
             }
         }

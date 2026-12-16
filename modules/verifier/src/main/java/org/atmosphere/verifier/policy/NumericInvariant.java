@@ -53,7 +53,9 @@ import java.util.Objects;
  *
  * @param toolName name of the tool the invariant constrains; non-blank. The
  *                 invariant applies to every {@code ToolCallNode} whose tool
- *                 name matches.
+ *                 name matches, and to every delegate named
+ *                 {@code agent.skill} or covered by {@code agent.*}
+ *                 ({@link CallNames}).
  * @param argName  name of the argument whose value is constrained; non-blank.
  *                 If a matching tool call omits this argument, the invariant
  *                 is vacuously satisfied for that call.

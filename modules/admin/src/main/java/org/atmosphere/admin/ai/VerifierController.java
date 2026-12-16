@@ -250,7 +250,10 @@ public final class VerifierController {
      * {@code gate} or {@code conditional}); calls keep the {@code tool},
      * {@code arguments} and {@code binding} fields the Console reads (a
      * delegate's {@code tool} is {@code agent.skill}). Symbolic references
-     * render as {@code "@ref"} at any depth.
+     * render as {@code "@ref"} at any depth, and a literal string starting
+     * with {@code @} as {@code "@@..."}, so the two never read alike. A
+     * gate's timeout renders as {@code timeoutMillis} and a fan-out's
+     * deadline as {@code deadlineMillis}, in milliseconds.
      */
     static Map<String, Object> renderWorkflow(Workflow workflow) {
         var out = new LinkedHashMap<String, Object>();
@@ -293,7 +296,7 @@ public final class VerifierController {
                     s.put("kind", "gate");
                     s.put("prompt", gate.prompt());
                     if (gate.timeout() != null) {
-                        s.put("timeoutSeconds", gate.timeout().toSeconds());
+                        s.put("timeoutMillis", gate.timeout().toMillis());
                     }
                     s.put("reviewers", gate.reviewers());
                 }
@@ -337,7 +340,7 @@ public final class VerifierController {
             }
         }
         if (rule.deadline() != null) {
-            out.put("deadlineSeconds", rule.deadline().toSeconds());
+            out.put("deadlineMillis", rule.deadline().toMillis());
         }
         return out;
     }
@@ -353,6 +356,11 @@ public final class VerifierController {
     private static Object renderArg(Object value) {
         if (value instanceof SymRef ref) {
             return "@" + ref.ref();
+        }
+        if (value instanceof String text && text.startsWith("@")) {
+            // A literal that would read as a reference is escaped, as the
+            // plan's JSON wire format escapes it.
+            return "@" + text;
         }
         if (value instanceof Map<?, ?> map) {
             var out = new LinkedHashMap<String, Object>();

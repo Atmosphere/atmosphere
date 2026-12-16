@@ -49,6 +49,8 @@ import java.util.Set;
  * OP        := "==" | "!=" | "<=" | ">=" | "<" | ">"
  * }</pre>
  *
+ * The operator is the first one outside a quoted literal, so
+ * {@code risk.level != "a==b"} compares against the literal {@code a==b}.
  * The left side is always a variable name (an optional leading {@code @} is
  * stripped, so {@code "@amount"} and {@code "amount"} are equivalent). The
  * right side is a {@code @}-prefixed variable reference, a number, a boolean
@@ -115,10 +117,23 @@ public final class Condition {
         if (s.isEmpty()) {
             throw new IllegalArgumentException("condition must not be blank");
         }
-        for (Op candidate : BY_LENGTH) {
-            int idx = s.indexOf(candidate.symbol);
-            if (idx <= 0) {
-                // idx == 0 means no left operand; idx < 0 means absent.
+        // The first operator outside a quoted literal splits the guard, so an
+        // operator inside the right-hand literal ("a==b") is never taken.
+        char quote = 0;
+        for (int idx = 0; idx < s.length(); idx++) {
+            char c = s.charAt(idx);
+            if (quote != 0) {
+                if (c == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                quote = c;
+                continue;
+            }
+            Op candidate = operatorAt(s, idx);
+            if (candidate == null) {
                 continue;
             }
             String left = s.substring(0, idx).strip();
@@ -137,6 +152,16 @@ public final class Condition {
         throw new IllegalArgumentException(
                 "condition '" + source + "' has no comparison operator "
                         + "(expected one of ==, !=, <=, >=, <, >)");
+    }
+
+    /** The operator starting at {@code idx}, the longest first; {@code null} when none does. */
+    private static Op operatorAt(String s, int idx) {
+        for (Op candidate : BY_LENGTH) {
+            if (s.startsWith(candidate.symbol, idx)) {
+                return candidate;
+            }
+        }
+        return null;
     }
 
     /** Names this condition reads — used to scope-check predicates. */

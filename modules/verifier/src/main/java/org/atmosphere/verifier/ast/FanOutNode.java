@@ -80,10 +80,15 @@ public record FanOutNode(List<DelegateNode> branches, Rule rule, String resultBi
 
     /**
      * When a fan-out settles and which branches it accepts. Every rule may
-     * carry a {@link #deadline()}: {@code null} for none, otherwise positive;
-     * branches still running at the deadline are cancelled and do not count.
+     * carry a {@link #deadline()}: {@code null} for none, otherwise positive
+     * and at most {@value #MAX_DEADLINE_DAYS} days, the longest a human gate
+     * may wait; branches still running at the deadline are cancelled and do
+     * not count.
      */
     public sealed interface Rule permits Rule.All, Rule.FirstSuccess, Rule.FirstWhere, Rule.AtLeast {
+
+        /** Longest deadline a rule may declare, in days. */
+        int MAX_DEADLINE_DAYS = HumanGateNode.MAX_TIMEOUT_DAYS;
 
         /** The gather deadline; {@code null} for none. */
         Duration deadline();
@@ -182,8 +187,15 @@ public record FanOutNode(List<DelegateNode> branches, Rule rule, String resultBi
         }
 
         private static void requireDeadline(Duration deadline) {
-            if (deadline != null && (deadline.isNegative() || deadline.isZero())) {
+            if (deadline == null) {
+                return;
+            }
+            if (deadline.isNegative() || deadline.isZero()) {
                 throw new IllegalArgumentException("deadline must be positive: " + deadline);
+            }
+            if (deadline.compareTo(Duration.ofDays(MAX_DEADLINE_DAYS)) > 0) {
+                throw new IllegalArgumentException(
+                        "deadline must be at most " + MAX_DEADLINE_DAYS + " days: " + deadline);
             }
         }
     }

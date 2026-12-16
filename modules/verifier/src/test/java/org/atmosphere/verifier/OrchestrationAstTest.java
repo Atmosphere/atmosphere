@@ -244,6 +244,73 @@ class OrchestrationAstTest {
         assertEquals(Condition.Tristate.UNKNOWN, Condition.parse("ref.amount < 100").evaluateStatic(args));
     }
 
+    @Test
+    void aPathNameHoldsOnlyIdentifierCharacters() {
+        assertTrue(SymRefPath.isWellFormed("a_b-c.d_e[0].F9"));
+        assertTrue(SymRefPath.isWellFormed("_x"));
+        for (String bad : List.of("my var", "a.b c", "a.\"b\"", "a.b==c", "a b.c", "1a", "a.9", "a.b'c",
+                "a.b!", "a.<b")) {
+            assertFalse(SymRefPath.isWellFormed(bad), bad);
+        }
+    }
+
+    @Test
+    void aConditionFindsItsOperatorOutsideAQuotedLiteral() {
+        var condition = Condition.parse("risk.level != \"a==b\"");
+        assertEquals(java.util.Set.of("risk.level"), condition.referencedNames());
+        assertTrue(condition.evaluate(Map.of("risk", Map.of("level", "low"))));
+        assertFalse(condition.evaluate(Map.of("risk", Map.of("level", "a==b"))));
+        assertTrue(Condition.parse("name == 'x<y'").evaluate(Map.of("name", "x<y")));
+        assertTrue(Condition.parse("n<=2").evaluate(Map.of("n", 2)));
+    }
+
+    @Test
+    void jsonTextWithADuplicateKeyDoesNotResolve() {
+        Map<String, Object> env = Map.of("order", "{\"amount\":5000,\"amount\":1}");
+        assertEquals(Optional.empty(), SymRefPath.resolve(env, "order.amount"));
+        assertEquals(Condition.Tristate.UNKNOWN, Condition.parse("order.amount > 1000").evaluateStatic(env));
+        assertThrows(IllegalArgumentException.class, () -> Condition.parse("order.amount > 1000").evaluate(env));
+    }
+
+    /**
+     * {@code input} is always in scope for the verifier, so the executor
+     * binds it: a plan run without one reads an empty input, and a field of
+     * it that is missing is an unresolved reference, not a verifier bug.
+     */
+    @Test
+    void theExecutorBindsAnEmptyInputWhenTheCallerGivesNone() {
+        var captured = new ArrayList<Map<String, Object>>();
+        var executor = new WorkflowExecutor((tool, args) -> {
+            captured.add(args);
+            return "ok";
+        });
+        Workflow plan = Workflow.of("g").call(PlanFixtures.SEND, Map.of("whole", ref("input")), null).build();
+        var env = executor.run(plan, Map.of());
+        assertEquals(Map.of(), captured.get(0).get("whole"));
+        assertEquals(Map.of(), env.get(Workflow.INPUT_BINDING));
+
+        Workflow field = Workflow.of("g").call(PlanFixtures.SEND, Map.of("c", ref("input.company")), null).build();
+        var ex = assertThrows(UnresolvedSymRefException.class, () -> executor.run(field, Map.of()));
+        assertEquals("input.company", ex.ref());
+        assertFalse(ex.getMessage().contains("WellFormednessVerifier"), ex.getMessage());
+
+        executor.run(field, Map.of(Workflow.INPUT_BINDING, Map.of("company", "ACME")));
+        assertEquals("ACME", captured.get(captured.size() - 1).get("c"));
+    }
+
+    @Test
+    void aHandBuiltConditionalRegistersItsNestedLabels() {
+        var nested = new ConditionalNode("x == 1",
+                List.of(new WorkflowStep("inner", new HumanGateNode("go?", null, null))), List.of());
+        var builder = Workflow.of("g").step("outer", nested);
+        assertThrows(IllegalArgumentException.class,
+                () -> builder.approve("again?", null).step("inner", new HumanGateNode("dup?", null, null)));
+        var twice = new ConditionalNode("x == 1",
+                List.of(new WorkflowStep("same", new HumanGateNode("a?", null, null))),
+                List.of(new WorkflowStep("same", new HumanGateNode("b?", null, null))));
+        assertThrows(IllegalArgumentException.class, () -> Workflow.of("g").step("c", twice));
+    }
+
     // ── executor refusal ────────────────────────────────────────────────
 
     @Test

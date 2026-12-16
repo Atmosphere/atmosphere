@@ -16,13 +16,15 @@
 package org.atmosphere.verifier.ast;
 
 import tools.jackson.core.JacksonException;
-import tools.jackson.databind.ObjectMapper;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 /**
  * Path syntax shared by {@link SymRef} references and
@@ -36,14 +38,26 @@ import java.util.Optional;
  * by index, and a {@link String} holding a JSON object or array is parsed
  * first (tool and agent results are bound as their output text). A value
  * that is neither, a missing key or an index out of range leaves the path
- * unresolved.</p>
+ * unresolved. JSON text holding a duplicate key is not parsed (which of the
+ * two values a reader sees is not something a verifier can prove over), so
+ * a path into it is unresolved too.</p>
+ *
+ * <p>The head and every name are identifiers,
+ * {@code [A-Za-z_][A-Za-z0-9_-]*}: a name holding a space, a quote or an
+ * operator character is malformed, so a path never reads as part of the
+ * expression around it.</p>
  *
  * <p>A plain name (no tail) is never navigated: callers look it up as is,
  * so a bound value is returned untouched.</p>
  */
 public final class SymRefPath {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final JsonMapper MAPPER = JsonMapper.builder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .build();
+
+    /** The head of a path and each of its names. */
+    private static final Pattern NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_-]*");
 
     private SymRefPath() {
     }
@@ -69,8 +83,8 @@ public final class SymRefPath {
     }
 
     /**
-     * Whether {@code path} follows {@code head(.name | [index])*} with a
-     * non-empty head, non-empty names and decimal indexes.
+     * Whether {@code path} follows {@code head(.name | [index])*} with a head
+     * and names matching {@code [A-Za-z_][A-Za-z0-9_-]*} and decimal indexes.
      */
     public static boolean isWellFormed(String path) {
         return segments(path).isPresent();
@@ -119,8 +133,8 @@ public final class SymRefPath {
         try {
             return MAPPER.readValue(trimmed, Object.class);
         } catch (JacksonException notJson) {
-            // Text that only looks like JSON has no fields to navigate; the
-            // caller reports the path as unresolved.
+            // Text that only looks like JSON, or holds a duplicate key, has no
+            // fields to navigate; the caller reports the path as unresolved.
             return null;
         }
     }
@@ -129,7 +143,7 @@ public final class SymRefPath {
     private static Optional<List<Segment>> segments(String path) {
         Objects.requireNonNull(path, "path");
         String head = head(path);
-        if (head.isBlank() || head.indexOf(']') >= 0) {
+        if (!NAME.matcher(head).matches()) {
             return Optional.empty();
         }
         var out = new ArrayList<Segment>();
@@ -142,7 +156,7 @@ public final class SymRefPath {
                     end++;
                 }
                 String name = path.substring(i + 1, end);
-                if (name.isBlank() || name.indexOf(']') >= 0) {
+                if (!NAME.matcher(name).matches()) {
                     return Optional.empty();
                 }
                 out.add(new Segment.Name(name));

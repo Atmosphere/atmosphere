@@ -168,7 +168,15 @@ public record Workflow(String goal, List<WorkflowStep> steps) {
             return step(null, null, new HumanGateNode(prompt, timeout, List.of(reviewers)));
         }
 
-        /** Append any node under {@code label}, or a generated label when {@code null}. */
+        /**
+         * Append any node under {@code label}, or a generated label when
+         * {@code null}. The labels of a hand-built {@link ConditionalNode}'s
+         * steps, at any depth, are registered too, so they stay unique across
+         * the workflow.
+         *
+         * @throws IllegalArgumentException when {@code label}, or a label
+         *         nested in {@code node}, is already taken
+         */
         public Builder step(String label, PlanNode node) {
             return step(label, null, node);
         }
@@ -189,8 +197,31 @@ public record Workflow(String goal, List<WorkflowStep> steps) {
             } else {
                 resolved = autoLabel(binding);
             }
+            if (node instanceof ConditionalNode conditional) {
+                var nested = new ArrayList<String>();
+                nestedLabels(conditional, nested);
+                var seen = new HashSet<String>();
+                for (String n : nested) {
+                    if (labels.contains(n) || !seen.add(n)) {
+                        labels.remove(resolved);
+                        throw new IllegalArgumentException("duplicate step label '" + n + "'");
+                    }
+                }
+                labels.addAll(nested);
+            }
             steps.add(new WorkflowStep(resolved, node));
             return this;
+        }
+
+        private static void nestedLabels(ConditionalNode conditional, List<String> out) {
+            for (var arm : List.of(conditional.thenSteps(), conditional.elseSteps())) {
+                for (WorkflowStep step : arm) {
+                    out.add(step.label());
+                    if (step.node() instanceof ConditionalNode inner) {
+                        nestedLabels(inner, out);
+                    }
+                }
+            }
         }
 
         private String autoLabel(String binding) {

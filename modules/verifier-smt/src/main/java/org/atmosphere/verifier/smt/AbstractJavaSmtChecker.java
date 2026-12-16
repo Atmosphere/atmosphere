@@ -23,6 +23,7 @@ import org.atmosphere.verifier.ast.SymRef;
 import org.atmosphere.verifier.ast.ToolCallNode;
 import org.atmosphere.verifier.ast.Workflow;
 import org.atmosphere.verifier.ast.WorkflowStep;
+import org.atmosphere.verifier.policy.CallNames;
 import org.atmosphere.verifier.policy.NumericInvariant;
 import org.atmosphere.verifier.policy.Policy;
 import org.atmosphere.verifier.spi.SmtChecker;
@@ -197,7 +198,8 @@ public abstract class AbstractJavaSmtChecker implements SmtChecker {
      * conditional branch must still be proven — under {@code BRANCHING} the
      * branch may run, so skipping it would be fail-open (Mode Parity,
      * Correctness Invariant #7). A {@link DelegateNode} matches an invariant
-     * whose tool name is {@code agent.skill}.
+     * whose tool name is {@code agent.skill} or {@code agent.*}
+     * ({@link CallNames}).
      */
     private void checkInvariantInSteps(SolverContext ctx,
                                        IntegerFormulaManager imgr,
@@ -208,13 +210,13 @@ public abstract class AbstractJavaSmtChecker implements SmtChecker {
                                        List<Violation> violations) {
         for (WorkflowStep step : steps) {
             switch (step.node()) {
-                case ToolCallNode call -> checkCall(ctx, imgr, bmgr, call.toolName(),
+                case ToolCallNode call -> checkCall(ctx, imgr, bmgr, call.toolName(), false,
                         call.arguments(), inv, astPath, violations);
-                case DelegateNode delegate -> checkCall(ctx, imgr, bmgr, delegate.toolName(),
+                case DelegateNode delegate -> checkCall(ctx, imgr, bmgr, delegate.toolName(), true,
                         delegate.arguments(), inv, astPath, violations);
                 case FanOutNode fanOut -> {
                     for (DelegateNode branch : fanOut.branches()) {
-                        checkCall(ctx, imgr, bmgr, branch.toolName(), branch.arguments(),
+                        checkCall(ctx, imgr, bmgr, branch.toolName(), true, branch.arguments(),
                                 inv, astPath, violations);
                     }
                 }
@@ -238,11 +240,12 @@ public abstract class AbstractJavaSmtChecker implements SmtChecker {
                            IntegerFormulaManager imgr,
                            BooleanFormulaManager bmgr,
                            String toolName,
+                           boolean delegate,
                            Map<String, Object> args,
                            NumericInvariant inv,
                            String astPath,
                            List<Violation> violations) {
-        if (!toolName.equals(inv.toolName())) {
+        if (!CallNames.matches(inv.toolName(), toolName, delegate)) {
             return;
         }
         if (!args.containsKey(inv.argName())) {

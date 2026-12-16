@@ -130,6 +130,39 @@ class WorkflowJsonOrchestrationTest {
         assertTrue(ex.getMessage().contains("more than one step shape"), ex::getMessage);
     }
 
+    /** A field of another shape counts toward it even beside the field that names the shape. */
+    @Test
+    void aToolStepCarryingTheFieldsOfAnotherShapeIsRefused() {
+        for (String extra : List.of(
+                "\"timeoutSeconds\": 3600",
+                "\"reviewers\": [\"alice\"]",
+                "\"then\": [ { \"label\": \"t\", \"approvalPrompt\": \"go?\" } ]",
+                "\"otherwise\": [ { \"label\": \"o\", \"approvalPrompt\": \"go?\" } ]",
+                "\"gather\": { \"kind\": \"all\" }")) {
+            String json = "{ \"goal\": \"g\", \"steps\": [ { \"label\": \"x\", \"toolName\": \"fetch_emails\", "
+                    + extra + " } ] }";
+            var ex = assertThrows(StructuredOutputParser.StructuredOutputException.class, () -> parser.parse(json),
+                    json);
+            assertTrue(ex.getMessage().contains("more than one step shape"), ex::getMessage);
+        }
+        // A shape named only by a field it needs a partner for is a typed error.
+        String thenOnly = "{ \"goal\": \"g\", \"steps\": [ { \"label\": \"x\", "
+                + "\"then\": [ { \"label\": \"t\", \"approvalPrompt\": \"go?\" } ] } ] }";
+        assertThrows(StructuredOutputParser.StructuredOutputException.class, () -> parser.parse(thenOnly));
+    }
+
+    @Test
+    void aFanOutDeadlineIsCappedLikeAGateTimeout() {
+        assertThrows(IllegalArgumentException.class, () -> FanOutNode.Rule.all().within(Duration.ofDays(31)));
+        assertEquals(Duration.ofDays(30), FanOutNode.Rule.first().within(Duration.ofDays(30)).deadline());
+        String json = "{ \"goal\": \"g\", \"steps\": [ { \"label\": \"f\", \"branches\": [ { \"agent\": \"a\", "
+                + "\"skill\": \"x\", \"resultBinding\": \"k\" } ], \"gather\": { \"kind\": \"all\", "
+                + "\"deadlineSeconds\": " + Duration.ofDays(31).toSeconds() + " }, \"resultBinding\": \"o\" } ] }";
+        assertThrows(StructuredOutputParser.StructuredOutputException.class, () -> parser.parse(json));
+        String huge = json.replace(String.valueOf(Duration.ofDays(31).toSeconds()), String.valueOf(Long.MAX_VALUE));
+        assertThrows(StructuredOutputParser.StructuredOutputException.class, () -> parser.parse(huge));
+    }
+
     @Test
     void invalidNodesBecomeTypedParseErrors() {
         for (String step : List.of(

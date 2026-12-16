@@ -17,6 +17,7 @@ package org.atmosphere.verifier.checks;
 
 import org.atmosphere.ai.tool.ToolRegistry;
 import org.atmosphere.verifier.ast.Workflow;
+import org.atmosphere.verifier.policy.CallNames;
 import org.atmosphere.verifier.policy.Policy;
 import org.atmosphere.verifier.spi.PlanVerifier;
 import org.atmosphere.verifier.spi.VerificationResult;
@@ -76,7 +77,7 @@ public final class AllowlistVerifier implements PlanVerifier {
                               List<Violation> out) {
         String toolName = call.toolName();
         if (call.delegate()) {
-            String agentWildcard = toolName.substring(0, toolName.indexOf('.')) + ".*";
+            String agentWildcard = CallNames.agentWildcard(toolName);
             if (!policy.allowedTools().contains(toolName)
                     && !policy.allowedTools().contains(agentWildcard)) {
                 out.add(new Violation(
