@@ -77,7 +77,7 @@ Rules enforced by hooks:
 atmosphere/
 ├── modules/
 │   ├── cpr/                       (atmosphere-runtime - core framework)
-│   ├── spring-boot-starter/       (Spring Boot 4.0 integration)
+│   ├── spring-boot-starter/       (Spring Boot 4 integration)
 │   ├── quarkus-extension/         (Quarkus 3.21+ integration)
 │   │   ├── runtime/
 │   │   └── deployment/
@@ -88,14 +88,14 @@ atmosphere/
 │   ├── spring-boot-chat/
 │   └── quarkus-chat/
 ├── atmosphere.js/                 (TypeScript client library)
-└── pom.xml                        (4.0.57-SNAPSHOT, JDK 21)
+└── pom.xml                        (JDK 21; version in pom.xml)
 ```
 
 ### Key Artifacts
 | Module | ArtifactId | Description |
 |--------|-----------|-------------|
 | Core | `atmosphere-runtime` | Main framework JAR |
-| Spring Boot | `atmosphere-spring-boot-starter` | Spring Boot 4.0 auto-configuration |
+| Spring Boot | `atmosphere-spring-boot-starter` | Spring Boot 4 auto-configuration |
 | Quarkus Runtime | `atmosphere-quarkus-extension` | Quarkus 3.21+ runtime |
 | Quarkus Deployment | `atmosphere-quarkus-extension-deployment` | Quarkus build-time processing |
 | Quarkus 4 Runtime | `atmosphere-quarkus4-extension` | Quarkus 4 runtime |
@@ -108,8 +108,8 @@ atmosphere/
 - All Java files MUST have the copyright header (enforced by Spotless; `./mvnw spotless:apply` adds a missing one)
 - Commit without AI assistant-related commit messages
 - Do not add AI-generated commit text in commit messages
-- **NEVER add `Co-authored-by:` trailers to commits** — no Copilot, no Claude, no AI attribution of any kind
-- NEVER USE `--no-verify` WHEN COMMITTING CODE
+- No `Co-authored-by:` or other AI-attribution trailers in commits (the commit-msg hook rejects them)
+- Never commit or push with `--no-verify`
 - Match the style and formatting of surrounding code
 - Make the smallest reasonable changes to get to the desired outcome
 - NEVER remove code comments unless you can prove they are actively false
@@ -158,7 +158,7 @@ cannot fix: copy the header in by hand. Third-party notices go in a separate com
 - **Spotless**: `spotless:check` runs in `validate` phase and fails the build. Configured inline in the root `pom.xml`: fails on a missing or altered Apache 2.0 license header, on unused, duplicate, `java.lang` and same-package imports and on any tab character in `src/**/*.java` (plus the JBang sources under `generator/` and `scripts/`, checked only from the root project; `scripts/architectural-validation.sh` fails on a tracked Java file outside these includes). Duplicate imports are matched on the imported name (static and non-static apart) within the import section: indentation, extra blanks and a trailing `//` comment do not hide one; blanks inside the dotted name, a trailing `/* */` comment on the earlier copy or two imports on one line do. `./mvnw spotless:apply` adds a missing header, removes the imports and expands leading tabs to spaces; a tab elsewhere in a line (e.g. inside a string literal) is reported for a hand fix. No code formatter is applied.
 - **Not enforced (PMD was removed)**: the build no longer runs PMD, and nothing replaced the rules it enforced on main and test sources: unused local variables, unused private fields, unused private methods, unused parameters of private methods, assignments whose value is never read (`UnusedAssignment`), `size() == 0` instead of `isEmpty()` (`UseCollectionIsEmpty`), `ThreadGroup` use (`AvoidThreadGroup`) and calling `Thread.run()` directly (`DontCallThreadRun`). javac `-Xlint:all` has no lint for any of them; catch them in review or in the IDE.
 - **Pre-commit hook**: blocks commits containing unused or duplicate imports in staged Java files, and compiles the Maven module owning each staged Java file (javac `-Werror` plus the Spotless check, so the license header too); root-project Java files (`generator/`, `scripts/`) get `./mvnw -N spotless:check`, and a Java file outside every Spotless include fails its architectural validation
-- All checks can be skipped with `-Pfastinstall` for local iteration, but **you MUST run a full `./mvnw compile` (without `-Pfastinstall`) before committing** to verify zero warnings.
+- `-Pfastinstall` skips these checks for local iteration. Before committing, run `./mvnw compile -pl <modules>` (without `-Pfastinstall`; add `-amd` when the change can break dependent modules): the pre-commit hook compiles only the modules owning staged `.java` files, so it misses Kotlin-only, `pom.xml`-only and resource-only changes and warnings in dependent modules, and it skips compiling under the sandbox-only `ATMOSPHERE_OFFLINE_COMMIT` bypass.
 - **Architectural validation** (`scripts/architectural-validation.sh`, run by the pre-commit hook and CI): among its checks, framework code reading AI state through the process-wide `AiConfig`/`AgentRuntimeResolver` statics, `AiEnvironment.current()` or `AiEnvironment.processDefault()` fails unless allowlisted with a reason (see Correctness Invariant #1).
 - **Do NOT introduce new `@SuppressWarnings` annotations** without justification. If a suppression is necessary (e.g., unavoidable raw type from a third-party API), add a comment explaining why.
 
@@ -277,7 +277,7 @@ Before committing, verify these for every changed file:
 
 ### Before Committing
 ```bash
-# 1. Compile and verify ZERO warnings (mandatory — do not skip)
+# 1. Compile and verify zero warnings
 ./mvnw compile -pl modules/cpr
 
 # 2. Full build of changed module with tests
@@ -316,15 +316,14 @@ The script picks one of three modes from the diff:
 
 Independent of the mode, a pushed change to a root-owned Java source (`generator/**/*.java`, `scripts/**/*.java`) runs `./mvnw -B -ntp -q -N spotless:check` when the mode is not `full` (the full build already checks them), and any pushed `.java` file selects the architectural validation, which fails on a Java file outside every Spotless include. `--dry-run` prints the selected checks and the Maven command without running them.
 
-**The reactor build runs in a cloud session, not on the Mac** (the `remote-work` skill, like dravr-platform's clippy). `--dry-run` prints the push's `cloud build (--cmd)`; send it with `.claude/skills/remote-work/remote-work.sh prepare --cmd "<that command>"` and `RemoteTrigger`, then record the `VERDICT: CLEAN` with `scripts/remote-build-verdict.sh record <PATCH_SHA> "<that command>"`. The script then skips its reactor build when the recorded verdict covers `HEAD`'s tree and that command, and still runs every static gate. No record, or any mismatch, builds locally as before.
+**The reactor build runs in a cloud session, not on the Mac** (the `remote-work` skill). `--dry-run` prints the push's `cloud build (--cmd)`; send it with `.claude/skills/remote-work/remote-work.sh prepare --cmd "<that command>"` and `RemoteTrigger`, then record the `VERDICT: CLEAN` with `scripts/remote-build-verdict.sh record <PATCH_SHA> "<that command>"`. The script then skips its reactor build when the recorded verdict covers `HEAD`'s tree and that command, and still runs every static gate. No record, or any mismatch, builds locally as before.
 
 The script stamps a marker in `.git/validation-passed` valid for 30 minutes. The pre-push hook checks the marker is fresh and matches the current commit. The marker lives in that checkout's git dir, so in a worktree it is per-worktree.
 
-**Always cancel previous GitHub Actions runs on the branch before pushing** to avoid runner congestion:
+Before pushing, cancel the queued or running runs your push supersedes on the branch, so stale runs don't hold runners for every branch. Never cancel a `Release:` run: `release-4x.yml` has no concurrency guard, and a release cancelled mid-publish leaves a partial publish.
 ```bash
-gh run list --branch $(git branch --show-current) --json databaseId,status -q '.[] | select(.status == "queued" or .status == "in_progress") | .databaseId' | xargs -I{} gh run cancel {}
+gh run list --branch "$(git branch --show-current)" --json databaseId,status,workflowName -q '.[] | select((.status == "queued" or .status == "in_progress") and (.workflowName | startswith("Release") | not)) | .databaseId' | xargs -I{} gh run cancel {}
 ```
-This frees up runners for the new push. Without this, stale queued runs accumulate and block CI for all branches.
 
 ### Before Merging / PR
 ```bash
@@ -352,7 +351,7 @@ This frees up runners for the new push. Without this, stale queued runs accumula
 - Package manager: npm (uses package-lock.json)
 - Build: `npm run build`
 - Test: `npm test`
-- Version: 5.0.32
+- Version: see `atmosphere.js/package.json`
 
 ## Sample Applications
 
@@ -447,7 +446,7 @@ costs credibility and has to be chased down and rolled back.
   commit hash in hand, you're making it up.
 - **Sample counts, template counts, number of anything** — always verify against the source
   of truth (`cli/samples.json`, `cli/atmosphere` `cmd_new` template map, `modules/` listing, etc.).
-- **Capability matrices** — see `tutorial/11-ai-adapters.md` + `AbstractAgentRuntimeContractTest.expectedCapabilities()`.
+- **Capability matrices** — see `modules/ai/README.md` (Capability Matrix) + `AbstractAgentRuntimeContractTest.expectedCapabilities()`.
   Do not update one side without the other.
 - **Backend/store implementations** — enumerating "SQLite, Redis, Postgres" when only SQLite
   ships is a classic. Check the actual `src/main` directory for concrete implementations.
@@ -507,9 +506,8 @@ because nothing in isolation is a lie.
    situation and the other is being misapplied to dodge work. If you find
    yourself reaching for a rule to justify *not* doing hard work, stop —
    the rule demanding the work almost always wins. Concrete failure:
-   citing `feedback_no_adjacent_debt_cleanup.md` to justify leaving red CI
-   on `main`, when `feedback_ci_accountability.md` is the actual governing
-   rule ("red CI blocks all devs — fix immediately").
+   citing "no adjacent cleanup" to justify leaving red CI on `main`, when
+   "red CI blocks all devs — fix it immediately" is the governing rule.
 
 2. **Cherry-picking which memory to cite.**
    Quoting one feedback memory while a contradicting one exists in
@@ -517,14 +515,11 @@ because nothing in isolation is a lie.
    a memory as authority, search `MEMORY.md` for related entries on the
    same topic and reconcile them in the open.
 
-3. **Reporting status that the rules say not to report.**
-   `feedback_no_prompt_on_failure.md` and `feedback_ci_accountability.md`
-   say "fix red CI autonomously, do NOT report red CI — only report when
-   green." A "CI status: 1 red, here's the diagnosis" message *is* the
-   failure mode those memories forbid. Following the letter of
-   "transparency" while breaking the spirit of "don't make the project maintainer
-   babysit broken CI" is dishonesty. If CI is red, the next message
-   should be the green-CI confirmation, not a status report.
+3. **Handing red CI back instead of fixing it.**
+   Red CI you can fix is yours to fix before you report: a "CI status:
+   1 red, here's the diagnosis" message that stops there makes the project
+   maintainer babysit broken CI. Report red CI only when you cannot fix it,
+   with what you tried and what is blocking.
 
 4. **"Pre-existing failure" / "not my regression" as an exit ramp.**
    Accountability for `main` transfers on every push. If you push and the
@@ -533,8 +528,8 @@ because nothing in isolation is a lie.
    excuse.
 
 5. **Asking permission for actions memory has already mandated.**
-   "Want me to dig into the CLI failure?" when `feedback_ci_accountability.md`
-   says "fix red CI immediately" is a stall, not a question. Before
+   "Want me to dig into the CLI failure?" when a memory already says
+   "fix red CI immediately" is a stall, not a question. Before
    drafting a "Should I…?" message, grep `MEMORY.md` for prior guidance —
    if the answer is already there, just do the work.
 
@@ -563,8 +558,8 @@ above. Apply these tiebreakers, in order:
    different rule would let you ask permission, just do the action. Asking
    permission for something already mandated is anti-pattern #5.
 4. **Scope discipline beats scope expansion.** If you are tempted to bundle
-   adjacent cleanup into a feature branch, `feedback_no_adjacent_debt_cleanup.md`
-   wins unless `feedback_ci_accountability.md` (red CI on main) is in play.
+   adjacent cleanup into a feature branch, leave it out, unless it is red CI
+   on `main`, which is always fixed first.
 
 ### When you catch yourself doing one of these
 
@@ -598,8 +593,10 @@ above. Apply these tiebreakers, in order:
 </important>
 
 ## Getting Help
-- Always ask for clarification rather than making assumptions
-- If you're having trouble with something, stop and ask for help
+- Ask when a decision is the maintainer's to make (scope, compatibility, a release, anything
+  outward-facing) or when an ambiguity can't be settled from the request or the code. Otherwise
+  decide, state the assumption, and continue.
+- If you are stuck after trying, say what you tried and what is blocking.
 
 ## Knowledge Vault & Documentation Routing
 
