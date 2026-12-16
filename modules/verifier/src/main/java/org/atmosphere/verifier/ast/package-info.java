@@ -25,11 +25,11 @@
  *       workflow has been verified. The LLM never sees attacker-controlled
  *       data while generating the plan — that is the central security
  *       invariant the foundation enforces.</li>
- *   <li>The AST is a closed (sealed) hierarchy. Verifiers exhaustively
- *       pattern-match on {@link org.atmosphere.verifier.ast.PlanNode};
- *       new node kinds (e.g. {@code Conditional}, {@code Loop}) require an
- *       SPI revision and a corresponding update to every verifier — by
- *       design.</li>
+ *   <li>The AST is a closed (sealed) hierarchy. Verifiers match on
+ *       {@link org.atmosphere.verifier.ast.PlanNode} with exhaustive
+ *       {@code switch}es that have no {@code default} branch, so a new node
+ *       kind fails to compile until every verifier, the executor and the
+ *       admin renderer handle it.</li>
  * </ol>
  */
 package org.atmosphere.verifier.ast;

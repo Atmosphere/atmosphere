@@ -16,7 +16,6 @@
 package org.atmosphere.verifier.checks;
 
 import org.atmosphere.ai.tool.ToolRegistry;
-import org.atmosphere.verifier.ast.ToolCallNode;
 import org.atmosphere.verifier.ast.Workflow;
 import org.atmosphere.verifier.policy.Policy;
 import org.atmosphere.verifier.spi.PlanVerifier;
@@ -27,10 +26,17 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Asserts every {@link ToolCallNode} in the workflow — including those
- * nested in conditional branches — names a tool that (a) appears in
- * {@link Policy#allowedTools()} and (b) is actually registered with the
- * supplied {@link ToolRegistry}.
+ * Asserts every {@link org.atmosphere.verifier.ast.ToolCallNode} in the
+ * workflow — including those nested in conditional branches — names a tool
+ * that (a) appears in {@link Policy#allowedTools()} and (b) is actually
+ * registered with the supplied {@link ToolRegistry}.
+ *
+ * <p>A {@link org.atmosphere.verifier.ast.DelegateNode}, standalone or as a
+ * fan-out branch, is allowed when {@link Policy#allowedTools()} lists
+ * {@code agent.skill} or {@code agent.*}. It is not looked up in the
+ * {@link ToolRegistry}: it names a fleet agent, not a tool. The
+ * {@code agent.*} wildcard admits delegates only; a tool call is always
+ * matched on its exact name.</p>
  *
  * <p>The dual check matters: the policy might allow {@code send_email}
  * even though no implementation is registered (deployment drift), or a
@@ -63,12 +69,25 @@ public final class AllowlistVerifier implements PlanVerifier {
         return VerificationResult.of(violations);
     }
 
-    private void checkOneCall(ToolCallNode call,
+    private void checkOneCall(PlanWalk.Call call,
                               String stepPath,
                               Policy policy,
                               ToolRegistry registry,
                               List<Violation> out) {
         String toolName = call.toolName();
+        if (call.delegate()) {
+            String agentWildcard = toolName.substring(0, toolName.indexOf('.')) + ".*";
+            if (!policy.allowedTools().contains(toolName)
+                    && !policy.allowedTools().contains(agentWildcard)) {
+                out.add(new Violation(
+                        CATEGORY,
+                        "Delegate '" + toolName + "' is not in policy allowlist "
+                                + policy.allowedTools() + " (allow '" + toolName
+                                + "' or '" + agentWildcard + "')",
+                        stepPath + call.nameField()));
+            }
+            return;
+        }
         if (!policy.allowedTools().contains(toolName)) {
             out.add(new Violation(
                     CATEGORY,

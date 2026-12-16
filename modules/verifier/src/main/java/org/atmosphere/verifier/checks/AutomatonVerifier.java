@@ -17,6 +17,9 @@ package org.atmosphere.verifier.checks;
 
 import org.atmosphere.ai.tool.ToolRegistry;
 import org.atmosphere.verifier.ast.ConditionalNode;
+import org.atmosphere.verifier.ast.DelegateNode;
+import org.atmosphere.verifier.ast.FanOutNode;
+import org.atmosphere.verifier.ast.HumanGateNode;
 import org.atmosphere.verifier.ast.ToolCallNode;
 import org.atmosphere.verifier.ast.Workflow;
 import org.atmosphere.verifier.ast.WorkflowStep;
@@ -70,6 +73,22 @@ import java.util.Set;
  * at the branch point; the resulting state sets are unioned. An error
  * reachable through either arm is a violation.</p>
  *
+ * <h3>Delegates and fan-outs</h3>
+ * <p>A {@link DelegateNode} is a call named {@code agent.skill}; transitions
+ * match it like a tool. The branches of a {@link FanOutNode} run
+ * concurrently, so their calls may happen in any order, and a rule that
+ * settles early may cancel some before they run. The walk therefore
+ * explores every subset of the branches in every order: the state set after
+ * a subset {@code S} is the union, over each branch {@code b} in {@code S},
+ * of advancing the states after {@code S \ {b}} through {@code b}. An error
+ * state reachable after any subset is a violation. Only branches the
+ * automaton has a transition on take part (the others cannot move it), and
+ * the walk refuses a fan-out with more than {@value #MAX_ORDERED_BRANCHES}
+ * such branches rather than prove less than every order. After an
+ * {@code all} rule the plan continues only when every branch ran, so the
+ * walk continues from the full subset; after any other rule it continues
+ * from every subset. A {@link HumanGateNode} moves no automaton.</p>
+ *
  * <p>Priority 40 — last in the built-in chain. Cheaper checks
  * (structure 5, allowlist 10, well-formed 20, capability 25, taint 30)
  * run first; the automaton walk is paid only for plans that survived
@@ -78,6 +97,12 @@ import java.util.Set;
 public final class AutomatonVerifier implements PlanVerifier {
 
     static final String CATEGORY = "automaton";
+
+    /**
+     * Most fan-out branches with a transition in one automaton the walk
+     * orders exhaustively ({@code 2^n} subsets).
+     */
+    static final int MAX_ORDERED_BRANCHES = 10;
 
     @Override
     public String name() {
@@ -117,27 +142,117 @@ public final class AutomatonVerifier implements PlanVerifier {
         for (int i = 0; i < steps.size(); i++) {
             WorkflowStep step = steps.get(i);
             String stepPath = prefix + "[" + i + "]";
-            var node = step.node();
-            if (node instanceof ToolCallNode call) {
-                current = advance(automaton, current, call);
-                detectError(automaton, current, stepPath,
-                        step.label(), call.toolName(), errorEmitted, out);
-            } else if (node instanceof ConditionalNode cond) {
-                Set<String> thenStates = walk(automaton, cond.thenSteps(), current,
-                        errorEmitted, out, stepPath + ".then");
-                Set<String> elseStates = walk(automaton, cond.elseSteps(), current,
-                        errorEmitted, out, stepPath + ".otherwise");
-                current = new HashSet<>(thenStates);
-                current.addAll(elseStates);
+            switch (step.node()) {
+                case ToolCallNode call -> current = callStep(automaton, current, PlanWalk.Call.of(call),
+                        stepPath, step.label(), errorEmitted, out);
+                case DelegateNode delegate -> current = callStep(automaton, current,
+                        PlanWalk.Call.of(delegate), stepPath, step.label(), errorEmitted, out);
+                case FanOutNode fanOut -> current = fanOutStep(automaton, current, fanOut,
+                        stepPath, step.label(), errorEmitted, out);
+                case ConditionalNode cond -> {
+                    Set<String> thenStates = walk(automaton, cond.thenSteps(), current,
+                            errorEmitted, out, stepPath + ".then");
+                    Set<String> elseStates = walk(automaton, cond.elseSteps(), current,
+                            errorEmitted, out, stepPath + ".otherwise");
+                    current = new HashSet<>(thenStates);
+                    current.addAll(elseStates);
+                }
+                case HumanGateNode gate -> {
+                    // A gate is not a call: no transition fires.
+                }
             }
         }
         return current;
     }
 
-    /** Compute the successor state set for a single tool call. */
+    private Set<String> callStep(SecurityAutomaton automaton,
+                                 Set<String> current,
+                                 PlanWalk.Call call,
+                                 String stepPath,
+                                 String stepLabel,
+                                 boolean[] errorEmitted,
+                                 List<Violation> out) {
+        Set<String> next = advance(automaton, current, call);
+        detectError(automaton, next, stepPath, call.nameField(),
+                stepLabel, call.toolName(), errorEmitted, out);
+        return next;
+    }
+
+    /**
+     * Walk a fan-out over every subset of its branches in every order (see
+     * the class documentation).
+     */
+    private Set<String> fanOutStep(SecurityAutomaton automaton,
+                                   Set<String> current,
+                                   FanOutNode fanOut,
+                                   String stepPath,
+                                   String stepLabel,
+                                   boolean[] errorEmitted,
+                                   List<Violation> out) {
+        var relevant = new ArrayList<Integer>();
+        for (int j = 0; j < fanOut.branches().size(); j++) {
+            if (hasTransitionOn(automaton, fanOut.branches().get(j).toolName())) {
+                relevant.add(j);
+            }
+        }
+        if (relevant.isEmpty()) {
+            return current;
+        }
+        if (relevant.size() > MAX_ORDERED_BRANCHES) {
+            out.add(new Violation(
+                    CATEGORY,
+                    "Automaton '" + automaton.name() + "' has transitions on "
+                            + relevant.size() + " branches of the fan-out at " + stepPath
+                            + " ('" + stepLabel + "'); every order of at most "
+                            + MAX_ORDERED_BRANCHES + " such branches can be proven",
+                    stepPath + ".branches"));
+            return current;
+        }
+        int n = relevant.size();
+        int full = (1 << n) - 1;
+        List<Set<String>> reach = new ArrayList<>(full + 1);
+        for (int mask = 0; mask <= full; mask++) {
+            reach.add(new HashSet<>());
+        }
+        reach.get(0).addAll(current);
+        // Masks grow by one bit per transition, so ascending order visits
+        // every subset after all of its predecessors.
+        for (int mask = 0; mask < full; mask++) {
+            Set<String> from = reach.get(mask);
+            for (int k = 0; k < n; k++) {
+                int bit = 1 << k;
+                if ((mask & bit) != 0) {
+                    continue;
+                }
+                int j = relevant.get(k);
+                var call = PlanWalk.Call.of(fanOut.branches().get(j));
+                Set<String> next = advance(automaton, from, call);
+                detectError(automaton, next, PlanWalk.branchPath(stepPath, j), call.nameField(),
+                        stepLabel, call.toolName(), errorEmitted, out);
+                reach.get(mask | bit).addAll(next);
+            }
+        }
+        if (fanOut.rule() instanceof FanOutNode.Rule.All) {
+            return reach.get(full);
+        }
+        Set<String> any = new HashSet<>();
+        reach.forEach(any::addAll);
+        return any;
+    }
+
+    private static boolean hasTransitionOn(SecurityAutomaton automaton, String toolName) {
+        for (AutomatonTransition t : automaton.transitions()) {
+            if (t.toolName().equals(toolName)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Compute the successor state set for a single call. */
     private static Set<String> advance(SecurityAutomaton automaton,
                                        Set<String> current,
-                                       ToolCallNode call) {
+                                       PlanWalk.Call call) {
         Set<String> next = new HashSet<>();
         for (String state : current) {
             List<AutomatonTransition> matching = matchingTransitions(automaton, state, call.toolName());
@@ -162,7 +277,7 @@ public final class AutomatonVerifier implements PlanVerifier {
         return next;
     }
 
-    private static Condition.Tristate evalGuard(String condition, ToolCallNode call) {
+    private static Condition.Tristate evalGuard(String condition, PlanWalk.Call call) {
         if (condition == null) {
             return Condition.Tristate.TRUE;
         }
@@ -179,6 +294,7 @@ public final class AutomatonVerifier implements PlanVerifier {
     private void detectError(SecurityAutomaton automaton,
                              Set<String> current,
                              String stepPath,
+                             String nameField,
                              String stepLabel,
                              String toolName,
                              boolean[] errorEmitted,
@@ -195,7 +311,7 @@ public final class AutomatonVerifier implements PlanVerifier {
                         "Automaton '" + automaton.name() + "' entered error state '"
                                 + state.name() + "' after step " + stepPath + " ('"
                                 + stepLabel + "' calling '" + toolName + "')",
-                        stepPath + ".toolName"));
+                        stepPath + nameField));
                 errorEmitted[0] = true;
                 return;
             }

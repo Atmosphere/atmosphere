@@ -20,6 +20,11 @@ import org.atmosphere.ai.AgentRuntime;
 import org.atmosphere.ai.AiCapability;
 import org.atmosphere.ai.AiConfig;
 import org.atmosphere.ai.StreamingSession;
+import org.atmosphere.verifier.ast.ConditionalNode;
+import org.atmosphere.verifier.ast.DelegateNode;
+import org.atmosphere.verifier.ast.FanOutNode;
+import org.atmosphere.verifier.ast.HumanGateNode;
+import org.atmosphere.verifier.ast.PlanNode;
 import org.atmosphere.verifier.ast.ToolCallNode;
 import org.atmosphere.verifier.ast.Workflow;
 import org.slf4j.Logger;
@@ -130,7 +135,7 @@ public final class GoapPlanRuntime implements AgentRuntime {
         root.put("goal", workflow.goal());
         var steps = new ArrayList<Object>(workflow.steps().size());
         for (var step : workflow.steps()) {
-            var node = (ToolCallNode) step.node();
+            var node = toolCall(step.label(), step.node());
             var stepMap = new LinkedHashMap<String, Object>();
             stepMap.put("label", step.label());
             stepMap.put("toolName", node.toolName());
@@ -142,5 +147,21 @@ public final class GoapPlanRuntime implements AgentRuntime {
         }
         root.put("steps", steps);
         return MAPPER.writeValueAsString(root);
+    }
+
+    /** GOAP search emits tool calls only; any other kind is a planner bug. */
+    private static ToolCallNode toolCall(String label, PlanNode node) {
+        return switch (node) {
+            case ToolCallNode call -> call;
+            case ConditionalNode cond -> throw notToolCall(label, "conditional");
+            case DelegateNode delegate -> throw notToolCall(label, "delegate");
+            case FanOutNode fanOut -> throw notToolCall(label, "fan-out");
+            case HumanGateNode gate -> throw notToolCall(label, "human gate");
+        };
+    }
+
+    private static IllegalStateException notToolCall(String label, String kind) {
+        return new IllegalStateException("GOAP plan step '" + label + "' is a " + kind
+                + " step; GOAP plans hold tool calls only");
     }
 }

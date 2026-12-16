@@ -17,6 +17,10 @@ package org.atmosphere.verifier.checks;
 
 import org.atmosphere.ai.tool.ToolRegistry;
 import org.atmosphere.verifier.ast.ConditionalNode;
+import org.atmosphere.verifier.ast.DelegateNode;
+import org.atmosphere.verifier.ast.FanOutNode;
+import org.atmosphere.verifier.ast.HumanGateNode;
+import org.atmosphere.verifier.ast.SymRefPath;
 import org.atmosphere.verifier.ast.ToolCallNode;
 import org.atmosphere.verifier.ast.Workflow;
 import org.atmosphere.verifier.ast.WorkflowStep;
@@ -29,6 +33,7 @@ import org.atmosphere.verifier.spi.Violation;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -43,6 +48,14 @@ import java.util.Set;
  * {@link org.atmosphere.verifier.execute.UnresolvedSymRefException} at
  * runtime.</p>
  *
+ * <h3>Paths and the caller's input</h3>
+ * <p>A reference may be a path ({@link SymRefPath}); scope is checked on its
+ * head, so {@code @risk.score} needs an earlier {@code risk} binding. The
+ * head {@value Workflow#INPUT_BINDING} names the caller's input and is
+ * always in scope. A binding name must be a plain name: no step may bind
+ * {@value Workflow#INPUT_BINDING} or a name holding {@code .} or {@code [},
+ * so the verifier and the executor always agree on what a path reads.</p>
+ *
  * <h3>Conditional scoping</h3>
  * <p>A {@link ConditionalNode}'s predicate is checked against the scope at
  * the branch point. Each arm is then verified in its own copy of that
@@ -50,6 +63,15 @@ import java.util.Set;
  * Only bindings produced on <em>both</em> arms survive past the conditional
  * — anything bound on a single path could be undefined at run time
  * depending on which arm the predicate selects.</p>
+ *
+ * <h3>Delegates, fan-outs and gates</h3>
+ * <p>A {@link DelegateNode} is checked like a tool call. Every branch of a
+ * {@link FanOutNode} is checked against the scope in force before the
+ * fan-out; branch bindings do not enter scope, only the fan-out's own
+ * binding does. A {@code firstWhere} rule's condition may read only a
+ * branch outcome's names
+ * ({@link FanOutNode.Rule.FirstWhere#OUTCOME_NAMES}). A
+ * {@link HumanGateNode} binds nothing.</p>
  *
  * <p>Priority 20 — runs after the allowlist check so dangling refs are
  * only reported on otherwise-permitted plans.</p>
@@ -87,35 +109,95 @@ public final class WellFormednessVerifier implements PlanVerifier {
         for (int i = 0; i < steps.size(); i++) {
             WorkflowStep step = steps.get(i);
             String stepPath = prefix + "[" + i + "]";
-            var node = step.node();
-            if (node instanceof ToolCallNode call) {
-                checkRefsInScope(call, stepPath, scope, out);
-                if (call.hasResultBinding()) {
-                    scope.add(call.resultBinding());
+            switch (step.node()) {
+                case ToolCallNode call -> {
+                    checkRefsInScope(call.arguments(), stepPath, scope, out);
+                    if (call.hasResultBinding()) {
+                        bind(call.resultBinding(), stepPath, scope, out);
+                    }
                 }
-            } else if (node instanceof ConditionalNode cond) {
-                checkPredicateInScope(cond, stepPath, scope, out);
-                Set<String> thenOut = verifySteps(
-                        cond.thenSteps(), scope, stepPath + ".then", out);
-                Set<String> elseOut = verifySteps(
-                        cond.elseSteps(), scope, stepPath + ".otherwise", out);
-                // Only bindings produced on both arms are guaranteed past
-                // the branch; the predicate decides which arm runs.
-                thenOut.retainAll(elseOut);
-                scope = thenOut;
+                case DelegateNode delegate -> {
+                    checkRefsInScope(delegate.arguments(), stepPath, scope, out);
+                    if (delegate.hasResultBinding()) {
+                        bind(delegate.resultBinding(), stepPath, scope, out);
+                    }
+                }
+                case FanOutNode fanOut -> {
+                    checkGatherRule(fanOut.rule(), stepPath, out);
+                    for (int j = 0; j < fanOut.branches().size(); j++) {
+                        DelegateNode branch = fanOut.branches().get(j);
+                        String branchPath = PlanWalk.branchPath(stepPath, j);
+                        checkRefsInScope(branch.arguments(), branchPath, scope, out);
+                        // A branch binding is the branch key: it never
+                        // enters scope, but it obeys the binding-name rules.
+                        checkBindingName(branch.resultBinding(), branchPath, out);
+                    }
+                    bind(fanOut.resultBinding(), stepPath, scope, out);
+                }
+                case ConditionalNode cond -> {
+                    checkPredicateInScope(cond, stepPath, scope, out);
+                    Set<String> thenOut = verifySteps(
+                            cond.thenSteps(), scope, stepPath + ".then", out);
+                    Set<String> elseOut = verifySteps(
+                            cond.elseSteps(), scope, stepPath + ".otherwise", out);
+                    // Only bindings produced on both arms are guaranteed past
+                    // the branch; the predicate decides which arm runs.
+                    thenOut.retainAll(elseOut);
+                    scope = thenOut;
+                }
+                case HumanGateNode gate -> {
+                    // A gate binds nothing and reads no binding.
+                }
             }
         }
         return scope;
     }
 
-    private void checkRefsInScope(ToolCallNode call,
+    private void bind(String binding, String stepPath, Set<String> scope, List<Violation> out) {
+        if (checkBindingName(binding, stepPath, out)) {
+            scope.add(binding);
+        }
+    }
+
+    private boolean checkBindingName(String binding, String stepPath, List<Violation> out) {
+        if (Workflow.INPUT_BINDING.equals(binding)) {
+            out.add(new Violation(
+                    CATEGORY,
+                    "Binding '" + binding + "' at " + stepPath
+                            + " is reserved for the caller's input",
+                    stepPath + ".resultBinding"));
+            return false;
+        }
+        if (binding.indexOf('.') >= 0 || binding.indexOf('[') >= 0) {
+            out.add(new Violation(
+                    CATEGORY,
+                    "Binding '" + binding + "' at " + stepPath
+                            + " must be a plain name (no '.' or '[')",
+                    stepPath + ".resultBinding"));
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean inScope(String name, Set<String> scope) {
+        String head = SymRefPath.head(name);
+        return Workflow.INPUT_BINDING.equals(head) || scope.contains(head);
+    }
+
+    private void checkRefsInScope(Map<String, Object> arguments,
                                   String stepPath,
                                   Set<String> scope,
                                   List<Violation> out) {
-        for (var entry : call.arguments().entrySet()) {
+        for (var entry : arguments.entrySet()) {
             String basePath = stepPath + ".arguments." + entry.getKey();
             SymRefs.forEach(entry.getValue(), basePath, (ref, path) -> {
-                if (!scope.contains(ref.ref())) {
+                if (!SymRefPath.isWellFormed(ref.ref())) {
+                    out.add(new Violation(
+                            CATEGORY,
+                            "SymRef '" + ref.ref() + "' at " + stepPath
+                                    + " is not a well-formed path (head(.name | [index])*)",
+                            path));
+                } else if (!inScope(ref.ref(), scope)) {
                     out.add(new Violation(
                             CATEGORY,
                             "SymRef '" + ref.ref() + "' is not in scope at "
@@ -144,7 +226,13 @@ public final class WellFormednessVerifier implements PlanVerifier {
             return;
         }
         for (String n : names) {
-            if (!scope.contains(n)) {
+            if (!SymRefPath.isWellFormed(n)) {
+                out.add(new Violation(
+                        CATEGORY,
+                        "Predicate variable '" + n + "' at " + stepPath
+                                + " is not a well-formed path (head(.name | [index])*)",
+                        stepPath + ".predicate"));
+            } else if (!inScope(n, scope)) {
                 out.add(new Violation(
                         CATEGORY,
                         "Predicate variable '" + n + "' is not in scope at "
@@ -152,6 +240,25 @@ public final class WellFormednessVerifier implements PlanVerifier {
                                 + (scope.isEmpty() ? "no" : scope)
                                 + " bindings are bound earlier)",
                         stepPath + ".predicate"));
+            }
+        }
+    }
+
+    private void checkGatherRule(FanOutNode.Rule rule, String stepPath, List<Violation> out) {
+        if (!(rule instanceof FanOutNode.Rule.FirstWhere firstWhere)) {
+            return;
+        }
+        // The constructor already parsed the condition.
+        for (String n : Condition.parse(firstWhere.condition()).referencedNames()) {
+            if (!SymRefPath.isWellFormed(n)
+                    || !FanOutNode.Rule.FirstWhere.OUTCOME_NAMES.contains(SymRefPath.head(n))) {
+                out.add(new Violation(
+                        CATEGORY,
+                        "firstWhere condition '" + firstWhere.condition() + "' at " + stepPath
+                                + " reads '" + n + "'; it may read only "
+                                + FanOutNode.Rule.FirstWhere.OUTCOME_NAMES
+                                + " of a branch outcome",
+                        stepPath + ".rule.condition"));
             }
         }
     }

@@ -17,7 +17,10 @@ package org.atmosphere.verifier.checks;
 
 import org.atmosphere.ai.tool.ToolRegistry;
 import org.atmosphere.verifier.ast.ConditionalNode;
-import org.atmosphere.verifier.ast.PlanNode;
+import org.atmosphere.verifier.ast.DelegateNode;
+import org.atmosphere.verifier.ast.FanOutNode;
+import org.atmosphere.verifier.ast.HumanGateNode;
+import org.atmosphere.verifier.ast.ToolCallNode;
 import org.atmosphere.verifier.ast.Workflow;
 import org.atmosphere.verifier.ast.WorkflowStep;
 import org.atmosphere.verifier.policy.ControlFlowMode;
@@ -33,17 +36,19 @@ import java.util.List;
  * Enforces the policy's {@link ControlFlowMode}: the pluggable gate that
  * decides whether a plan may contain {@link ConditionalNode} branches.
  *
- * <p>Under {@link ControlFlowMode#LINEAR_ONLY} (the default) any
- * control-flow node is a violation — the plan must be a flat list of tool
- * calls, which is what keeps the static proof covering the single sequence
- * that runs. Under {@link ControlFlowMode#BRANCHING} conditionals are
- * admitted and every other verifier descends into both arms.</p>
+ * <p>Under {@link ControlFlowMode#LINEAR_ONLY} (the default) a conditional
+ * anywhere in the plan is a violation — the plan must be a single sequence,
+ * which is what keeps the static proof covering the one path that runs.
+ * Tool calls, {@link DelegateNode delegates}, {@link FanOutNode fan-outs}
+ * and {@link HumanGateNode gates} are linear and admitted in both modes: a
+ * fan-out's branches are single delegates and every verifier checks each of
+ * them. Under {@link ControlFlowMode#BRANCHING} conditionals are admitted
+ * and every other verifier descends into both arms.</p>
  *
  * <p>Priority 5 — runs before every other built-in verifier so a plan whose
  * very shape is disallowed is refused before the per-call checks walk it.
- * Because a nested conditional can only exist inside a top-level one, a
- * top-level scan is sufficient to detect the disallowed shape; the message
- * still names the offending step for the operator.</p>
+ * The walk reports the outermost conditional of each nest (its arms are
+ * refused with it) and names the offending step for the operator.</p>
  */
 public final class StructureVerifier implements PlanVerifier {
 
@@ -65,20 +70,34 @@ public final class StructureVerifier implements PlanVerifier {
             return VerificationResult.ok();
         }
         List<Violation> violations = new ArrayList<>();
-        var steps = workflow.steps();
+        refuseConditionals(workflow.steps(), "steps", violations);
+        return VerificationResult.of(violations);
+    }
+
+    private void refuseConditionals(List<WorkflowStep> steps, String prefix, List<Violation> out) {
         for (int i = 0; i < steps.size(); i++) {
             WorkflowStep step = steps.get(i);
-            PlanNode node = step.node();
-            if (node instanceof ConditionalNode) {
-                violations.add(new Violation(
+            switch (step.node()) {
+                case ConditionalNode cond -> out.add(new Violation(
                         CATEGORY,
                         "Conditional step '" + step.label()
                                 + "' is not permitted under a LINEAR_ONLY policy. "
                                 + "Set the policy's control-flow mode to BRANCHING to "
                                 + "admit data-dependent branches.",
-                        "steps[" + i + "]"));
+                        prefix + "[" + i + "]"));
+                case ToolCallNode call -> {
+                    // Linear.
+                }
+                case DelegateNode delegate -> {
+                    // Linear.
+                }
+                case FanOutNode fanOut -> {
+                    // Branches are single delegates: no nested steps.
+                }
+                case HumanGateNode gate -> {
+                    // Linear.
+                }
             }
         }
-        return VerificationResult.of(violations);
     }
 }

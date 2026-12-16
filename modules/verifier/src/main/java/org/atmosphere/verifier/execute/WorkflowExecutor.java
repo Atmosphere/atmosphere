@@ -16,8 +16,11 @@
 package org.atmosphere.verifier.execute;
 
 import org.atmosphere.verifier.ast.ConditionalNode;
-import org.atmosphere.verifier.ast.PlanNode;
+import org.atmosphere.verifier.ast.DelegateNode;
+import org.atmosphere.verifier.ast.FanOutNode;
+import org.atmosphere.verifier.ast.HumanGateNode;
 import org.atmosphere.verifier.ast.SymRef;
+import org.atmosphere.verifier.ast.SymRefPath;
 import org.atmosphere.verifier.ast.ToolCallNode;
 import org.atmosphere.verifier.ast.Workflow;
 import org.atmosphere.verifier.ast.WorkflowStep;
@@ -43,6 +46,17 @@ import java.util.Objects;
  * {@code runAsync()} method that submits to a caller-supplied executor
  * without changing this class's signature (correctness invariant #7 —
  * mode parity).</p>
+ *
+ * <p>A {@link SymRef} that is a path ({@code @risk.score}, see
+ * {@link SymRefPath}) reads into the bound value, parsing it first when it is
+ * JSON text.</p>
+ *
+ * <p><strong>Fleet-only kinds</strong> — {@link DelegateNode},
+ * {@link FanOutNode} and {@link HumanGateNode} run through
+ * {@code AgentFleet.execute} in {@code atmosphere-coordinator}. This executor
+ * refuses a plan that holds one, in any arm, with a
+ * {@link WorkflowExecutionException} before it dispatches anything, so a
+ * plan is never half-run.</p>
  *
  * <p><strong>Ownership</strong> (correctness invariant #1) — the
  * executor never closes the {@link ToolDispatcher} it was given;
@@ -89,6 +103,7 @@ public final class WorkflowExecutor {
         Objects.requireNonNull(initialEnv, "initialEnv");
 
         Map<String, Object> env = new LinkedHashMap<>(initialEnv);
+        refuseFleetOnlySteps(workflow.steps(), env);
         executeSteps(workflow.steps(), env);
         return Map.copyOf(env);
     }
@@ -100,20 +115,52 @@ public final class WorkflowExecutor {
     }
 
     private void executeStep(WorkflowStep step, int index, Map<String, Object> env) {
-        PlanNode node = step.node();
-        if (node instanceof ToolCallNode call) {
-            executeToolCall(call, step.label(), index, env);
-            return;
+        switch (step.node()) {
+            case ToolCallNode call -> executeToolCall(call, step.label(), index, env);
+            case ConditionalNode cond -> executeConditional(cond, step.label(), index, env);
+            case DelegateNode delegate -> throw fleetOnly(step, "delegate", delegate.resultBinding(), index, env);
+            case FanOutNode fanOut -> throw fleetOnly(step, "fan-out", fanOut.resultBinding(), index, env);
+            case HumanGateNode gate -> throw fleetOnly(step, "human gate", null, index, env);
         }
-        if (node instanceof ConditionalNode cond) {
-            executeConditional(cond, step.label(), index, env);
-            return;
+    }
+
+    /**
+     * Refuse the plan up front when any step, in any arm, is fleet-only, so
+     * no tool runs for a plan this executor cannot finish.
+     */
+    private void refuseFleetOnlySteps(List<WorkflowStep> steps, Map<String, Object> env) {
+        for (int i = 0; i < steps.size(); i++) {
+            WorkflowStep step = steps.get(i);
+            switch (step.node()) {
+                case ToolCallNode call -> {
+                    // Runs here.
+                }
+                case ConditionalNode cond -> {
+                    refuseFleetOnlySteps(cond.thenSteps(), env);
+                    refuseFleetOnlySteps(cond.elseSteps(), env);
+                }
+                case DelegateNode delegate -> throw fleetOnly(step, "delegate", delegate.resultBinding(), i, env);
+                case FanOutNode fanOut -> throw fleetOnly(step, "fan-out", fanOut.resultBinding(), i, env);
+                case HumanGateNode gate -> throw fleetOnly(step, "human gate", null, i, env);
+            }
         }
-        // Exhaustive over the sealed hierarchy; this is unreachable unless a
-        // new PlanNode kind is added without updating the executor.
-        throw new IllegalStateException(
-                "Unhandled PlanNode kind at step " + index + ": "
-                        + node.getClass().getName());
+    }
+
+    private static WorkflowExecutionException fleetOnly(WorkflowStep step,
+                                                        String kind,
+                                                        String binding,
+                                                        int index,
+                                                        Map<String, Object> env) {
+        return new WorkflowExecutionException(
+                "Workflow refused at step " + index + " ('" + step.label() + "') — a "
+                        + kind + " step runs only through AgentFleet.execute "
+                        + "(atmosphere-coordinator); WorkflowExecutor runs tool calls "
+                        + "and conditionals",
+                env,
+                binding,
+                step.label(),
+                index,
+                null);
     }
 
     private void executeConditional(ConditionalNode cond,
@@ -190,10 +237,14 @@ public final class WorkflowExecutor {
 
     private Object resolveValue(Object value, int stepIndex, Map<String, Object> env) {
         if (value instanceof SymRef ref) {
-            if (!env.containsKey(ref.ref())) {
-                throw new UnresolvedSymRefException(ref.ref(), stepIndex);
+            if (env.containsKey(ref.ref())) {
+                return env.get(ref.ref());
             }
-            return env.get(ref.ref());
+            if (SymRefPath.hasTail(ref.ref())) {
+                return SymRefPath.resolve(env, ref.ref())
+                        .orElseThrow(() -> new UnresolvedSymRefException(ref.ref(), stepIndex));
+            }
+            throw new UnresolvedSymRefException(ref.ref(), stepIndex);
         }
         if (value instanceof Map<?, ?> map) {
             Map<String, Object> out = new LinkedHashMap<>(map.size());

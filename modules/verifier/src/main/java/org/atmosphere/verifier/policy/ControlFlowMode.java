@@ -35,8 +35,8 @@ package org.atmosphere.verifier.policy;
 public enum ControlFlowMode {
 
     /**
-     * Refuse any plan that contains a control-flow node — only a flat,
-     * linear list of tool calls is admitted. The default: the static proof
+     * Refuse any plan that contains a conditional — only a linear list of
+     * tool calls, delegates, fan-outs and human gates is admitted. The default: the static proof
      * covers the single sequence that runs, with no path explosion and no
      * runtime-data-dependent branching. This mirrors the linear-workflow
      * model of Meijer's "Guardians of the Agents".

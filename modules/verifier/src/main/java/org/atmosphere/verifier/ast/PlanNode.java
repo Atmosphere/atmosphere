@@ -18,13 +18,22 @@ package org.atmosphere.verifier.ast;
 /**
  * Sealed root of the workflow plan AST.
  *
- * <p>Two concrete shapes: {@link ToolCallNode} (a single tool invocation)
- * and {@link ConditionalNode} (a data-dependent branch, admitted only under
- * {@link org.atmosphere.verifier.policy.ControlFlowMode#BRANCHING}).
- * Verifiers exhaustively pattern-match on this interface, so adding a new
- * node kind is intentionally a typed-source-incompatible change: every
- * verifier sees the new branch at compile time and must decide how to handle
- * it.</p>
+ * <p>Five concrete shapes:</p>
+ * <ul>
+ *   <li>{@link ToolCallNode}: a single tool invocation;</li>
+ *   <li>{@link ConditionalNode}: a data-dependent branch, admitted only under
+ *       {@link org.atmosphere.verifier.policy.ControlFlowMode#BRANCHING};</li>
+ *   <li>{@link DelegateNode}: one skill delegated to a fleet agent;</li>
+ *   <li>{@link FanOutNode}: delegates run concurrently and gathered under one
+ *       binding;</li>
+ *   <li>{@link HumanGateNode}: an approve/deny gate that fails closed.</li>
+ * </ul>
+ *
+ * <p>Every verifier, the executor and the admin renderer match on this
+ * interface with an exhaustive {@code switch} that has no {@code default}
+ * branch, so adding a node kind is a compile error at each of them until it
+ * decides how to handle the new kind.</p>
  */
-public sealed interface PlanNode permits ToolCallNode, ConditionalNode {
+public sealed interface PlanNode
+        permits ToolCallNode, ConditionalNode, DelegateNode, FanOutNode, HumanGateNode {
 }

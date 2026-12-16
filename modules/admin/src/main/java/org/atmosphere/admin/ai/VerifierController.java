@@ -16,6 +16,10 @@
 package org.atmosphere.admin.ai;
 
 import org.atmosphere.verifier.PlanAndVerify;
+import org.atmosphere.verifier.ast.ConditionalNode;
+import org.atmosphere.verifier.ast.DelegateNode;
+import org.atmosphere.verifier.ast.FanOutNode;
+import org.atmosphere.verifier.ast.HumanGateNode;
 import org.atmosphere.verifier.ast.SymRef;
 import org.atmosphere.verifier.ast.ToolCallNode;
 import org.atmosphere.verifier.ast.Workflow;
@@ -240,33 +244,129 @@ public final class VerifierController {
         };
     }
 
-    private Map<String, Object> renderWorkflow(Workflow workflow) {
+    /**
+     * Render a plan for the Console. Every step carries {@code label} and
+     * {@code kind} ({@code tool}, {@code delegate}, {@code fanOut},
+     * {@code gate} or {@code conditional}); calls keep the {@code tool},
+     * {@code arguments} and {@code binding} fields the Console reads (a
+     * delegate's {@code tool} is {@code agent.skill}). Symbolic references
+     * render as {@code "@ref"} at any depth.
+     */
+    static Map<String, Object> renderWorkflow(Workflow workflow) {
         var out = new LinkedHashMap<String, Object>();
         out.put("goal", workflow.goal());
-        var steps = new ArrayList<Map<String, Object>>();
-        for (WorkflowStep step : workflow.steps()) {
-            var s = new LinkedHashMap<String, Object>();
-            s.put("label", step.label());
-            if (step.node() instanceof ToolCallNode call) {
-                s.put("tool", call.toolName());
-                var args = new LinkedHashMap<String, Object>();
-                for (var entry : call.arguments().entrySet()) {
-                    args.put(entry.getKey(), renderArg(entry.getValue()));
-                }
-                s.put("arguments", args);
-                if (call.hasResultBinding()) {
-                    s.put("binding", call.resultBinding());
-                }
-            }
-            steps.add(s);
-        }
-        out.put("steps", steps);
+        out.put("steps", renderSteps(workflow.steps()));
         return out;
     }
 
-    private Object renderArg(Object value) {
+    private static List<Map<String, Object>> renderSteps(List<WorkflowStep> steps) {
+        var rendered = new ArrayList<Map<String, Object>>(steps.size());
+        for (WorkflowStep step : steps) {
+            var s = new LinkedHashMap<String, Object>();
+            s.put("label", step.label());
+            switch (step.node()) {
+                case ToolCallNode call -> {
+                    s.put("kind", "tool");
+                    s.put("tool", call.toolName());
+                    s.put("arguments", renderArguments(call.arguments()));
+                    if (call.hasResultBinding()) {
+                        s.put("binding", call.resultBinding());
+                    }
+                }
+                case DelegateNode delegate -> {
+                    s.put("kind", "delegate");
+                    renderDelegate(delegate, s);
+                }
+                case FanOutNode fanOut -> {
+                    s.put("kind", "fanOut");
+                    var branches = new ArrayList<Map<String, Object>>(fanOut.branches().size());
+                    for (DelegateNode branch : fanOut.branches()) {
+                        var b = new LinkedHashMap<String, Object>();
+                        renderDelegate(branch, b);
+                        branches.add(b);
+                    }
+                    s.put("branches", branches);
+                    s.put("gather", renderRule(fanOut.rule()));
+                    s.put("binding", fanOut.resultBinding());
+                }
+                case HumanGateNode gate -> {
+                    s.put("kind", "gate");
+                    s.put("prompt", gate.prompt());
+                    if (gate.timeout() != null) {
+                        s.put("timeoutSeconds", gate.timeout().toSeconds());
+                    }
+                    s.put("reviewers", gate.reviewers());
+                }
+                case ConditionalNode cond -> {
+                    s.put("kind", "conditional");
+                    s.put("predicate", cond.predicate());
+                    s.put("then", renderSteps(cond.thenSteps()));
+                    s.put("else", renderSteps(cond.elseSteps()));
+                }
+            }
+            rendered.add(s);
+        }
+        return rendered;
+    }
+
+    private static void renderDelegate(DelegateNode delegate, Map<String, Object> out) {
+        out.put("tool", delegate.toolName());
+        out.put("agent", delegate.agent());
+        out.put("skill", delegate.skill());
+        out.put("arguments", renderArguments(delegate.arguments()));
+        if (delegate.hasResultBinding()) {
+            out.put("binding", delegate.resultBinding());
+        }
+        if (delegate.outputType() != null) {
+            out.put("outputType", delegate.outputType());
+        }
+    }
+
+    private static Map<String, Object> renderRule(FanOutNode.Rule rule) {
+        var out = new LinkedHashMap<String, Object>();
+        switch (rule) {
+            case FanOutNode.Rule.All all -> out.put("kind", "all");
+            case FanOutNode.Rule.FirstSuccess first -> out.put("kind", "first");
+            case FanOutNode.Rule.FirstWhere firstWhere -> {
+                out.put("kind", "firstWhere");
+                out.put("condition", firstWhere.condition());
+            }
+            case FanOutNode.Rule.AtLeast atLeast -> {
+                out.put("kind", "atLeast");
+                out.put("n", atLeast.n());
+            }
+        }
+        if (rule.deadline() != null) {
+            out.put("deadlineSeconds", rule.deadline().toSeconds());
+        }
+        return out;
+    }
+
+    private static Map<String, Object> renderArguments(Map<String, Object> arguments) {
+        var args = new LinkedHashMap<String, Object>();
+        for (var entry : arguments.entrySet()) {
+            args.put(entry.getKey(), renderArg(entry.getValue()));
+        }
+        return args;
+    }
+
+    private static Object renderArg(Object value) {
         if (value instanceof SymRef ref) {
             return "@" + ref.ref();
+        }
+        if (value instanceof Map<?, ?> map) {
+            var out = new LinkedHashMap<String, Object>();
+            for (var entry : map.entrySet()) {
+                out.put(String.valueOf(entry.getKey()), renderArg(entry.getValue()));
+            }
+            return out;
+        }
+        if (value instanceof List<?> list) {
+            var out = new ArrayList<Object>(list.size());
+            for (Object element : list) {
+                out.add(renderArg(element));
+            }
+            return out;
         }
         return value;
     }

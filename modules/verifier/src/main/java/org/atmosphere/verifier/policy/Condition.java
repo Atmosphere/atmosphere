@@ -15,8 +15,12 @@
  */
 package org.atmosphere.verifier.policy;
 
+import org.atmosphere.verifier.ast.SymRefPath;
+
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.Set;
 
@@ -52,6 +56,13 @@ import java.util.Set;
  * bare unquoted word on the right is a string literal, so
  * {@code "status == approved"} compares the {@code status} variable against
  * the string {@code "approved"}.
+ *
+ * <p>A variable name may be a path, {@code head(.name | [index])*} (see
+ * {@link SymRefPath}), on either side: {@code risk.score >= 80} reads the
+ * {@code score} field of the {@code risk} value, parsing it first when it is
+ * JSON text, and {@code @limits.max} does the same on the right. A name
+ * bound exactly (dots included) is read as is. The grammar stays a single
+ * comparison: there is no {@code &&}, {@code ||} or {@code !}.</p>
  *
  * <p>Equality ({@code ==}, {@code !=}) compares numerically when both sides
  * are numbers and by string value otherwise. Ordering comparisons
@@ -147,12 +158,7 @@ public final class Condition {
      */
     public boolean evaluate(java.util.Map<String, ?> values) {
         Objects.requireNonNull(values, "values");
-        if (!values.containsKey(leftVar)) {
-            throw new IllegalArgumentException(
-                    "condition '" + source + "' references unbound variable '"
-                            + leftVar + "'");
-        }
-        Object leftVal = values.get(leftVar);
+        Object leftVal = lookupRuntime(values, leftVar, source);
         Object rightVal = right.resolveRuntime(values, source);
         return compareRuntime(leftVal, rightVal);
     }
@@ -164,7 +170,7 @@ public final class Condition {
      */
     public Tristate evaluateStatic(java.util.Map<String, ?> values) {
         Objects.requireNonNull(values, "values");
-        Object leftVal = literalOrNull(values.get(leftVar), values.containsKey(leftVar));
+        Object leftVal = lookupStatic(values, leftVar);
         if (leftVal == null) {
             return Tristate.UNKNOWN;
         }
@@ -182,6 +188,35 @@ public final class Condition {
     @Override
     public String toString() {
         return source;
+    }
+
+    // ── lookup ──────────────────────────────────────────────────────────
+
+    /**
+     * The value {@code name} reads: an exact key first, then a path into the
+     * head's value.
+     */
+    private static Optional<Object> lookup(Map<String, ?> values, String name) {
+        if (values.containsKey(name)) {
+            return Optional.ofNullable(values.get(name));
+        }
+        if (SymRefPath.hasTail(name)) {
+            return SymRefPath.resolve(values, name);
+        }
+        return Optional.empty();
+    }
+
+    private static Object lookupRuntime(Map<String, ?> values, String name, String source) {
+        if (values.containsKey(name)) {
+            return values.get(name);
+        }
+        return lookup(values, name).orElseThrow(() -> new IllegalArgumentException(
+                "condition '" + source + "' references unbound variable '" + name + "'"));
+    }
+
+    /** A literal for static evaluation, or {@code null} when not literally known. */
+    private static Object lookupStatic(Map<String, ?> values, String name) {
+        return lookup(values, name).map(v -> literalOrNull(v, true)).orElse(null);
     }
 
     // ── comparison ──────────────────────────────────────────────────────
@@ -318,17 +353,12 @@ public final class Condition {
         record VarRef(String name) implements Operand {
             @Override
             public Object resolveRuntime(java.util.Map<String, ?> values, String source) {
-                if (!values.containsKey(name)) {
-                    throw new IllegalArgumentException(
-                            "condition '" + source + "' references unbound variable '"
-                                    + name + "'");
-                }
-                return values.get(name);
+                return lookupRuntime(values, name, source);
             }
 
             @Override
             public Object resolveStatic(java.util.Map<String, ?> values) {
-                return literalOrNull(values.get(name), values.containsKey(name));
+                return lookupStatic(values, name);
             }
         }
     }

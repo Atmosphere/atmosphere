@@ -16,7 +16,6 @@
 package org.atmosphere.verifier.checks;
 
 import org.atmosphere.ai.tool.ToolRegistry;
-import org.atmosphere.verifier.ast.ToolCallNode;
 import org.atmosphere.verifier.ast.Workflow;
 import org.atmosphere.verifier.policy.Policy;
 import org.atmosphere.verifier.spi.PlanVerifier;
@@ -29,11 +28,14 @@ import java.util.Set;
 import java.util.TreeSet;
 
 /**
- * Asserts every {@link ToolCallNode} in the workflow names a tool whose
+ * Asserts every call in the workflow names a tool whose
  * declared capability requirements are a subset of the policy's
  * {@link Policy#grantedCapabilities()}. The classic least-authority
  * check in code form: a tool that needs {@code "net"} cannot fire under
  * a policy that only granted {@code "fs.read"}.
+ *
+ * <p>A {@link org.atmosphere.verifier.ast.DelegateNode}, standalone or as a
+ * fan-out branch, is looked up as {@code agent.skill}.</p>
  *
  * <p>Tools without an entry in
  * {@link Policy#toolCapabilityRequirements()} are treated as requiring
@@ -75,7 +77,7 @@ public final class CapabilityVerifier implements PlanVerifier {
         return VerificationResult.of(violations);
     }
 
-    private void checkOneCall(ToolCallNode call,
+    private void checkOneCall(PlanWalk.Call call,
                               String stepPath,
                               Set<String> grants,
                               Policy policy,
@@ -98,6 +100,6 @@ public final class CapabilityVerifier implements PlanVerifier {
                 "Tool '" + call.toolName() + "' requires capabilities "
                         + new TreeSet<>(required) + " but the policy only grants "
                         + new TreeSet<>(grants) + " (missing: " + missing + ")",
-                stepPath + ".toolName"));
+                stepPath + call.nameField()));
     }
 }
