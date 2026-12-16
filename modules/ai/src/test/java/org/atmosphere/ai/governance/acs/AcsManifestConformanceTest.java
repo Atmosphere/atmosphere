@@ -29,6 +29,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -62,10 +63,10 @@ class AcsManifestConformanceTest {
         assertEquals("0.4.0-alpha.1", policy.version());
 
         var manifest = policy.manifest();
-        assertEquals(List.of("./base-controls.yaml"), manifest.extendsRefs());
+        assertTrue(manifest.extendsRefs().isEmpty());
         assertEquals(5, manifest.policies().size());
         assertEquals("rego", manifest.policies().get("input_policy").type());
-        assertEquals("./policy/input.tar.gz", manifest.policies().get("input_policy").bundle());
+        assertNull(manifest.policies().get("input_policy").bundle());
         assertEquals("test", manifest.policies().get("lifecycle_policy").type());
 
         // All eight upstream intervention points survive the round-trip.
@@ -107,18 +108,35 @@ class AcsManifestConformanceTest {
         assertEquals("test", manifest.policies().get("test_policy").type());
     }
 
-    // The canonical fixture declares an extends chain we do not resolve —
-    // evaluation must deny fail-closed with the reserved runtime-error
-    // reason, never admit (Correctness Invariant #6 / ACS safety model).
+    // Inline manifests have no filesystem base for resolving an extends chain.
     @Test
     void unresolvedExtendsChainDeniesFailClosed() throws IOException {
-        var policy = parseSingle("ms-acs/canonical-all-interventions.yaml");
+        var policy = parseSingleFromString("""
+                agent_control_specification_version: "0.4.0-alpha.1"
+                metadata:
+                  name: unresolved-extends
+                extends:
+                  - ./base-controls.yaml
+                policies:
+                  input_policy:
+                    type: rego
+                    bundle: ./policy/input.tar.gz
+                intervention_points:
+                  input:
+                    policy_target: "$snap.input"
+                    policy_target_kind: user_input
+                    policy:
+                      id: input_policy
+                """);
+        assertEquals(List.of("./base-controls.yaml"), policy.manifest().extendsRefs());
+        assertEquals("./policy/input.tar.gz", policy.manifest().policies().get("input_policy").bundle());
 
         var decision = policy.evaluate(
                 PolicyContext.preAdmission(new AiRequest("hello")));
         var deny = assertInstanceOf(PolicyDecision.Deny.class, decision);
         assertTrue(deny.reason().startsWith(AcsPolicyEngine.RUNTIME_ERROR),
                 "reserved runtime-error reason, was: " + deny.reason());
+        assertTrue(deny.reason().contains("unresolved extends chain"), deny.reason());
     }
 
     // The minimal fixture binds `test`-typed policies. No engine for that
