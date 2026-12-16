@@ -72,6 +72,28 @@ public class AiFeatureTestServer {
             framework.addAtmosphereHandler("/ai/intent", new IntentRoutingTestHandler());
             framework.getAtmosphereConfig().startupHook(started -> new AiEndpointProcessor()
                     .handle(started, annotated(IntentRoutingTestEndpoint.class)));
+            // A @Prompt body that asks the person a typed question through its
+            // HumanDesk, answered or declined on the same connection.
+            framework.getAtmosphereConfig().startupHook(started -> new AiEndpointProcessor()
+                    .handle(started, annotated(HumanInputTestEndpoint.class)));
+            // A question that outlives its turn parks the durable run: durable
+            // runs on (SQLite journal) with park timers, and a principal for
+            // the parked endpoint's connections (an anonymous run never parks).
+            var parkedRuns = ParkedRunsWiring.install(framework.getAtmosphereConfig());
+            framework.interceptor(new TestPrincipalInterceptor(ParkedHumanInputTestEndpoint.PATH));
+            framework.getAtmosphereConfig().startupHook(started -> new AiEndpointProcessor()
+                    .handle(started, annotated(ParkedHumanInputTestEndpoint.class)));
+            // The Playwright fixture stops the server with SIGTERM: main never
+            // leaves join(), so what it created is closed from here.
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                parkedRuns.uninstall();
+                try {
+                    server.close();
+                } catch (Exception e) {
+                    logger.warn("Stopping the server failed: {}", e.toString());
+                }
+                parkedRuns.close();
+            }, "ai-feature-test-server-shutdown"));
             framework.addAtmosphereHandler("/ai/passivation",
                     new PassivationTestHandler());
             framework.addAtmosphereHandler("/ai/cache-coalescing", new CacheCoalescingTestHandler());
@@ -149,7 +171,8 @@ public class AiFeatureTestServer {
                     + "/ai/classroom/math, /ai/classroom/code, /ai/memory, /ai/error-recovery, "
                     + "/ai/events, /ai/identity, /ai/memory-token-window, /ai/memory-summarizing, "
                     + "/ai/multimodal, /ai/cache-hint, /ai/embedding, /ai/decision, /ai/intent, "
-                    + IntentRoutingTestEndpoint.PATH);
+                    + IntentRoutingTestEndpoint.PATH + ", " + HumanInputTestEndpoint.PATH + ", "
+                    + ParkedHumanInputTestEndpoint.PATH);
 
             Thread.currentThread().join();
         }

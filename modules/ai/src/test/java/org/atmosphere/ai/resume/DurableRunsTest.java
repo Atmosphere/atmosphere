@@ -81,7 +81,7 @@ class DurableRunsTest {
     }
 
     private static DurableRunSpine spine(EffectJournal journal) {
-        return new DurableRunSpine(journal, new DurableRunConfig(true, TTL, true), "proc");
+        return new DurableRunSpine(journal, new DurableRunConfig(true, TTL, true), "proc", null, (tick, period) -> () -> { });
     }
 
     @Test
@@ -185,7 +185,7 @@ class DurableRunsTest {
     void aRunsScopeCarriesItsApplicationsApprovalExpiry() {
         var expiry = new RecordingExpiry();
         var withExpiry = new DurableRunSpine(new InMemoryEffectJournal(),
-                new DurableRunConfig(true, TTL, true), "proc", expiry);
+                new DurableRunConfig(true, TTL, true), "proc", expiry, (tick, period) -> () -> { });
 
         var scope = withExpiry.beginDrive(RUN_ID, "alice", PATH).orElseThrow();
 

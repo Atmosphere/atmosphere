@@ -427,6 +427,21 @@ public @interface AiEndpoint {
             default org.atmosphere.ai.intent.IntentRoutingProvider.class;
 
     /**
+     * Offer the model the built-in {@code ask_human} tool
+     * ({@link org.atmosphere.ai.human.AskHumanTool}): the model asks the person
+     * a question in its own words and receives the answer as text. The
+     * question waits live, bounded by its timeout and the turn's deadline; it
+     * never parks the run. It is answered over the same wire as a question a
+     * {@code @Prompt} body asks through {@link org.atmosphere.ai.human.HumanDesk}
+     * ({@code /__approval/<requestId>/respond} or {@code .../deny}), by the run's
+     * principal. The endpoint's OpenAI-compatible and batch surfaces carry no
+     * answer, so there the tool answers at once that nobody can be asked.
+     *
+     * <p>Defaults to {@code false}: the tool is not offered.</p>
+     */
+    boolean humanInput() default false;
+
+    /**
      * Inline retry-policy configuration for {@link AiEndpoint#retry()}.
      * Default values match {@link org.atmosphere.ai.RetryPolicy#DEFAULT}
      * except for the sentinel {@code maxRetries = -1} which signals "use

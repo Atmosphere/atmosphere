@@ -31,4 +31,29 @@ public interface TurnScoped {
      * @return what the {@code @Prompt} method of that turn receives
      */
     Object forTurn(StreamingSession session);
+
+    /**
+     * The view of this injectable for the turn whose {@code @Prompt} method
+     * declares it, bound on that method's own thread: what the framework's
+     * {@code @Prompt} parameter binding passes. A view bound here may rely on
+     * running on that thread, which a view handed to a tool call or another
+     * thread ({@link #forTurn}) may not. {@link #forTurn} by default.
+     *
+     * @param session the turn's session
+     * @return what the {@code @Prompt} method of that turn receives
+     */
+    default Object forPromptTurn(StreamingSession session) {
+        return forTurn(session);
+    }
+
+    /**
+     * The steps the view {@link #forTurn} returns records for a turn of a
+     * durable run, beyond those the endpoint records itself; reported in the
+     * application's startup log of its durable steps. None by default.
+     *
+     * @return the step kinds, never {@code null}
+     */
+    default java.util.Set<org.atmosphere.ai.resume.EffectKind> durableSteps() {
+        return java.util.Set.of();
+    }
 }

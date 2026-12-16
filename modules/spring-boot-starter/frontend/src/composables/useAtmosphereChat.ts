@@ -67,6 +67,68 @@ export function approvalOutcome(result: unknown): ToolCall['outcome'] {
   return status === 'timeout' ? 'timed-out' : status === 'cancelled' ? 'denied' : undefined
 }
 
+/**
+ * A question the server asks a person and waits for (`human-input-required`):
+ * a `@Prompt` body asked it through `HumanDesk`, or the model asked it with the
+ * built-in `ask_human` tool.
+ */
+export interface PendingHumanInput {
+  requestId: string
+  questionKey: string
+  prompt: string
+  /** The answer's JSON schema, parsed; `null` when the server sent none. */
+  jsonSchema: Record<string, unknown> | null
+  /** The schema's `type` (`string`, `object`, ...); '' when it names none. A `string` answer is sent as typed. */
+  answerType: string
+  context: Record<string, unknown>
+  expiresIn: number
+  requestedAt: number
+  /** The session that asked: its terminal frame ends the question. */
+  sessionId?: string
+  /** Why the last answer was not sent or was refused by the server; the question still waits. */
+  error?: string
+  /** The answer last sent, shown again when the server refuses it. */
+  lastAnswer?: string
+  /** Why this page cannot answer the question (its transport carries no control frame); its card is read-only. */
+  unanswerable?: string
+  /** Whether the run that asked parked on the question (`ai.run.parked`): nothing waits on it, it can be answered any time before it expires. */
+  parked?: boolean
+  /** When the question expires (epoch ms), from the park frame: it outranks `requestedAt + expiresIn`, which a replayed card restarts. */
+  expiresAt?: number
+}
+
+/** A question id the server mints. */
+const HUMAN_INPUT_ID = /^hin_[A-Za-z0-9]+$/
+
+/** The question a `human-input-required` frame's data carries, or `null` when it has no usable id. */
+export function parseHumanInput(data: unknown, sessionId?: string): PendingHumanInput | null {
+  if (!data || typeof data !== 'object') return null
+  const d = data as Record<string, unknown>
+  if (typeof d.requestId !== 'string' || !HUMAN_INPUT_ID.test(d.requestId)) return null
+  let schema: unknown = d.jsonSchema
+  if (typeof schema === 'string') {
+    try {
+      schema = JSON.parse(schema)
+    } catch {
+      schema = null
+    }
+  }
+  const jsonSchema = schema && typeof schema === 'object' && !Array.isArray(schema)
+    ? schema as Record<string, unknown> : null
+  return {
+    requestId: d.requestId,
+    questionKey: typeof d.questionKey === 'string' ? d.questionKey : '',
+    prompt: typeof d.prompt === 'string' ? d.prompt : '',
+    jsonSchema,
+    answerType: typeof jsonSchema?.type === 'string' ? jsonSchema.type : '',
+    context: d.context && typeof d.context === 'object' && !Array.isArray(d.context)
+      ? d.context as Record<string, unknown> : {},
+    expiresIn: typeof d.expiresIn === 'number' ? d.expiresIn : 0,
+    requestedAt: Date.now(),
+    ...(sessionId ? { sessionId } : {}),
+  }
+}
+
 export interface SessionStats {
   totalStreamingTexts: number
   elapsedMs: number
@@ -80,6 +142,16 @@ export function useAtmosphereChat(endpoint: string = '/atmosphere/ai-chat',
                                   room?: string) {
   const messages = ref<ChatMessage[]>([])
   const toolCalls = ref<ToolCall[]>([])
+  // Questions the server waits for a person to answer, shown as cards until
+  // answered, declined or ended with the turn that asked.
+  const humanInputs = ref<PendingHumanInput[]>([])
+  // Answered cards, kept so a refusal of the answer (the server's own error
+  // frame) brings the card back with the reason. Bounded.
+  const sentHumanInputs = new Map<string, PendingHumanInput>()
+  // The question a run of this page is parked on (its `ai.run.parked` frame):
+  // the run's turn is not streaming, the input is free, and the run waits for
+  // the answer. Null once the run streams on, ends, or the question ended.
+  const waitingForAnswer = ref<{ requestId: string; expiresAt: number | null } | null>(null)
   // This page's name in a broadcast room: the author of what it sends (and its
   // Room Protocol member id). A broadcast endpoint writes a message to every
   // subscriber, the sender included; the page already shows what it sent as
@@ -219,6 +291,31 @@ export function useAtmosphereChat(endpoint: string = '/atmosphere/ai-chat',
   const MAX_TRACKED_TURNS = 64
   const runOfSession = new Map<string, string>()
   const renderedPromptTurns = new Set<string>()
+
+  /** The metadata frame telling the client its run parked on a question. */
+  const RUN_PARKED_KEY = 'ai.run.parked'
+  // The turn whose run parked, from its park frame until the run's terminal
+  // frame: once it is woken, the run's frames come under its run id (in the
+  // run's numbering), not under the session that asked, and continue the
+  // reply bubble the park left (bubbleId) — also after another turn was sent
+  // meanwhile, which streams into a bubble of its own. Discarded by a Clear.
+  type ParkedTurn = { sessionId: string; runId?: string; requestId: string; bubbleId: string | null; discarded: boolean }
+  let parkedTurn: ParkedTurn | null = null
+  // The woken run whose reply had no bubble yet: the bubble the frame being
+  // handled opens is its.
+  let adoptingParked: ParkedTurn | null = null
+  function ofParkedTurn(msg: Record<string, unknown>): boolean {
+    const sessionId = sessionOf(msg)
+    if (!parkedTurn || !sessionId) return false
+    return sessionId === parkedTurn.sessionId || sessionId === parkedTurn.runId
+      || (parkedTurn.runId !== undefined && runOfSession.get(sessionId) === parkedTurn.runId)
+  }
+  /** Whether sessions `a` and `b` stream the same run: its asking session and its run id. */
+  function sameRun(a: string, b: string): boolean {
+    return a === b || runOfSession.get(a) === b || runOfSession.get(b) === a
+      || (!!parkedTurn && (a === parkedTurn.sessionId || a === parkedTurn.runId)
+        && (b === parkedTurn.sessionId || b === parkedTurn.runId))
+  }
   function remember(set: Set<string>, value: string) {
     set.add(value)
     if (set.size > MAX_TRACKED_TURNS) set.delete(set.values().next().value as string)
@@ -460,13 +557,182 @@ export function useAtmosphereChat(endpoint: string = '/atmosphere/ai-chat',
   let droppedMidAnswer = false
   let droppedSessionId: string | null = null
 
+  /**
+   * The server refused an answer to a question (`{"type":"error","code":...,
+   * "requestId":"hin_…","recoverable":true}`, a session of its own): the card
+   * shows why and stays, and the turn that asked goes on. Never an error of
+   * the turn.
+   */
+  function humanInputRefused(msg: Record<string, unknown>): boolean {
+    if (msg.type !== 'error' || msg.recoverable !== true || typeof msg.code !== 'string'
+        || typeof msg.requestId !== 'string' || !HUMAN_INPUT_ID.test(msg.requestId)) {
+      return false
+    }
+    const requestId = msg.requestId
+    if (msg.code === 'ALREADY_ANSWERED') {
+      // The question ended elsewhere (another answer, its expiry or a cancel
+      // was recorded first): nothing answers it any more, so its card goes.
+      sentHumanInputs.delete(requestId)
+      humanInputs.value = humanInputs.value.filter(c => c.requestId !== requestId)
+      if (waitingForAnswer.value?.requestId === requestId) waitingForAnswer.value = null
+      return true
+    }
+    const reason = msg.code === 'BUSY'
+      // Nothing was recorded: the same answer can go again as it is.
+      ? 'Your answer was not recorded: the run could not take it just now. Send it again.'
+      : typeof msg.data === 'string' && msg.data ? msg.data : msg.code
+    const card = humanInputs.value.find(c => c.requestId === requestId) ?? sentHumanInputs.get(requestId)
+    if (card) {
+      sentHumanInputs.delete(requestId)
+      showHumanInput({ ...card, error: reason })
+    }
+    return true
+  }
+
+  /**
+   * The run of the turn `msg` belongs to parked on a question
+   * (`{"requestId":"hin_…","expiresAt":"<ISO-8601>"}`): its turn stops
+   * streaming without a terminal frame. The reply so far stays, the input is
+   * free, and the question's card stays answerable, counting down to the
+   * real deadline; the run's later frames continue the same reply.
+   */
+  function runParked(msg: Record<string, unknown>) {
+    const value = msg.value
+    if (!value || typeof value !== 'object') return
+    const v = value as Record<string, unknown>
+    if (typeof v.requestId !== 'string' || !HUMAN_INPUT_ID.test(v.requestId)) return
+    const requestId = v.requestId
+    const parsed = typeof v.expiresAt === 'string' ? Date.parse(v.expiresAt) : NaN
+    const expiresAt = Number.isFinite(parsed) ? parsed : null
+    const sessionId = sessionOf(msg) ?? ''
+    flushAssistant()
+    if (parkedTurn && ofParkedTurn(msg)) {
+      // The woken run parked again (on another question, or the same one asked again).
+      parkedTurn = { ...parkedTurn, requestId, bubbleId: currentAssistantMessage?.id ?? parkedTurn.bubbleId }
+    } else {
+      // The run id: from its run-id frame, else (a reload, whose replay names
+      // no run) the one this tab kept for the prompt in flight.
+      const kept = inFlightPrompt()
+      const runId = runOfSession.get(sessionId)
+        ?? (kept && (kept.sessionId === sessionId || kept.runId === sessionId) ? kept.runId : undefined)
+      parkedTurn = { sessionId, runId, requestId, bubbleId: currentAssistantMessage?.id ?? null, discarded: false }
+    }
+    // The turn waits for a person, not for the model: the input is free.
+    currentAssistantMessage = null
+    isStreaming.value = false
+    streamStartedAt = 0
+    lastSentUserMessageId = null
+    waitingForAnswer.value = { requestId, expiresAt }
+    const mark = (card: PendingHumanInput) => ({ ...card, parked: true, ...(expiresAt !== null ? { expiresAt } : {}) })
+    if (humanInputs.value.some(c => c.requestId === requestId)) {
+      humanInputs.value = humanInputs.value.map(c => c.requestId === requestId ? mark(c) : c)
+    }
+    const sent = sentHumanInputs.get(requestId)
+    if (sent) sentHumanInputs.set(requestId, mark(sent))
+  }
+
+  /**
+   * A frame of the parked (or woken) run while another turn this page sent
+   * streams into the current bubble: the run's text goes to the bubble its
+   * park left, its end ends it there. Returns whether `msg` was handled.
+   */
+  function parkedRunAside(msg: Record<string, unknown>, type: string | undefined): boolean {
+    const turn = parkedTurn
+    if (!turn) return false
+    const terminal = type === 'complete' || type === 'error' || type === 'cancelled'
+    let text = ''
+    if (type === 'streaming-text' || type === 'text-delta') {
+      text = typeof msg.data === 'string' ? msg.data
+        : typeof msg.data === 'object' && msg.data !== null
+          ? ((msg.data as Record<string, unknown>).text as string) || '' : ''
+    } else if (type === 'error') {
+      text = `\n\n**Error:** ${extractErrorShape(msg.data).message}`
+    } else if (type === 'cancelled') {
+      text = `\n\n*${cancelledNotice(msg.data)}*`
+    } else if (!terminal) {
+      return false
+    }
+    if (text) {
+      const at = turn.bubbleId ? messages.value.findIndex(m => m.id === turn.bubbleId) : -1
+      if (at >= 0) {
+        const updated = { ...messages.value[at], content: messages.value[at].content + text }
+        messages.value = [...messages.value.slice(0, at), updated, ...messages.value.slice(at + 1)]
+      } else {
+        const bubble: ChatMessage = { id: crypto.randomUUID(), role: 'assistant', content: text, timestamp: Date.now() }
+        turn.bubbleId = bubble.id
+        messages.value = [...messages.value, bubble]
+      }
+    }
+    if (terminal) {
+      endHumanInputsOf(msg)
+      parkedTurn = null
+    }
+    return true
+  }
+
+  function showHumanInput(card: PendingHumanInput) {
+    const others = humanInputs.value.filter(c => c.requestId !== card.requestId)
+    humanInputs.value = [...others, card]
+  }
+
+  function rememberSentHumanInput(card: PendingHumanInput) {
+    sentHumanInputs.delete(card.requestId)
+    sentHumanInputs.set(card.requestId, card)
+    if (sentHumanInputs.size > MAX_TRACKED_TURNS) {
+      sentHumanInputs.delete(sentHumanInputs.keys().next().value as string)
+    }
+  }
+
+  /** The turn `msg` ends asked its questions for nothing more: their cards go. */
+  function endHumanInputsOf(msg: Record<string, unknown>) {
+    const sessionId = typeof msg.sessionId === 'string' ? msg.sessionId : null
+    if (!sessionId) return
+    // A parked run ends under its run id, the questions it asked under its session.
+    const ofTurn = (card: PendingHumanInput) => !!card.sessionId && sameRun(card.sessionId, sessionId)
+    if (humanInputs.value.some(ofTurn)) {
+      humanInputs.value = humanInputs.value.filter(c => !ofTurn(c))
+    }
+    for (const [id, card] of sentHumanInputs) {
+      if (ofTurn(card)) sentHumanInputs.delete(id)
+    }
+    if (waitingForAnswer.value && parkedTurn && ofParkedTurn({ sessionId })) waitingForAnswer.value = null
+  }
+
   function handleStreamingEvent(msg: Record<string, unknown>) {
+    if (humanInputRefused(msg)) return
     if (alreadyReceived(msg)) return
+    adoptingParked = null
+    const type = (msg.type as string) || (msg.event as string)
+    if (parkedTurn && type !== 'metadata' && type !== 'human-input-required' && ofParkedTurn(msg)) {
+      // The parked run streams on: it woke (its question was answered,
+      // declined or expired), under its run id.
+      const terminal = type === 'complete' || type === 'error' || type === 'cancelled'
+      if (parkedTurn.discarded) {
+        // Cleared with its conversation: what it streams has nowhere to go.
+        if (terminal) parkedTurn = null
+        return
+      }
+      if (waitingForAnswer.value?.requestId === parkedTurn.requestId) waitingForAnswer.value = null
+      if (currentAssistantMessage !== null && currentAssistantMessage.id !== parkedTurn.bubbleId) {
+        // Another turn streams into the current bubble: the run's own goes on aside.
+        if (parkedRunAside(msg, type)) return
+      } else {
+        // Nothing else streams: the run's reply is the current one again.
+        const bubbleId = parkedTurn.bubbleId
+        const bubble = bubbleId ? messages.value.find(m => m.id === bubbleId) : undefined
+        if (bubble) currentAssistantMessage = bubble
+        else if (currentAssistantMessage === null) adoptingParked = parkedTurn
+        droppedMidAnswer = false
+        if (terminal) {
+          endHumanInputsOf(msg)
+          parkedTurn = null
+        }
+      }
+    }
     if (droppedMidAnswer && typeof msg.sessionId === 'string') {
       droppedMidAnswer = false
-      if (msg.sessionId !== droppedSessionId) finalizeAssistant()
+      if (droppedSessionId === null || !sameRun(msg.sessionId, droppedSessionId)) finalizeAssistant()
     }
-    const type = (msg.type as string) || (msg.event as string)
     adoptSessionOfInFlightPrompt(msg, type)
     if (type === 'metadata' && msg.key === RUN_UNKNOWN_KEY) {
       forgetPromptTheServerLost(msg)
@@ -486,6 +752,7 @@ export function useAtmosphereChat(endpoint: string = '/atmosphere/ai-chat',
     }
     if (type === 'complete' || type === 'error' || type === 'cancelled') {
       if (!inFlightPrompt()) restoredBubbleId = null
+      endHumanInputsOf(msg)
     }
 
     if (!type && typeof msg.message === 'string' && msg.message) {
@@ -647,6 +914,10 @@ export function useAtmosphereChat(endpoint: string = '/atmosphere/ai-chat',
           if (runOfSession.size > MAX_TRACKED_TURNS) {
             runOfSession.delete(runOfSession.keys().next().value as string)
           }
+        }
+        if (msg.key === RUN_PARKED_KEY) {
+          runParked(msg)
+          break
         }
         const frame = normalizeMetadataFrame(msg)
         routing.value = mergeRoutingMetadata(routing.value, frame)
@@ -811,6 +1082,21 @@ export function useAtmosphereChat(endpoint: string = '/atmosphere/ai-chat',
         }
         break
       }
+      case 'human-input-required': {
+        // A question for the person, answered on its card (answerHumanInput /
+        // declineHumanInput). A reattached page gets the card of a question
+        // still waiting again: the same request id replaces it.
+        const parsed = parseHumanInput(msg.data, sessionOf(msg))
+        if (!parsed) break
+        // A card replayed after it parked (a reconnect) keeps its real deadline.
+        const shown = humanInputs.value.find(c => c.requestId === parsed.requestId)
+        const card = shown?.parked ? { ...parsed, parked: true, expiresAt: shown.expiresAt } : parsed
+        sentHumanInputs.delete(card.requestId)
+        showHumanInput(transport?.canSendControl === false
+          ? { ...card, unanswerable: `This question cannot be answered over the ${transport.name} transport.` }
+          : card)
+        break
+      }
       case 'entity-start':
         // Structured output starting — suppress raw JSON text
         break
@@ -876,6 +1162,10 @@ export function useAtmosphereChat(endpoint: string = '/atmosphere/ai-chat',
         role: 'assistant',
         content: text,
         timestamp: Date.now(),
+      }
+      if (adoptingParked) {
+        adoptingParked.bubbleId = currentAssistantMessage.id
+        adoptingParked = null
       }
       messages.value = [...messages.value, currentAssistantMessage]
     } else {
@@ -1168,6 +1458,48 @@ export function useAtmosphereChat(endpoint: string = '/atmosphere/ai-chat',
     transport.sendControl(`/__approval/${approvalId}/${approved ? 'approve' : 'deny'}`)
   }
 
+  /**
+   * Answer the question `requestId` with what the person typed: as typed for
+   * a `string` answer, else parsed as JSON (a parse error shows on the card and
+   * nothing is sent; for a schema that names no type, the text is sent as a
+   * JSON string). Nothing is sent over a transport with no control frame. Sent as a control frame, as an approval is; the card
+   * goes until the server refuses the answer or the turn ends.
+   */
+  function answerHumanInput(requestId: string, text: string): boolean {
+    const card = humanInputs.value.find(c => c.requestId === requestId)
+    if (!transport || !card || !HUMAN_INPUT_ID.test(requestId) || card.unanswerable
+        || transport.canSendControl === false) return false
+    let value: unknown = text
+    if (card.answerType !== 'string') {
+      try {
+        value = JSON.parse(text)
+      } catch (e) {
+        // A schema that names no type (an enum, a union, none at all): the
+        // text goes as a JSON string. A typed non-string answer must be JSON.
+        if (card.answerType !== '') {
+          showHumanInput({ ...card, error: `Not valid JSON: ${(e as Error).message}`, lastAnswer: text })
+          return false
+        }
+      }
+    }
+    humanInputs.value = humanInputs.value.filter(c => c.requestId !== requestId)
+    rememberSentHumanInput({ ...card, error: undefined, lastAnswer: text })
+    transport.sendControl(`/__approval/${requestId}/respond ${JSON.stringify(value)}`)
+    return true
+  }
+
+  /** Decline the question `requestId`, with the person's reason when they gave one. */
+  function declineHumanInput(requestId: string, reason?: string): boolean {
+    const card = humanInputs.value.find(c => c.requestId === requestId)
+    if (!transport || !card || !HUMAN_INPUT_ID.test(requestId) || card.unanswerable
+        || transport.canSendControl === false) return false
+    const why = reason?.replace(/\s+/g, ' ').trim()
+    humanInputs.value = humanInputs.value.filter(c => c.requestId !== requestId)
+    rememberSentHumanInput({ ...card, error: undefined })
+    transport.sendControl(why ? `/__approval/${requestId}/deny ${why}` : `/__approval/${requestId}/deny`)
+    return true
+  }
+
   function clearMessages() {
     // A reply still streaming belongs to the conversation being cleared —
     // without the discard flag its late deltas would resurrect an assistant
@@ -1179,6 +1511,11 @@ export function useAtmosphereChat(endpoint: string = '/atmosphere/ai-chat',
     }
     messages.value = []
     toolCalls.value = []
+    humanInputs.value = []
+    sentHumanInputs.clear()
+    waitingForAnswer.value = null
+    // A parked run of the cleared conversation still wakes: its frames are dropped.
+    if (parkedTurn) parkedTurn.discarded = true
     agentSteps.value = {}
     governanceFeedback.value = null
     stats.value = null
@@ -1215,6 +1552,10 @@ export function useAtmosphereChat(endpoint: string = '/atmosphere/ai-chat',
     send,
     clearMessages,
     respondToApproval,
+    humanInputs,
+    answerHumanInput,
+    declineHumanInput,
+    waitingForAnswer,
     stats,
     routing,
     governanceFeedback,

@@ -454,7 +454,7 @@ In a `broadcastReply` room the cache is what delivers a member the turns asked w
 
 A reconnect can also say what its client last received (`X-Atmosphere-Resume`, which atmosphere.js sends on every request: `sessionId:seq` pairs, the `seq` of the last frame received of each AI session, at most 16 pairs, each session id of letters, digits, `-` and `_`, at most 64 of them, each `seq` at most 18 digits; a value that breaks any of these is ignored whole, so a client that sends none, or a malformed one, is served as before). A connection can be gone before the server notices, its writes succeeding into a connection nobody reads: the cache keeps nothing for it (the member was still connected) and the run's replay counts those frames as delivered. A member of a `broadcastReply` room that reconnects over WebSocket, SSE or streaming with a resume point is written, as it joins the room, every frame of the room's runs captured after what it says it received: of a session it names, the frames numbered past its `seq`; of a run of the room it names nothing of, the frames captured from the moment it received the last frame it names (when the registry still holds a run of a session it names), a whole turn asked while it was away among them. Each is written once and in order: merged with what the room's cache writes it then (the cache keeps what was broadcast once the loss was noticed, and drops the oldest past its `maxPerClient`, which the catch-up writes instead), and no frame the catch-up wrote, nor one the client says it holds, is written again, by the cache or the room; its reattach with the run id replays nothing of a run of the room (`RoomReconnectTest`). It reads the 16 latest runs of the room the registry still holds (live, or finished within the registry TTL), and only those whose replay the caller may read: an anonymous run, or one of the caller's own user, the same rule as a reattach with the run id; a session id it does not know yields nothing, so a value made up names nothing. Text, tool, prompt and terminal frames are caught up; metadata and progress frames, which the replay buffer does not keep, are not. A reattach with the run id to a run whose reply reached the client only, and a long-polling poll carrying the run id, write only the frames past the resume point of the run's session; a long-polling poll is also written again the frames past it that were handed to it in a reply its client never read. A long-polling member of a room is caught up on the turns it missed only through the run id it holds: a poll reply lost with frames of a turn it holds no run id of is not caught up.
 
-A reconnect that carries the run id instead (`X-Atmosphere-Run-Id`, which `DurableSessionInterceptor` reads) replays from the run's own buffer, not the broadcaster cache. That buffer holds the text frames, the tool frames (`tool-start`, `tool-result`, `tool-error`: a page reloaded after a tool ran gets the tool's card back with the answer), the `prompt` frame of a `broadcastReply` room's run, and the terminal `complete` / `error` / `cancelled` frame the client received — whether the `@Prompt` method sent them or the runtime streamed them for `session.stream(...)` — up to 1,024 events and 262,144 characters (`RunEventReplayBuffer.DEFAULT_MAX_CHARS`, each event or text frame counting 14 more for its bookkeeping): past 1,024 events its consecutive text frames are joined in memory and replayed one by one, each under its own `seq`, so a reply of thousands of text frames is replayed whole with its `prompt` frame; past either bound still, the oldest frames but the `prompt` are dropped, and a run whose frames are numbered replays in their place, under the `seq` of the last one dropped, a text frame saying the earlier part of the reply is no longer available. Metadata and progress frames are not replayed. Over WebSocket, SSE and streaming, a reattach to a run still in flight keeps receiving its frames through the terminal one — except a member of the run's `broadcastReply` room (WebSocket, WebTransport, SSE or streaming): a page reloaded in the middle of the turn joins the room with the run id and is caught up on the run as it joins, as with a resume point that names the run's session and holds none of it (below), every frame of the run captured so far written once and in order before any frame the room writes it, and the room's broadcast delivers it the rest of the run, metadata, tool events and approval requests included. A replay that ran alongside the room's broadcast was overtaken by a live frame (the client, which drops a frame numbered below one it has, lost the frames in between); now no frame the room writes the member is written before the catch-up, nor again after it. A member that reconnects under its tracking id with the run id and no resume point, and whose room's cache wrote it frames of the run as it joined, is written none of the run again: the cache wrote it what it missed. The session that broadcasts a `broadcastReply` run's reply to the room belongs to the run, not to the prompter's connection: it keeps broadcasting when that connection is lost or closed, so the members still in the room, and a member that reconnects, receive the rest of the reply, and only the run's end closes it — its `complete` or `error` frame, or the `cancelled` frame of a run cancelled because its prompter left or its reattach grace expired, which the room receives too. That cancel ends the run for the room whether a model call or the `@Prompt` method itself writes the reply: with no model call in flight the session sends the `cancelled` frame itself, and what is sent on it after that is dropped from the room and from the run's replay alike, which ends with the frame the room saw (except for an operator's cancel fired from inside a `BroadcastFilter` while it filters one of the run's frames: the room then receives the `cancelled` frame before the frame being filtered, while the replay records the filtered frame first); an operator's cancel through the admin plane ends a room run the same way, with the `cancelled` frame `operator`. A run — a room's, or one whose reply reaches its own client only — whose `@Prompt` method returns while its session is still open, leaving the reply to a model call it started on a thread of its own or to the callbacks of an asynchronous client, goes on, live in the registry, until the session's own terminal frame: what is sent after the method returned reaches the room (or the client) and the run's replay, which ends with the terminal frame the session ended with. Such a run is not ended while its prompter is connected or within its reattach grace; once the prompter is gone for good — it left, or its grace expired, also when it went after the method returned — the session sends the `cancelled` frame (`disconnect`) unless it already ended, so the run does not outlive its prompter, and one whose prompter stays but which never sends a terminal frame is ended by the idle sweep of streaming sessions: with the `cancelled` frame `sweep` once idle for `atmosphere.ai.session-ttl-ms` (30 minutes by default), and, however often it writes, with the `cancelled` frame `timeout` once it is still open that long after its `@Prompt` method returned (the sweep runs every minute, so either end can come up to a minute late). The `@Prompt` timeout bounds the method; that lifetime bounds what writes after it returned. The idle sweep reaches such a run through the run itself, whatever became of the connection it started on. The prompter's reattach over WebSocket, SSE or streaming — under its tracking id, or a reloaded page's new one — registers the run's session under the connection it reattached on, so an operator's `cancel-inflight` addressed to that connection reaches the run as it reached the connection the run started on; that connection departing drops the registration, and ends the run only once nobody else listens to it and the connection it started on is gone too (lost: the run is detached again for the grace; left: it is cancelled) — while the connection the run started on is live, as when another tab of the same authenticated user reattached after a blip and then closes, the run goes on; a long-polling poll carrying the run id registers nothing, so `cancel-inflight` does not find a run whose connection was lost and that only long-polling polls followed since. A run registry keeps at most 1,024 such runs live at once (`atmosphere.ai.max-runs-open-after-prompt`): past that, a run whose `@Prompt` method returns with its session open ends at the return, as `complete`, recorded so by the registry and its replay, its session left to its own terminal frame or the idle sweep; the first refusal is logged at WARN, the next at DEBUG. Two terminal frames racing (the prompter leaving while the `@Prompt` completes) are decided once: the room, the client and the replay get the same one. A room destroyed before the run's end (its last member gone, an empty- or idle-destroy lifecycle policy) is not recreated by the session: its frames go to the room a member created again under the same id, and are dropped while there is none; the departed prompter is not added back to it. The prompter's own reconnect still listens to the run until its terminal frame, which holds the grace off; a long-polling poll is answered at once with the buffered frames its tracking id was not sent yet, in one reply. A later poll carrying the run id that finds nothing new waits like any other poll: for the run's next frame while the run is still going, which then answers it at once, else for a reply or its suspend timeout. The poll of the prompter's own long-polling client in a `broadcastReply` room, when it is a member of the room, waits on the run too, and so listens to it like any waiting poll, but is not written the run's next frame: the room's frames reach its polls already (kept for its next poll, or written to a poll of it that waits), and the run's next frame written to it as well would reach the client twice. Every member of a `broadcastReply` room receives the run id in the room's reply; a poll of a member other than the prompter (a tracking id other than the one that sent the prompt) carrying it is sent the frames it missed, and does not wait on the run. Waiting polls do not take the places of reattached WebSocket, SSE and streaming clients (at most 8 per run, a reattach past them gets the buffered frames only); one poll per tracking id waits, the newer replacing the older, for up to 16 tracking ids per run (`org.atmosphere.ai.longPolling.maxWaitingPollsPerRun`; only the run's own client waits, so a room run needs no more), and a poll past that bound waits for a reply or its suspend timeout, its client's next poll then getting what it missed. Within the bounds below, each frame reaches a tracking id once, so a client that re-sends the run id on every poll is not answered with the same replay again; the frames of the run a tracking id received through a long-polling poll — its own reply, or a `broadcastReply` room reply kept for it — count as sent too, so its next poll carrying the run id is not handed them again — as long as they follow on from what it was sent before without a gap: a frame that does not count as sent — a reply of its own dropped or expired before a poll took it, or a room frame not kept for it (one sent while it already followed `maxRoomRepliesPerMember` room replies or once `maxBufferedBytes` was used up, which reached it only if a poll of it was waiting, or one of a room reply that outgrew `maxReplyBytes` / `maxReplyFrames` for it) — is sent on its next poll carrying the run id, with every frame of the run after it, so the client may receive some frames twice but misses none. A run remembers what it sent to a number of tracking ids on polls carrying its id, the least recently served forgotten first; a forgotten tracking id is sent the retained frames again, those it already received included. Apart from them, the run remembers what as many other tracking ids received of it as a long-polling reply — every long-polling member of a `broadcastReply` room receives it — the least recently served forgotten first; receiving a reply takes none of the places above. How many: a run whose reply reaches its own client only is handed its id by that client alone, so it remembers 16 tracking ids (its own and the few a reloaded page gives it); a `broadcastReply` room's run, whose id every member receives in the room's reply and sends on its polls, remembers as many as the room takes long-polling members (`maxParkedReplies`, 1,024 by default), so a full room's members polling with the run id never push each other out and none of them is sent frames it already received. A client gone for good — it closed its connection on purpose, left the room after no poll for the parked-reply time to live, its room was destroyed, or its parked reply expired — frees its place in every run kept, so the bound counts the clients present at once rather than every client that ever polled (only long-polling clients hold places, so only the departure of one walks the runs kept; a WebSocket, SSE or streaming client leaving does not); a client that only lost its connection keeps its place, to come back under its tracking id. `org.atmosphere.ai.longPolling.maxReplayPositionsPerRun` overrides both sizes. Each remembered tracking id costs about 150 bytes (its id, a boxed sequence, a map entry), and a run remembers up to the bound in each of its two sets — the tracking ids it sent frames to on polls carrying its id, and the others whose long-polling replies it records — so up to twice the bound in all: some 4.8 KB for a 16-place run, about 300 KB for a run of a full 1,024-member room, and the registry keeps at most 256 finished runs besides the live ones (some 77 MB if every one of them had a full room). The tracking ids whose reattach was refused for not owning the run, up to the bound per run as well, cost about 120 bytes each. The two `PerRun` init-params apply to the runs an AI endpoint (`@AiEndpoint`, `@Agent`, `@Coordinator`) starts; a run `RunRegistry.rehydrate()` rebuilds after a restart, one registered through `RunRegistry.register` without a replay buffer of its own, and an `InteractionService` background interaction keep the defaults of a run that reaches its own client only (16). A replayed or forwarded frame carries the session id and `seq` the run's session gave it: the ones its client — or, for a `broadcastReply` run, every member of the room — received it with, and, for a frame captured once the client was gone (its connection lost, the session closed with it), the next numbers of that session, which the session no longer writes. A client that already had a frame holds the same `(sessionId, seq)` and drops it (atmosphere.js and the Console do), and a frame it missed continues the numbering of the frames it has: a client back on the same page shows the text it missed of its own reply, after what it had (`RoomReconnectTest` in `modules/integration-tests`). A frame the session numbered none of (the events of a run `RunRegistry.rehydrate()` rebuilt after a restart, for one) is written under the run id instead: over long-polling with the run event's own sequence number plus one, so the pieces of a run sent over several polls number consistently, over WebSocket, SSE or streaming numbered from 1. A finished run stays replayable for the registry TTL (30 minutes; at most 256 finished runs are kept). A run goes on when the page that started it reloads, before its first frame or after: the request of the connection it started on, which the reload cancels, stays readable for the rest of the run (`RunScopedResource`) — the streaming session's own reads, an `AiInterceptor`'s `preProcess`, `beforeCompletion` and `postProcess`, the `AtmosphereResource` an `@AiTool` or the `@Prompt` method is handed, the tool-permission lookup of an `@Agent` (whose `AgentIdentity` reads the request's `ai.userId`), and a handoff to another agent, reading `resource.getRequest()` — answering with what the request held when the prompt was admitted and what the run set on it since, rather than failing with `IllegalStateException: Request object no longer valid`, which ended the run with an error frame before (`ReloadBeforeFirstFrameTest` in `modules/integration-tests`). A run that fails after its connection went away, its error frame then written to nobody but its replay, is still logged: a WARN line naming the session and the failure, its stack at DEBUG.
+A reconnect that carries the run id instead (`X-Atmosphere-Run-Id`, which `DurableSessionInterceptor` reads) replays from the run's own buffer, not the broadcaster cache. That buffer holds the text frames, the tool frames (`tool-start`, `tool-result`, `tool-error`: a page reloaded after a tool ran gets the tool's card back with the answer), the `prompt` frame of a `broadcastReply` room's run, and the terminal `complete` / `error` / `cancelled` frame the client received — whether the `@Prompt` method sent them or the runtime streamed them for `session.stream(...)` — up to 1,024 events and 262,144 characters (`RunEventReplayBuffer.DEFAULT_MAX_CHARS`, each event or text frame counting 14 more for its bookkeeping): past 1,024 events its consecutive text frames are joined in memory and replayed one by one, each under its own `seq`, so a reply of thousands of text frames is replayed whole with its `prompt` frame; past either bound still, the oldest frames but the `prompt` are dropped, and a run whose frames are numbered replays in their place, under the `seq` of the last one dropped, a text frame saying the earlier part of the reply is no longer available. Metadata and progress frames are not replayed. Over WebSocket, SSE and streaming, a reattach to a run still in flight keeps receiving its frames through the terminal one — except a member of the run's `broadcastReply` room (WebSocket, WebTransport, SSE or streaming): a page reloaded in the middle of the turn joins the room with the run id and is caught up on the run as it joins, as with a resume point that names the run's session and holds none of it (below), every frame of the run captured so far written once and in order before any frame the room writes it, and the room's broadcast delivers it the rest of the run, metadata, tool events and approval requests included. A replay that ran alongside the room's broadcast was overtaken by a live frame (the client, which drops a frame numbered below one it has, lost the frames in between); now no frame the room writes the member is written before the catch-up, nor again after it. A member that reconnects under its tracking id with the run id and no resume point, and whose room's cache wrote it frames of the run as it joined, is written none of the run again: the cache wrote it what it missed. The session that broadcasts a `broadcastReply` run's reply to the room belongs to the run, not to the prompter's connection: it keeps broadcasting when that connection is lost or closed, so the members still in the room, and a member that reconnects, receive the rest of the reply, and only the run's end closes it — its `complete` or `error` frame, or the `cancelled` frame of a run cancelled because its prompter left or its reattach grace expired, which the room receives too. That cancel ends the run for the room whether a model call or the `@Prompt` method itself writes the reply: with no model call in flight the session sends the `cancelled` frame itself, and what is sent on it after that is dropped from the room and from the run's replay alike, which ends with the frame the room saw (except for an operator's cancel fired from inside a `BroadcastFilter` while it filters one of the run's frames: the room then receives the `cancelled` frame before the frame being filtered, while the replay records the filtered frame first); an operator's cancel through the admin plane ends a room run the same way, with the `cancelled` frame `operator`. A run — a room's, or one whose reply reaches its own client only — whose `@Prompt` method returns while its session is still open, leaving the reply to a model call it started on a thread of its own or to the callbacks of an asynchronous client, goes on, live in the registry, until the session's own terminal frame: what is sent after the method returned reaches the room (or the client) and the run's replay, which ends with the terminal frame the session ended with. Such a run is not ended while its prompter is connected or within its reattach grace; once the prompter is gone for good — it left, or its grace expired, also when it went after the method returned — the session sends the `cancelled` frame (`disconnect`) unless it already ended, so the run does not outlive its prompter, and one whose prompter stays but which never sends a terminal frame is ended by the idle sweep of streaming sessions: with the `cancelled` frame `sweep` once idle for `atmosphere.ai.session-ttl-ms` (30 minutes by default), and, however often it writes, with the `cancelled` frame `timeout` once it is still open that long after its `@Prompt` method returned (the sweep runs every minute, so either end can come up to a minute late). The `@Prompt` timeout bounds the method; that lifetime bounds what writes after it returned. The idle sweep reaches such a run through the run itself, whatever became of the connection it started on. The prompter's reattach over WebSocket, SSE or streaming — under its tracking id, or a reloaded page's new one — registers the run's session under the connection it reattached on, so an operator's `cancel-inflight` addressed to that connection reaches the run as it reached the connection the run started on; that connection departing drops the registration, and ends the run only once nobody else listens to it and the connection it started on is gone too (lost: the run is detached again for the grace; left: it is cancelled) — while the connection the run started on is live, as when another tab of the same authenticated user reattached after a blip and then closes, the run goes on; a long-polling poll carrying the run id registers nothing, so `cancel-inflight` does not find a run whose connection was lost and that only long-polling polls followed since. A run registry keeps at most 1,024 such runs live at once (`atmosphere.ai.max-runs-open-after-prompt`): past that, a run whose `@Prompt` method returns with its session open ends at the return, as `complete`, recorded so by the registry and its replay, its session left to its own terminal frame or the idle sweep; the first refusal is logged at WARN, the next at DEBUG. Two terminal frames racing (the prompter leaving while the `@Prompt` completes) are decided once: the room, the client and the replay get the same one. A room destroyed before the run's end (its last member gone, an empty- or idle-destroy lifecycle policy) is not recreated by the session: its frames go to the room a member created again under the same id, and are dropped while there is none; the departed prompter is not added back to it. The prompter's own reconnect still listens to the run until its terminal frame, which holds the grace off; a long-polling poll is answered at once with the buffered frames its tracking id was not sent yet, in one reply. A later poll carrying the run id that finds nothing new waits like any other poll: for the run's next frame while the run is still going, which then answers it at once, else for a reply or its suspend timeout. The poll of the prompter's own long-polling client in a `broadcastReply` room, when it is a member of the room, waits on the run too, and so listens to it like any waiting poll, but is not written the run's next frame: the room's frames reach its polls already (kept for its next poll, or written to a poll of it that waits), and the run's next frame written to it as well would reach the client twice. Every member of a `broadcastReply` room receives the run id in the room's reply; a poll of a member other than the prompter (a tracking id other than the one that sent the prompt) carrying it is sent the frames it missed, and does not wait on the run. Waiting polls do not take the places of reattached WebSocket, SSE and streaming clients (at most 8 per run, a reattach past them gets the buffered frames only); one poll per tracking id waits, the newer replacing the older, for up to 16 tracking ids per run (`org.atmosphere.ai.longPolling.maxWaitingPollsPerRun`; only the run's own client waits, so a room run needs no more), and a poll past that bound waits for a reply or its suspend timeout, its client's next poll then getting what it missed. Within the bounds below, each frame reaches a tracking id once, so a client that re-sends the run id on every poll is not answered with the same replay again; the frames of the run a tracking id received through a long-polling poll — its own reply, or a `broadcastReply` room reply kept for it — count as sent too, so its next poll carrying the run id is not handed them again — as long as they follow on from what it was sent before without a gap: a frame that does not count as sent — a reply of its own dropped or expired before a poll took it, or a room frame not kept for it (one sent while it already followed `maxRoomRepliesPerMember` room replies or once `maxBufferedBytes` was used up, which reached it only if a poll of it was waiting, or one of a room reply that outgrew `maxReplyBytes` / `maxReplyFrames` for it) — is sent on its next poll carrying the run id, with every frame of the run after it, so the client may receive some frames twice but misses none. A run remembers what it sent to a number of tracking ids on polls carrying its id, the least recently served forgotten first; a forgotten tracking id is sent the retained frames again, those it already received included. Apart from them, the run remembers what as many other tracking ids received of it as a long-polling reply — every long-polling member of a `broadcastReply` room receives it — the least recently served forgotten first; receiving a reply takes none of the places above. How many: a run whose reply reaches its own client only is handed its id by that client alone, so it remembers 16 tracking ids (its own and the few a reloaded page gives it); a `broadcastReply` room's run, whose id every member receives in the room's reply and sends on its polls, remembers as many as the room takes long-polling members (`maxParkedReplies`, 1,024 by default), so a full room's members polling with the run id never push each other out and none of them is sent frames it already received. A client gone for good — it closed its connection on purpose, left the room after no poll for the parked-reply time to live, its room was destroyed, or its parked reply expired — frees its place in every run kept, so the bound counts the clients present at once rather than every client that ever polled (only long-polling clients hold places, so only the departure of one walks the runs kept; a WebSocket, SSE or streaming client leaving does not); a client that only lost its connection keeps its place, to come back under its tracking id. `org.atmosphere.ai.longPolling.maxReplayPositionsPerRun` overrides both sizes. Each remembered tracking id costs about 150 bytes (its id, a boxed sequence, a map entry), and a run remembers up to the bound in each of its two sets — the tracking ids it sent frames to on polls carrying its id, and the others whose long-polling replies it records — so up to twice the bound in all: some 4.8 KB for a 16-place run, about 300 KB for a run of a full 1,024-member room, and the registry keeps at most 256 finished runs besides the live ones (some 77 MB if every one of them had a full room). The tracking ids whose reattach was refused for not owning the run, up to the bound per run as well, cost about 120 bytes each. The two `PerRun` init-params apply to the runs an AI endpoint (`@AiEndpoint`, `@Agent`, `@Coordinator`) starts; a run `RunRegistry.rehydrate()` rebuilds after a restart, one registered through `RunRegistry.register` without a replay buffer of its own, and an `InteractionService` background interaction keep the defaults of a run that reaches its own client only (16). A replayed or forwarded frame carries the session id and `seq` the run's session gave it: the ones its client — or, for a `broadcastReply` run, every member of the room — received it with, and, for a frame captured once the client was gone (its connection lost, the session closed with it), the next numbers of that session, which the session no longer writes. A client that already had a frame holds the same `(sessionId, seq)` and drops it (atmosphere.js and the Console do), and a frame it missed continues the numbering of the frames it has: a client back on the same page shows the text it missed of its own reply, after what it had (`RoomReconnectTest` in `modules/integration-tests`). A frame the session numbered none of (the events of a run `RunRegistry.rehydrate()` rebuilt after a restart, for one) is written under the run id instead (so are the frames of a parked run once it wakes), numbered with the run event's own sequence number plus two, which the event is given once as it is captured: every reattach writes it under the same number over every transport, after the frame `seq` 1 that names the run to a client that minted its id, so the pieces of a run sent over several polls or connections number consistently, a client that follows the run again after a reconnect drops a frame written again and misses none, and a resume point naming the run id (`<runId>:<seq>`, which atmosphere.js records from these frames) is written none of those it holds. A finished run stays replayable for the registry TTL (30 minutes; at most 256 finished runs are kept). A run goes on when the page that started it reloads, before its first frame or after: the request of the connection it started on, which the reload cancels, stays readable for the rest of the run (`RunScopedResource`) — the streaming session's own reads, an `AiInterceptor`'s `preProcess`, `beforeCompletion` and `postProcess`, the `AtmosphereResource` an `@AiTool` or the `@Prompt` method is handed, the tool-permission lookup of an `@Agent` (whose `AgentIdentity` reads the request's `ai.userId`), and a handoff to another agent, reading `resource.getRequest()` — answering with what the request held when the prompt was admitted and what the run set on it since, rather than failing with `IllegalStateException: Request object no longer valid`, which ended the run with an error frame before (`ReloadBeforeFirstFrameTest` in `modules/integration-tests`). A run that fails after its connection went away, its error frame then written to nobody but its replay, is still logged: a WARN line naming the session and the failure, its stack at DEBUG.
 
 | System property | Default | Meaning |
 |---|---|---|
@@ -520,14 +520,16 @@ node cannot resolve is re-broadcast on the `/__atmosphere/approvals` channel of 
 broadcaster factory, and the node that holds the approval resolves it. It needs a cluster
 broadcaster (Redis, Kafka or `ClusterBroadcastFilter`) to leave the node, it is resolved by
 approval id on whichever node holds it (so turn it on only where the cluster bus is trusted), and
-the application's shutdown removes it. Each application in a JVM has its own relay or none.
+the application's shutdown removes it. Each application in a JVM has its own relay or none. An
+answer to a question a `@Prompt` body asked a human (`/__approval/hin_…`, see *Typed human input*)
+is never relayed: it must reach the node whose turn asked the question.
 
 ## Durable Agent Runs (deterministic replay)
 
 A Temporal/DBOS-style effect journal records what a run *did* so it can be
-re-driven deterministically after a crash — committed LLM rounds and tool calls
-replay from the journal (zero provider HTTP, side effects run at most once);
-only the uncommitted tail executes live.
+re-driven deterministically after a crash — committed model turns, LLM rounds and
+tool calls replay from the journal (zero provider HTTP, side effects run at most
+once); only the uncommitted tail executes live.
 
 **Off by default** — turning it on is an explicit opt-in (Correctness Invariant
 #6). Spring Boot:
@@ -541,10 +543,46 @@ atmosphere.durable-runs.lease-ttl=5m
 atmosphere.durable-runs.retain-on-success=false # keep history of OK runs (audit)
 atmosphere.durable-runs.max-runs=10000
 atmosphere.durable-runs.max-effects-per-run=2000
+# Unset by default (payloads stored in clear, with a startup WARN). To encrypt the
+# sqlite journal's payloads at rest, supply base64 of a 32-byte AES-256 key at launch:
+#atmosphere.durable-runs.encryption-key=${RUNS_JOURNAL_KEY}
 ```
 
 Quarkus uses the same keys under the `quarkus.atmosphere.durable-runs.*` prefix
 (`quarkus.atmosphere.durable-runs.enabled=true`, `…journal=sqlite`, etc.).
+`quarkus.atmosphere.durable-runs.encryption-key` is a run-time key, unlike the
+other durable-runs keys, which are fixed at build time: supply it at launch (an
+environment variable or a secret source), not in `application.properties`.
+
+**Encryption at rest.** With `encryption-key` set, the bundled SQLite journal
+encrypts its `result_payload` column with AES-256-GCM (`AesGcmCheckpointCipher`
+from `atmosphere-checkpoint`). That column holds every committed payload
+(prompt and run seeds, LLM rounds, tool results, raw model turns, memory-write
+markers, agent-call results, human answers) and the reason recorded for a failed effect. The
+following are not encrypted:
+
+- in the journal: run ids, sequence numbers, effect kinds, statuses,
+  timestamps, idempotency keys and request digests (SHA-256 hashes of the
+  inputs), and the lease and run-status tables;
+- the approval-expiry timer file beside it (`<path>.timers`), which holds run
+  ids, effect keys, tool names and deadlines;
+- the other SQLite stores: the key and a `CheckpointCipher` bean configure the
+  durable-runs effect journal only, not the resume run journal
+  (`atmosphere.ai.resume.durable.*`), the session tape, or the checkpoint store
+  the Quarkus extension builds.
+
+On Spring Boot, a `CheckpointCipher` bean takes precedence over the key (the
+`@Primary` one if there are several; several without a primary fail startup),
+and a WARN says so when the key is also set. The Quarkus extensions configure the cipher
+from the key only. A malformed key fails startup. The key does not apply to an
+application-supplied `EffectJournal` bean or to the in-memory journal, and a WARN
+says so. Rows written in clear before the key was set still read, but they are
+not re-encrypted. A payload that does not decrypt (wrong key, tampered data)
+fails the read instead of being replayed. A journal file opened once with a
+key records that, and opening it again with no key fails startup (it does not
+fall back to the in-memory journal) rather than replay ciphertext. The
+journal's `encryptsAtRest()` reports the posture. Keep the key durable across
+restarts: a lost key makes the recorded history unreadable.
 
 The bundled crash-durable journal is the SQLite store in `atmosphere-checkpoint`
 (an optional dependency); `journal=sqlite` also needs the `org.xerial:sqlite-jdbc`
@@ -553,6 +591,17 @@ in-memory journal and logs that the deployment is **not** crash-durable
 (Correctness Invariant #5) — supply a `durable()==true` `EffectJournal`
 (Spring bean / CDI bean) for crash survival, or keep `journal=memory` for
 same-process idempotency only.
+
+Both bundled journals also implement three optional `EffectJournal` methods:
+`commitIfPending` commits a step only if it is not committed already, as one
+atomic step (one conditional `UPDATE` in SQLite), and `pendingSteps(kind, limit,
+cursor)` and `committedSteps(kind, limit, cursor)` page through the pending, or
+the committed, steps of one kind in runs not marked terminal (at most 500 per
+page; SQLite reads them through partial indexes, the committed ones for the
+human-input kind only). A custom journal that does not override them reports
+`false` from `supportsCommitIfPending()`, `listsPendingSteps()` and
+`listsCommittedSteps()`, and the methods throw `UnsupportedOperationException`
+rather than emulate the check with a lookup followed by a commit.
 
 **How it works.** When enabled, `DurableRunSpine` installs a per-run scope (a
 single-writer lease + the journal binding) on the live endpoint run path *before*
@@ -563,14 +612,183 @@ the `@Prompt` body dispatches. From there:
   kept under) before the body runs, on every runtime. A multi-modal prompt, or
   one over 1 MiB of UTF-8, is not recorded, nor is a prompt the journal rejects
   at its per-run cap (logged at WARN); such a run has no prompt to resume from;
+- each model turn (`MODEL_TURN`: one `session.stream(...)` of the `@Prompt` body,
+  whichever runtime answers it) is recorded at the runtime dispatch, see *Model
+  turns* below;
+- each write of a model turn's user message or answer to the conversation
+  memory (`MEMORY_WRITE`, keyed by the turn's ordinal in the run and the part
+  written), so a resume does not write the turn to the memory again, see *Model
+  turns* below;
 - the cross-runtime tool memo in `ToolExecutionHelper.executeWithApproval` records
   every tool call (so **all** runtimes get crash-safe, replayed tool execution);
-- the BuiltIn `OpenAiCompatibleClient` records each LLM round (deep round replay
-  is BuiltIn-spine only — framework runtimes get tool replay, and their rounds
-  re-run live on resume);
+- the BuiltIn `OpenAiCompatibleClient` records each LLM round of a turn, keyed by
+  the turn's ordinal in the run and its round (the first turn's rounds keep the
+  keys they had before turns were counted, so journals written then still
+  replay; the request seed keeps the turn it was recorded in, so a resume
+  re-driving the runtime from it replays that turn's rounds). This replays the rounds of a turn that never committed, a crash in the
+  middle of its tool loop; on other runtimes such a turn runs again live, its
+  committed tool calls replayed;
 - the run principal is bound into each tool effect's digest, so a re-drive under a
   different principal re-executes live rather than inheriting another principal's
-  recorded — possibly human-approved — tool outcome (Invariant #6).
+  recorded — possibly human-approved — tool outcome (Invariant #6);
+- a `@Coordinator`'s fleet records each call it delegates to an agent
+  (`AGENT_CALL`, `atmosphere-coordinator`), see below;
+- each answer a `@Prompt` body receives from `HumanDesk.ask` (`HUMAN_INPUT`, keyed
+  by the question's key, the run's principal and the question's occurrence in the
+  run): a resumed body receives
+  the recorded answer, decline or expiry without asking again, see *Typed human
+  input*.
+
+**Model turns.** `AiStreamingSession` (the `@AiEndpoint`, `@Agent` and
+`@Coordinator` path) wraps the session the runtime writes a turn on in a recorder
+(`ModelTurnRecorder`): every frame the runtime streams (text, events, metadata,
+confidence, tool-call deltas, progress, the terminal `complete`) is recorded in
+order, and the turn is committed (`ModelTurnMemo`) only when the runtime returned,
+the session did not error and the turn was not cancelled; any other end marks it
+failed, so a resume never replays a partial turn. When a resumed `@Prompt` body
+streams a turn its run committed, for the same model, message and principal (the
+message as admission left it, before retrieved context is added to it, on both
+paths, so a retrieval that returns other documents on the resume still replays
+the turn), the recorded frames are written on the turn's decorated session, as a response-cache
+hit is, and the runtime is not called: the guardrails, output decorators,
+memory, metrics and lineage layers of the turn see the replayed frames as they
+saw the live ones. The memory layer writes a turn's user message and its answer
+to the conversation memory once per run: each write is recorded pending before
+it and committed after it (`MEMORY_WRITE`), and one the run committed already,
+for the same conversation and user message, is not written again, on whichever
+node drives the turn, whether the turn is replayed or runs again live. A
+journal that cannot be read or rejects the record (its per-run cap) does not
+lose the write: it is written unrecorded, logged at WARN. Token usage, reported through `StreamingSession.usage` or in a `complete`
+event's usage map, is not recorded, so a replayed turn reports and
+charges none.
+
+- Each turn that reaches the runtime dispatch takes the next ordinal of its run,
+  before the response cache is consulted, so the same turns count on a first
+  drive and on a resume. A turn the run recorded for another model, message or
+  principal (a body whose turns changed between drives), committed, pending
+  after a crash or failed, is not replayed and its record is not reused: the
+  turn runs live, is not recorded, and the record is kept, logged at WARN, so
+  that turn of the run runs live on every later drive. A drive reads the run's
+  model-turn records once, at the first turn it records.
+- A replayed turn runs none of its tool calls, approvals or agent calls, so the
+  record keeps how far the turn moved the run's step cursors and a replay moves
+  them the same way: a later live call of the same tool with the same arguments
+  is its next occurrence and runs.
+- Not recorded, so run live again on resume: a turn larger than 1 MiB encoded
+  (`ModelTurnMemo.MAX_TURN_BYTES`), a turn past the run's 16 MiB of model-turn
+  records (`MAX_RUN_BYTES`; a resumed drive counts what the run committed
+  before), a turn with binary content, an approval request, a handoff, an error
+  event, a frame that does not decode back to the same value (an object of
+  another type than JSON maps, lists, strings, numbers and booleans in a metadata
+  value, tool result or event, or a `long` that decodes as an `int`), and any
+  turn the journal rejects at its per-run cap or whose drive no longer holds the
+  run's lease. The rejection, and a lease lost before the turn starts, are
+  logged at WARN; so is a lease lost while the turn runs, whose pending record
+  is left as it is and runs live again on resume. The size limits and the other
+  refusals are logged at DEBUG.
+- **The raw model output is stored at rest.** The record is taken before the
+  guardrails and output filters (a response guardrail that blocks text, a
+  redaction filter) see it, so a turn a guardrail let through but a filter
+  redacted on the wire is in the journal unredacted. The replay goes back
+  through the guardrails and decorators, so a client never receives through it
+  what they would have kept from it (a guardrail added after the crash applies
+  to the replay). It is recorded only under the durable-runs opt-in. The bundled
+  SQLite effect journal encrypts every payload (prompt seeds, LLM rounds, tool
+  results, model turns, human answers) with `AesGcmCheckpointCipher` when
+  `durable-runs.encryption-key` is set (see *Encryption at rest* above). Without
+  the key it stores them in clear and logs a startup WARN. In that case, protect
+  the journal file as you protect the conversation memory.
+- The turns are recorded on `AiPipeline` too, with the same steps, when the
+  session it is given carries a run's durable scope. None of the bundled
+  pipeline callers (A2A, AG-UI, channels, batch jobs, the OpenAI-compatible
+  endpoint, in-process agents) hands it such a session today, so in a deployed
+  application model turns are recorded on the `AiStreamingSession` path only.
+- A turn commits when its model call ends, before the `@Prompt` body returns:
+  for a body making one model call, a committed turn is replayed when the node
+  dies after that call and before the run's end, or when a finished run that
+  kept its history is re-driven (below). A body making several model calls, or
+  a coordinator's delegations around them, keeps every turn committed before
+  the crash.
+
+**Coordinator agent calls.** The `AgentFleet` a `@Prompt` turn of a durable run
+receives (`AgentFleet.forTurn`) is wrapped outermost by a durable layer, above
+journaling, governance interceptors and the default fleet; the `with*` views the
+body takes (`withInterceptor`, `withActivityListener`, `withParentRun`,
+`withCancellation`) keep it outermost. Each delegated call is a step keyed by
+agent, skill, canonical arguments and its occurrence in the run, so two identical
+calls are steps 0 and 1; the ordinals of a fan-out's branches are taken on the
+calling thread, in call order, before any branch is dispatched. Memoized:
+`AgentProxy.call`, `callAsync` and `callWithHandle`, every branch of `parallel`,
+`parallelCancellable` and `parallel(Gather, …)` (the gather dispatches through
+the fleet's `parallelCancellable`), and the calls `pipeline`, `route`, `vote` and
+`refineUntil` make. When a resumed body makes a call whose step is committed, the
+recorded result (text, metadata, duration) is returned without calling the agent,
+and an `agent-step` event named `replayed` is emitted; only the calls that never
+committed are dispatched. The recorded metadata comes back as JSON values (maps,
+lists, strings, numbers, booleans; null values dropped), so a value of another
+type is not the same object on replay. A replayed step does not pass through the
+fleet's interceptors again: a policy added after the crash applies to the calls
+that run, not to a step already committed.
+
+- Only a successful result is committed, once it is the result the caller sees. A
+  failed call is marked failed, and a branch cancelled or superseded before it
+  ended (a gather's loser, even one whose runtime ignores the interrupt and
+  finishes later) is never committed. All of them run again on resume.
+- A step's key carries its agent, skill and canonical arguments, so a body whose
+  calls change between drives makes new steps, dispatched and recorded live. The
+  run's principal is part of each step's digest, a defense-in-depth guard: a
+  recorded step whose principal differs runs live, logged at WARN, and its record
+  is left as it is (a resume takes the principal from the run's seed, so no
+  resume builds such a scope). A drive commits a step only while it holds the
+  run's lease and the step is not committed already.
+- Each new step, and the end of each step, renews the run's lease
+  (`DurableRunContext.renewLease`, which extends only a lease the drive still
+  holds and never takes back a free one; the in-memory and SQLite journals
+  implement `EffectJournal.renewLease` as an atomic test-and-extend and say so
+  with `renewsLeaseAtomically()`, while a custom journal that does not override
+  it falls back to `claimLease`, which takes a free lease back). So does the drive itself while it lives: a virtual
+  thread per drive renews the lease every third of `leaseTtl`, so a drive
+  blocked in one step (a long tool or agent call, an approval wait) is not
+  taken over by a resume. The renewal stops when the drive ends
+  (`completeDrive`, `releaseDrive`), once it finds the run lost, or after
+  three renewals in a row the journal failed, and when the host closes the
+  spine at its application's shutdown (`DurableRunSpine.close()`). A drive
+  that has seen its lease lost neither marks the run terminal, nor removes it,
+  nor releases a lease when it ends (`completeDrive`, `releaseDrive`): the run
+  is the new owner's. The lease owner is the node's, not the drive's: when the
+  lease went to another node and came back to a later drive of the run on the
+  same node before any renewal of the earlier drive ran (within a third of
+  `leaseTtl` while its renewal runs; at any time once the renewal gave up after
+  journal errors or `close()` stopped it), the earlier drive takes that lease
+  for its own and finishes and releases the run when it ends. A turn whose lease another node took,
+  even one that has since released it or finished the run, runs its calls live and
+  records nothing, logged at WARN; so does a call the journal rejects at its
+  per-run cap or whose arguments are not JSON. A call in flight when its drive
+  loses the lease records neither its result nor its failure: the node that took
+  the run over makes the call again and records the result its own turn sees. The
+  agent is then called twice; only the record is single-writer.
+- Live on every drive: `AgentProxy.stream`, the evaluators (`evaluate`, and so the
+  verdicts `refineUntil` acts on: a different verdict on resume changes the next
+  attempt's arguments, which then runs live), the `FirstWhere` condition and the
+  winner of a gather. A `Gather.first()` replayed after a crash takes its first
+  committed branch at once, which may not be the branch that won the first drive.
+  A resumed gather whose replayed branches satisfy its rule on their own (the
+  `FirstWhere` condition is evaluated on them) dispatches none of its other
+  branches: they come back superseded without reaching their agents, even one
+  whose first-drive call had failed before the winner ended. A gather they do
+  not satisfy dispatches every branch that never committed.
+- A replayed step leaves no entry in the `CoordinationJournal` (no
+  `AgentDispatched`/`AgentCompleted`). A durable turn's `route` records no
+  `RouteEvaluated`, and its `pipeline` no `CoordinationStarted` (each of its
+  steps is still journaled as a dispatch of its own), since both run through the
+  durable layer's own proxies. `agents()` and `available()` hand out
+  the delegate's proxies, which are not memoized.
+- A blocking `parallel` on a durable turn waits for each branch through
+  `parallelCancellable`, so each branch is committed as soon as it ends; it is
+  bounded by each agent's own call timeout (`@AgentRef(timeoutMs)`) and the turn's
+  cancellation rather than the default fleet's fan-out deadline, a branch that
+  times out or throws does not cancel its siblings, and the opt-in first-run
+  sequential warm-up does not apply.
 
 **Resume** is reached two ways. The atmosphere.js streaming client captures the
 run id the server emits — as an `X-Atmosphere-Run-Id` metadata frame at run start
@@ -595,11 +813,12 @@ What a resume runs depends on what was recorded and how it was reached:
   request's `conversationId`, and the agent filesystem and plans its tools keep)
   with the conversation memory read and written under the first drive's key.
   This covers a run that crashed before its
-  first model call. On runtimes other than BuiltIn the model calls run again live
-  (only BuiltIn records its LLM rounds), so the model may ask for other tools than
-  the first drive did: a tool call with the same tool and arguments as a
-  committed one replays its recorded result, any other runs. When both seeds
-  exist the body is preferred to the BuiltIn request seed. The re-driven reply
+  first model call. A model turn the first drive committed is replayed on every
+  runtime; one it did not commit runs again (on BuiltIn its committed LLM rounds
+  replay, on other runtimes the model is called again live, so it may ask for
+  other tools than the first drive did: a tool call with the same tool and
+  arguments as a committed one replays its recorded result, any other runs).
+  When both seeds exist the body is preferred to the BuiltIn request seed. The re-driven reply
   goes to the reconnecting client only, also on a `broadcastReply` endpoint.
 - **Reconnect or admin, BuiltIn `RUN_INPUT` seed only** (or a body re-drive that
   declined): the runtime is re-driven from the recorded request, as before.
@@ -621,9 +840,27 @@ session's end) or the re-driver fails.
 The journal does not tell a run that crashed from one that ended and kept its
 history (a failed run, or any run with `retain-on-success=true`): once the run
 registry has forgotten such a run (after its TTL, or a restart), a reconnect
-carrying its id resumes it, and its body runs again and writes its turn to
-memory again. A run whose first attempt ended in an error already wrote its user
-turn to memory, so a resume of it writes that turn a second time.
+carrying its id resumes it, and its body runs again. Its committed model turns
+are replayed, so the model is not called again for them (`ModelTurnRedriveTest`),
+nor are the tools or agents those turns called; what is not closed:
+
+- the body itself runs again, so what it does outside model turns, tool calls
+  and fleet calls runs again;
+- the client that reconnected receives each replayed answer; the conversation
+  memory is not written again for a turn whose writes the run recorded
+  (`MEMORY_WRITE`), replayed or run again live. A failed run committed none of
+  its failed turns: they run again live, and the user message an attempt that
+  ended in an error wrote is not written again, only the answer of the attempt
+  that completes. A turn run again live after its answer was written keeps the
+  first answer in the memory, while the client receives the new one;
+- a memory write is written again when the drive crashed between the write and
+  its commit, when the journal could not record it, when its turn sends another
+  user message on the resume (a record a drive left pending or failed for
+  another message is kept, not reused, so such a write runs unrecorded), and
+  for a run journaled before memory writes were recorded; each turn's writes take up to two more of the run's effects
+  (`maxEffectsPerRun`). A turn an intent route's handler answers is no model
+  turn: its memory write is not recorded, and a resume writes it again;
+- a turn the journal did not record (see *Model turns*) runs again live.
 
 **A run id the client mints.** A page reloaded before the server's `X-Atmosphere-Run-Id`
 frame reached it — or before the server even received the prompt — has no id to
@@ -648,6 +885,23 @@ and its client sends the prompt again after a bounded wait. The `@Agent` and
 `@Coordinator` endpoints read the envelope the same way (commands and approval answers
 see the unwrapped prompt); A2A, whose own protocol names its messages and tasks, does
 not take it. A resend after the registry TTL (30 minutes) runs the prompt again.
+
+**Nodes on different versions.** Atmosphere 4.0.77 and earlier record and read
+the `RUN_INPUT`, `LLM_ROUND`, `TOOL_CALL` and `APPROVAL` steps only, each looked up
+by its key. Such a node sharing the journal with a newer one does not use the
+steps a newer node records (`PROMPT_INPUT`, `AGENT_CALL`, `MODEL_TURN`,
+`MEMORY_WRITE`, `HUMAN_INPUT`): it resumes a run from its `RUN_INPUT` seed only (a run with only
+a `PROMPT_INPUT` seed is not resumable there), and runs the run's model turns and
+agent calls again live, writing their exchanges to the conversation memory
+again. Reading a whole run on such a node (`EffectJournal.fold`, which that
+framework itself does not call) fails on a step of a kind it does not know: the
+SQLite journal reads each step's kind back by name. Upgrade every node that
+shares a journal.
+
+A node on a version before the journal's encryption support reads an encrypted
+payload as the ciphertext string (`enc:v1:…`) and does not fail: it replays a
+recorded tool result or LLM round as that string. Turn `encryption-key` on only
+once every node that shares the journal runs a version that supports it.
 
 ### Not an `AiCapability` flag
 
@@ -677,9 +931,25 @@ Quarkus integrations no longer install into them.
 > **Framework parity:** Spring Boot 4 and 3 (autoconfig + bundled SQLite, with the
 > approval-expiry backstop beside it on both) and Quarkus 3 and 4
 > (`AtmosphereDurableRunsProducer` registered by a `@BuildStep`, built on
-> `StartupEvent` and installed on the application once its servlet is up) ship enablement. The cross-runtime *runtime* matrix (tool memo
+> `StartupEvent` and installed on the application once its servlet is up) ship enablement. The cross-runtime *runtime* matrix (model-turn and tool memo
 > across all runtimes, BuiltIn round replay) is framework-agnostic and shared by
 > both.
+
+**What an application can record** is logged once at INFO when it has started and
+its durable runs are on (`DurableRuns`): the journal, whether it is
+crash-durable, and the steps each deployed endpoint can record, as the endpoint
+wired them, for example
+`Durable runs on (journal sqlite, crash-durable): steps each endpoint can record {/chat=[RUN_INPUT, PROMPT_INPUT, LLM_ROUND, TOOL_CALL, APPROVAL, MODEL_TURN], /fleet=[PROMPT_INPUT, TOOL_CALL, APPROVAL, AGENT_CALL, MODEL_TURN]}`.
+`LLM_ROUND` and `RUN_INPUT` are listed for an endpoint on the BuiltIn runtime
+only (recorded when its calls go through the OpenAI-compatible client),
+`AGENT_CALL` for one whose `@Prompt` method receives a coordinator's
+`AgentFleet`, `HUMAN_INPUT` for one whose `@Prompt` method receives a `HumanDesk`,
+`MEMORY_WRITE` for one with a conversation memory. `TOOL_CALL` and `APPROVAL` are listed for every endpoint: its
+tools come from a registry that can change while it runs, or from an
+interceptor, and an approval is recorded only for a tool that requires one. A
+listed step is one the endpoint's runs can record, not one they did. An endpoint
+deployed after that line is logged on its own line.
+Nothing is logged while durable runs are off.
 
 ## Session Tape & Replay
 
@@ -1142,8 +1412,8 @@ too, since the fallback carries the prompts once it takes over: the classroom sa
 A reply over long-polling is delivered whole, not streamed: a poll is answered
 by the first frame written to it. The session runs each frame through the
 broadcaster's filters (cluster filters excepted) as it is produced and keeps it;
-at the terminal frame, at an `approval-required` frame (the run then waits
-for the client's answer), and at the `X-Atmosphere-Run-Id` metadata frame (a
+at the terminal frame, at an `approval-required` or `human-input-required` frame
+(the run then waits for the client's answer), and at the `X-Atmosphere-Run-Id` metadata frame (a
 client that loses its connection mid-reply, a page reload, needs the run id to
 reattach to the run), it hands the frames so far over: the client's waiting
 poll returns empty and its next poll receives every frame, length-delimited, in
@@ -1199,7 +1469,7 @@ and stays one between its polls, until it leaves or no poll of it is seen for
 of the reply runs through the broadcaster's filters once, for every subscriber,
 and what they let through is kept in each member's own mailbox instead of being
 written to its waiting poll. At the terminal frame and at an `approval-required`
-frame the member's waiting poll returns empty and its next poll receives every
+or `human-input-required` frame the member's waiting poll returns empty and its next poll receives every
 frame kept for it, with its own reply if one waits; a poll that arrives earlier
 receives the frames kept so far. A client that becomes a member in the middle of
 a reply receives it from there on. A frame kept for several members counts its
@@ -1763,6 +2033,401 @@ how it ended (`TurnStatus`: `COMPLETED`, `UNPARSED`, `DENIED`, `CANCELLED`,
   in `TurnSpec.RESERVED_METADATA_KEYS`, which the pipeline itself sets.
 - **Not the WebSocket path.** Interceptors that need an `AtmosphereResource`
   do not run on an in-process turn, as on the other pipeline surfaces.
+
+## Typed human input (`HumanDesk`)
+
+A `@Prompt` body on `@AiEndpoint`, `@Agent` or `@Coordinator` can stop and ask a
+person a question, and receive a typed answer. On `@AiEndpoint` the method takes
+`(String, StreamingSession)`, then optionally an `AtmosphereResource` and a
+`HumanDesk`, in either order:
+
+```java
+record Refund(int amount, String reason) { }
+
+@Prompt
+public void onPrompt(String message, StreamingSession session, HumanDesk desk) {
+    var answer = desk.ask(HumanQuestion.of("refund", "How much should we refund?", Refund.class)
+            .timeout(Duration.ofMinutes(10))
+            .context(Map.of("order", "A-1042"))
+            .reviewers("support-lead"));
+    switch (answer) {
+        case HumanAnswer.Given<Refund>(var refund, var by) -> session.send("Refunding " + refund.amount());
+        case HumanAnswer.Declined<Refund>(var by, var reason) -> session.send("No refund: " + reason);
+        case HumanAnswer.Expired<Refund> expired -> session.send("Nobody answered in time");
+        case HumanAnswer.Withdrawn<Refund> withdrawn -> { } // the turn ended; nothing to say
+    }
+    session.complete();
+}
+```
+
+- **The question.** `HumanQuestion(key, prompt, answerType, timeout, context, reviewerRoles)`:
+  a key of 1 to 64 `[A-Za-z0-9_.-]` characters, a prompt of at most 4 KiB, an
+  answer type other than `Void`, a positive timeout (5 minutes by default; one
+  over 30 days is taken as 30 days), a JSON-serializable context of at most
+  16 KiB, and at most 32 reviewer roles.
+- **The wire.** The client receives an `AiEvent.HumanInputRequired` frame
+  (`human-input-required`: `requestId`, `questionKey`, `prompt`, `jsonSchema` of the
+  answer type, `context`, `expiresIn` in seconds) and answers it on the
+  approval channel: `/__approval/hin_<24 hex>/respond <answer>` or
+  `/__approval/hin_<24 hex>/deny [reason]`. The answer is JSON read into the answer
+  type (strict: unknown properties and trailing tokens are refused); a
+  `String` question also takes the text as it is. An answer is at most 64 KiB of
+  UTF-8 and a reason is cut at 1,024 characters. The first accepted answer wins.
+- **Who may answer.** A question asked on an endpoint connection is answered from
+  an endpoint connection, and one asked on a pipeline turn (A2A, AG-UI, in-process)
+  through a pipeline, whoever answers. Then: the run's principal (from any of its
+  connections on an endpoint, as the caller's user on a pipeline), or a holder of
+  one of the question's reviewer roles (`ai.userRoles`). A run whose principal is
+  not resolved is answered by a reviewer only. An anonymous run is answered only
+  from a connection its turn is registered on (the one it was asked on, or the one
+  a reloaded page reattached): holding the connection is the authority, as for a
+  tool approval. A refused answer is logged at WARN and the question keeps waiting.
+  On `@AiEndpoint` the answerer receives an error frame
+  (`{"type":"error","code":"REFUSED"|"MALFORMED"|"TOO_LARGE","requestId":...,"recoverable":true}`);
+  nothing is written on the run's own session.
+- **Routing.** An answer to a `hin_` id is resolved on the node's own registry: it is
+  never run as a prompt, and never published by the cluster approval relay (a
+  question waits on the node whose turn asked it). An `AiPipeline` resolves it
+  through `tryResolveApproval(message, caller)`, the registry being the one of the
+  `HumanDesk` among its tool injectables, or `setHumanInputs(...)`. The A2A
+  (`@Agent`, `@Coordinator`) and AG-UI bridges hand it to their pipeline with no
+  caller, so it can answer an anonymous pipeline question only, and never run it as
+  a prompt; an `InProcessAgent` turn answers as its `principal(...)`. The channel
+  bridge (Slack, Telegram, ...) resolves tool approvals only: a `hin_` answer sent
+  on a channel is dropped, never prompted. On `@AiEndpoint`, an answer that arrives
+  on a long-polling poll whose request the container already recycled waits for
+  the client's next connection, as a prompt does.
+- **How a question ends.** `Given` (the answer and who gave it), `Declined` (who and
+  why), `Expired` (at the timeout, or two seconds before the turn's own deadline,
+  whichever comes first), `Withdrawn` (the turn was cancelled — a disconnect, an
+  operator, the sweep or its timeout — the endpoint was destroyed, the application
+  stopped, or the asking thread was interrupted, its interrupt flag kept). A
+  caller's own cancel of a call it made does not withdraw. On `@AiEndpoint` the
+  reason is the cancel's own; a pipeline turn's session carries no reason, so
+  closing an in-process turn's `AiEventCursor` withdraws with `CALLER` (the
+  turn's thread interrupted) or `OPERATOR` (the turn flagged cancelled). While a
+  question waits, the idle sweep leaves its turn and the streaming session under
+  it alone (the wait writes nothing; the question's deadline bounds it), and the
+  idle clock restarts when it ends. Every ending removes the question. A question
+  the turn has no time left to show (its deadline less two seconds already passed)
+  expires at once, unshown, and so does one asked by a turn that already ended
+  (completed, failed, timed out or handed off, asked from a thread the turn left
+  behind): no card is shown and nothing waits. An expiry nobody saw is not recorded
+  in a durable run, so a resume with time left asks the question.
+- **Bounds.** Each application holds at most 10,000 waiting questions
+  (`HumanInputs.of(config)`); one over that throws `RejectedExecutionException`.
+  The application's shutdown withdraws what waits.
+- **A reloaded page** gets the card of a question still waiting back when it
+  reattaches to the run, and none for one that has ended.
+- **Clients.** atmosphere.js reports the question through the streaming handler
+  `onHumanInput` (and still `onAiEvent`), answers with `handle.answer(requestId,
+  value)` (sent as JSON) or `handle.decline(requestId, reason?)`, and reports a
+  refused answer through `onHumanInputError`. The Atmosphere Console shows a card
+  with the question, its context, the time left and a text box. A non-`string`
+  answer is parsed as JSON before it is sent (for a schema that names no type,
+  text that is not JSON is sent as a JSON string), and a parse error or the
+  server's refusal shows on the card, which waits for another answer. Over the
+  gRPC, A2A and AG-UI transports, which carry no control frame, the card is
+  shown read-only.
+- **Durable runs.** With durable runs on, each ending but `Withdrawn` is recorded as a
+  `HUMAN_INPUT` step (an expiry only for a question that was shown): its key folds
+  in the run, the question key, the principal and its occurrence; its digest the
+  question key, the answer type and the principal. A resumed body receives the
+  recorded ending with no frame shown and nothing waiting; another principal's
+  drive has steps (and request ids) of its own, so it is asked again and its
+  answer never lands where the first principal's drive looks; a changed answer
+  type asks again without touching the record. A withdrawn question is marked failed and asked
+  again on the resume under the same request id, so a reattached client's card
+  still answers it. A journal that rejects the step (its per-run cap) leaves the
+  question live and unrecorded (WARN). While a question waits, the drive's lease
+  renewal keeps the run on its node, as it does for an approval wait; an answer
+  given after the drive lost its run is delivered to the body but not recorded.
+  On a journal that supports `commitIfPending` (both bundled ones), the answer is
+  committed in one atomic step, so an answer never overwrites an ending committed
+  before it. The record holds the answer itself, who gave it and a decline's
+  reason; it is stored as the effect journal stores every payload (the bundled
+  SQLite journal encrypts it when `durable-runs.encryption-key` is set and stores
+  it in clear otherwise, see *Encryption at rest* under *Durable Agent Runs*).
+- **Not covered.** A question that does not park (see *Parked runs* below) is
+  live: it holds its turn's thread and the run's lease while it waits, and cannot
+  outlive the turn's deadline. Questions on A2A, AG-UI and in-process
+  pipeline turns are not recorded for durable runs, A2A and AG-UI answers carry
+  no principal, so they answer anonymous
+  pipeline questions only, answers sent on a channel are dropped, and an answer
+  that reaches another node than the one whose turn asked is not delivered.
+
+### Parked runs
+
+A question that outlives its turn can park its durable run instead of holding a
+thread: the run's state stays in the effect journal, the turn's thread and the
+run's lease are given back, and the question stays answerable with nothing
+waiting on it.
+
+The Spring Boot 3 and 4 starters and the Quarkus 3 and 4 extensions park by
+default wherever it can run: with durable runs on
+(`atmosphere.durable-runs.enabled=true`, `quarkus.atmosphere.durable-runs.enabled=true`,
+or the harness preset that implies it) over the bundled SQLite journal
+(`journal=sqlite`, the default, with `atmosphere-checkpoint` on the classpath),
+they start durable timers beside it (`<path>.timers`) and install the
+application's park timers over them. An `EffectJournal` bean of the
+application's own, the in-memory journal, a SQLite journal that failed to open
+and durable timers that failed to start (logged at WARN) park nothing: the
+question waits live. `atmosphere.ai.human.max-parked-runs` (Spring) or
+`quarkus.atmosphere.ai.human.max-parked-runs` (Quarkus, read at run time) bounds
+the parked runs, 256 when unset; `0` turns parking off for new questions.
+
+Before turning durable runs on with a `HumanDesk` question that can outlive its
+turn, check the `@Prompt` body is safe to run again: a woken run drives it again
+from its top (see *Waking*), and what it does outside the journal (a write of
+its own, a call that is neither a model turn nor a tool call) runs again. The
+drives that restore and wake a run never see the caller's roles
+(`ai.userRoles`), on the node it parked on or after a restart: a role check
+there fails closed.
+
+- **When a run parks.** A `HumanDesk.ask` from a `@Prompt` body on `@AiEndpoint`
+  parks at once when its timeout reaches past the turn's deadline less two
+  seconds, and every one of these holds; otherwise the question waits live, as
+  above:
+  - the application has park timers installed (`DurableRuns.installParkTimers`)
+    whose timer service is running (started, not closed), and room for one more
+    parked run;
+  - the turn has not ended (timed out) already;
+  - durable runs are on for the application, over a journal that survives a
+    restart, lists pending and committed steps, commits atomically
+    (`commitIfPending`) and renews a lease without taking a free one
+    (`renewsLeaseAtomically()`); the
+    bundled SQLite journal does, the in-memory one does not;
+  - the run's principal is resolved and not anonymous;
+  - the run's prompt is recorded, so a later drive can run the body again (a
+    prompt over the seed's bound is not);
+  - the desk was bound for the `@Prompt` parameter and is used on that body's own
+    thread (`via(...)`, another thread, an `ask_human` tool call and a pipeline
+    turn never park);
+  - the turn is a durable drive of its own: not a resume that re-drives a
+    crashed run, not a run handed off from another endpoint, not a room's run
+    (`broadcastReply`).
+- **How it parks, in order.** The question's step is recorded pending, the
+  question's timer is armed (kind `human-input-park`, id
+  `human-input-park/<runId>`, at the question's own deadline), the question is
+  registered as parked, and a park record (its request id and deadline) is
+  committed to the journal, all while the run's lease is held. A step that
+  fails undoes the ones before it and the question waits live. Then the client
+  receives the `human-input-required` card and an `ai.run.parked` metadata frame
+  (`{"requestId":...,"expiresAt":"<ISO-8601>"}`), the turn's session leaves the
+  connection and run maps and closes its session-scoped resources, the body
+  unwinds, and the drive gives the lease back without ending the run: no
+  terminal frame, no error, the run's handle and its replay buffer stay open.
+- **A body that goes on.** The park unwinds the body with an `Error`
+  (`HumanInputParked`) so an ordinary `catch (Exception e)` does not stop it.
+  A body that catches it anyway reaches nothing: what it sends is dropped,
+  a model call, a handoff or another question throws the park again, the
+  journal refuses its writes, and its return neither completes nor fails the
+  run. A body still running when the endpoint's timeout hits is interrupted and
+  its drive is ended by the watchdog (logged at ERROR); a parked run outlives the
+  endpoint's timeout with no timeout frame.
+- **Disconnects and shutdown.** A client leaving withdraws nothing: the question
+  stays parked, its step pending and its timer armed, and the conversation memory
+  the run uses is kept. The application's shutdown drops its parked questions
+  without ending them (nothing is told `Withdrawn`, nothing is marked failed), so
+  the journal and the timer still hold the park.
+- **Bounds.** Each application parks at most 256 runs; the init parameter
+  `org.atmosphere.ai.human.maxParkedRuns` sets another bound (the Spring and
+  Quarkus keys above set it), and `0` turns parking off for new questions. The
+  parameter is read when the application's durable-run state is created and
+  again once the application started, so a host that sets it before the
+  framework initialized (as the Spring starters do) is heard. When the bound is reached the question waits live, with
+  a WARN at most once a minute. A run that parked before (found after a restart,
+  or woken) parks again on its question whatever the bound, so turning parking
+  off does not expire a question that is already parked.
+- **Answering a parked question.** The answer is recorded on the answering
+  thread before it is acknowledged: the run's lease is claimed and the answer
+  committed to the question's pending step (`commitIfPending`), then the
+  question ends. While the drive that parks the run still holds its lease, the
+  answer renews that lease instead of claiming one of its own, so it never
+  leaves a lease behind nor gives back the drive's (parking needs a journal
+  whose `renewLease` is an atomic test-and-extend, see above). A sender then receives no
+  error on success, or an `error` frame (`recoverable: true`) with code `BUSY`
+  when the run's journal or lease could not be had now (including the instant
+  between the parking drive giving its lease back and the run reading as
+  parked), or while another answer, the expiry or a cancel of the question is
+  being recorded: nothing was recorded, so the same answer can be sent again. Once another answer, the expiry or a cancel ended the question,
+  it is no longer pending on the node, and an answer to it is ignored like an
+  answer to an unknown question (no frame), as it is after a restart until the
+  run is restored; `ALREADY_ANSWERED` comes back only while the question is
+  still pending here although it ended: the journal recorded another ending
+  first (its expiry, or an answer recorded elsewhere), or its run is already
+  being driven on. Who may answer is checked
+  as for a live question. When the run's owner answered, the connection follows
+  the woken run as a reattach by its id does; a reviewer who answered does not.
+- **Waking.** Once its question ended, the run wakes on the node that holds it:
+  the endpoint drives the `@Prompt` body again from its top, on its own
+  virtual thread, with no client connected, into the run its first drive
+  registered (its run id, its replay buffer, its execution handle). The body
+  reads back from the journal what its first drive recorded (completed model
+  turns, tool calls, the answer) instead of making those calls again; a model
+  turn that had not completed when the question was asked is not recorded, and
+  is called again. What the body sends before it reaches the answered question
+  again is dropped: its client was sent it by the first drive. Then its frames reach the run's buffer, and every client
+  following the run. A body that asks another question parks the run again,
+  in the place it holds. The drive has the endpoint's sessions, memory,
+  guardrails, interceptors and timeout, and the request attributes of the run's
+  first drive that are plain values (text, numbers, flags), never the caller's
+  roles (`ai.userRoles`): a role check in a woken drive fails closed. At most
+  16 drives of woken runs run at once per application; the others wait for a
+  place. A wake refused because another owner holds the run's lease (a process
+  that died holding it keeps it until its time to live runs out) is not a failed
+  start: the run waits on its timer, armed for the lease's time to live (between
+  5 seconds and 10 minutes), however many times that happens. So is a wake
+  whose endpoint is not deployed here. A run parked under an endpoint that is
+  destroyed stays registered (a client reattaching still finds its question),
+  and the endpoint deployed next at the same path in the application drives it
+  on when it wakes, into the run its first drive registered, which its clients
+  follow.
+- **Expiry.** A question's timer fires at its deadline. Handled off the timer
+  service's thread (at most 64 at once per application, the others armed again
+  5 seconds later): a question still pending past its deadline is answered
+  `Expired` at that deadline, recorded the same way, and the run wakes. A
+  timer that fires early is armed again for the deadline. A timer that fires
+  when nothing here can wake the run (no endpoint deployed for it, durable runs
+  off, the run being driven) is armed again 5 seconds later, doubling up to 10
+  minutes. The timer is kept until the run ends or parks on another question,
+  so a wake lost with its node is found again by it.
+- **Restart and other nodes.** When park timers are installed and when an
+  endpoint registers, then every 5 minutes, the application pages the journal's
+  pending human-input steps (500 at a time) and, for each run parked on one that
+  this node does not hold and an endpoint here can drive, arms the question's
+  timer again and, if its deadline is still ahead, drives the body until it
+  parks again on the same question, now answerable here. A question whose
+  deadline passed while no node held its run is expired by its timer. The same
+  pass pages the committed human-input steps of runs not finished, so a run
+  whose question was answered or expired but that was never driven on (its node
+  lost between the commit and the wake, or its timer lost) is driven on from the
+  journal, which replays the question's ending, and its timer is armed again; a
+  run is driven on only when its last park says so, not for the answer of an
+  earlier question it parked on. A host that rebuilds its run registry after a restart can leave
+  out a run `DurableRuns.of(config).parkedInJournal(runId)` reports parked: its
+  wake restores it.
+- **Reattaching.** A client that reattaches to a parked run, by reconnecting
+  with its run id, is replayed the run's frames including the question's
+  `human-input-required` card, although no thread waits on it; once the
+  question is answered, a reattach no longer shows it.
+- **Resume.** A parked run is not resumed by its owner's reconnect or by an
+  operator's `atmosphere_resume_run`: both decline it before its lease is
+  claimed, and only its question's end wakes it. A reconnect by anyone but
+  the run's principal is refused, as for any run, and changes nothing. A run declined so that this
+  node does not hold is handled as if its timer fired then, in case the timer
+  was lost: a run whose question ended is driven on, one still waiting is
+  restored here with its timer armed at its deadline, and one whose deadline
+  passed is expired. What cannot be done then (the run held or its lease
+  taken elsewhere, no place to handle it) is left to its timer as it was
+  armed: a declined resume never arms it later.
+- **Ending without an answer.** An operator ends a parked run with the admin
+  tool `atmosphere_cancel_parked_run` (or `DurableRuns.of(config).parkWakes()
+  .cancel(runId)`): its question's step and the run are recorded failed, its
+  timer is cancelled, and the run ends with a `cancelled` frame. A run whose
+  timer kept firing for 24 hours with nothing here to wake it (its re-arms add
+  up to that long), once 24 hours past its question's deadline, or whose wake
+  failed to start 3 times, is ended failed the same way with an `error` frame
+  (logged at ERROR). An outage, however long, gives nothing up by itself: on
+  the first fire after it, a run whose question was answered is driven on, and
+  a question whose deadline passed is expired at that deadline and its run
+  driven on. A give-up that cannot be recorded (its lease taken, the journal
+  failing) leaves the run parked with its timer armed to try again.
+- **Admin tools.** `atmosphere-admin` registers, on its authorizer-gated
+  surface, `atmosphere_list_parked_runs` (the runs this node holds parked),
+  `atmosphere_run_output` (a run's frames from its replay buffer, at most
+  64 KiB) and `atmosphere_cancel_parked_run`; see its README.
+- **Wiring.** The Spring Boot and Quarkus hosts install the park timers as
+  described at the top of this section, and uninstall them on shutdown before
+  closing the timer service they started. A plain or embedded host (no starter)
+  installs them itself, over `atmosphere-checkpoint`'s durable timers:
+
+  ```java
+  var store = new SqliteDurableTimerStore(path);
+  var timers = new DurableTimerService(store);
+  var parkTimers = new DurableParkTimers(timers);   // before timers.start()
+  DurableRuns.of(config).installParkTimers(parkTimers);
+  timers.start();
+  // on shutdown
+  DurableRuns.of(config).uninstallParkTimers(parkTimers);
+  timers.close();
+  store.close();
+  ```
+
+  Installing the timers also installs what answers parked questions and wakes
+  their runs; uninstalling them removes it. Each application needs a
+  `DurableTimerService` of its own: a second `DurableParkTimers` over the same
+  service throws `IllegalStateException`, as that service routes every
+  `human-input-park` fire to one of them. `DurableParkTimers` keeps one timer
+  per parked run in the service's store, so a timer armed before a restart
+  fires after it; one that fires before a handler is installed, or whose
+  handler throws, is armed again 5 seconds later. It closes nothing; the code
+  that built the store and the service closes them.
+- **Limitations.** A woken run is driven only on the node that holds it; an
+  answer sent to another node is not delivered (it is recorded there only once
+  that node restores the run). A run woken after a crash between its end being
+  recorded and its timer being cancelled may have its body driven once more in
+  replay, writing nothing new to its journal. A body that takes another path
+  on its wake (it reads something that changed) and neither reaches the
+  answered question again nor asks another one has what it sends dropped up to
+  its end; its `complete` or `error` still reaches the run.
+
+### The model asks: `ask_human`
+
+`humanInput = true` on `@AiEndpoint`, `@Agent` or `@Coordinator` offers the model
+the built-in `ask_human` tool (`org.atmosphere.ai.human.AskHumanTool`), so the
+model asks the person a question in its own words:
+
+```java
+@AiEndpoint(path = "/ai/publisher", humanInput = true)
+public class Publisher { ... }
+```
+
+- **Arguments.** `question` (a string, required) and `key` (a short label,
+  optional). The answer type is `String`.
+- **What the model receives.** The answer as written. A decline reads as
+  `The person declined: <reason>` (or `The person declined to answer.`), and
+  silence until the deadline as `No answer before <deadline>`. A question the
+  turn has no time left to show (its deadline less two seconds already passed)
+  ends the call as failed, with `No answer before <deadline>: the turn had no
+  time left to ask the person.`
+- **Withdrawn.** A question withdrawn because its turn was cancelled ends the call
+  as any tool call of a cancelled turn ends: a `tool-error` and
+  `{"error":"The run was cancelled; the tool did not finish."}`. No answer is
+  made up.
+- **The same question, the same wire.** It is a `HumanDesk` question of the turn
+  that called the tool. It shows as `human-input-required`, is answered with
+  `/__approval/<requestId>/respond` or `.../deny` by the same people, and is held
+  to the same bounds and authorization as one a `@Prompt` body asks.
+- **How long it waits.** Live, bounded by its 5-minute timeout and the turn's
+  deadline less two seconds. It never parks the run. The generic tool execution
+  bound (`org.atmosphere.ai.toolExecutionTimeout`, 120 s by default) does not
+  apply to it.
+- **It works on every runtime.** It is an ordinary `ToolDefinition` run by
+  `ToolExecutionHelper`. On an endpoint turn it asks with the turn's
+  cancellation, deadline and principal. On an `@Agent` or `@Coordinator`
+  pipeline turn (A2A, AG-UI, in-process) it asks as the pipeline's caller, who
+  answers through `AiPipeline.tryResolveApproval`.
+- **Durable runs.** The call is recorded as the run's `TOOL_CALL`, and the
+  person's answer as a `HUMAN_INPUT` step inside it. A resume replays a recorded
+  call without asking. A withdrawn call, and one whose question the turn had no
+  time left to show, is marked failed, so a resume asks again. Each call's
+  question key is the label (or `ask_human`) followed by a digest of the call's
+  `TOOL_CALL` key, which counts the run's identical calls the same way on every
+  drive, replayed or not (off a durable run, a digest of the question's text).
+  So a call a resumed run makes after replaying recorded ones never receives
+  their answers, even when it asks the same question, and a call that was still
+  waiting when the node stopped is asked again under its original request id. A
+  model turn that called it is not memoized as a model turn, because the
+  question frame is never recorded.
+- **Where it is not offered or cannot be answered.**
+  - An endpoint's or agent's OpenAI-compatible and batch surfaces, and an
+    agent's or coordinator's channel surface, carry no answer, so there the tool
+    answers at once that nobody can be asked.
+  - An agent's or coordinator's MCP surface leaves it out, and a headless agent
+    does not register it.
+  - A tool the application already registered under the name `ask_human` is kept,
+    and a warning is logged.
 
 ## Decision models (typed choice / score / boolean)
 

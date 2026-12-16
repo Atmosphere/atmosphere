@@ -332,6 +332,11 @@ public final class TapeRecordingSession extends DelegatingStreamingSession {
                     payload("approvalId", approval.approvalId(), "toolName", approval.toolName(),
                             "arguments", approval.arguments(), "message", approval.message(),
                             "expiresIn", approval.expiresIn()), approval);
+            case AiEvent.HumanInputRequired question -> recordBoundary(question.eventType(),
+                    payload("requestId", question.requestId(), "questionKey", question.questionKey(),
+                            "prompt", question.prompt(), "jsonSchema", question.jsonSchema(),
+                            "context", question.context().isEmpty() ? null : question.context(),
+                            "expiresIn", question.expiresIn()), question);
             case AiEvent.ReasoningDelta reasoning -> record(reasoning.eventType(),
                     payload("text", reasoning.redacted() ? null : reasoning.text(),
                             "redacted", reasoning.redacted()), reasoning);

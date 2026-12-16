@@ -68,7 +68,7 @@ class DurableRunResumeTest {
 
     private static DurableRunSpine spine(EffectJournal journal) {
         // retainOnSuccess true so the completed re-drive's history stays inspectable.
-        return new DurableRunSpine(journal, new DurableRunConfig(true, TTL, true), "proc-resumer");
+        return new DurableRunSpine(journal, new DurableRunConfig(true, TTL, true), "proc-resumer", null, (tick, period) -> () -> { });
     }
 
     /** Record a complete two-round run for principal {@code userId}: seed, a tool round, a final round. */

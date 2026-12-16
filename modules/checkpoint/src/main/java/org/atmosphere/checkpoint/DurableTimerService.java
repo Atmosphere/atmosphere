@@ -87,6 +87,18 @@ public final class DurableTimerService implements AutoCloseable {
         callbacks.put(kind, Objects.requireNonNull(callback, "callback"));
     }
 
+    /**
+     * Register the callback for a timer {@code kind} only when none is
+     * registered for it yet, as one atomic step.
+     *
+     * @return whether {@code callback} was registered; {@code false} when the
+     *         kind has a callback already, which is kept
+     */
+    public boolean onFireIfAbsent(String kind, Consumer<DurableTimer> callback) {
+        Objects.requireNonNull(kind, "kind");
+        return callbacks.putIfAbsent(kind, Objects.requireNonNull(callback, "callback")) == null;
+    }
+
     /** Arm a timer (persisted immediately so it survives restart). */
     public void schedule(DurableTimer timer) {
         store.save(Objects.requireNonNull(timer, "timer"));
@@ -95,6 +107,11 @@ public final class DurableTimerService implements AutoCloseable {
     /** Cancel an armed timer that has not yet fired. */
     public boolean cancel(String timerId) {
         return store.remove(timerId);
+    }
+
+    /** Whether the poller runs: {@link #start()} was called and {@link #close()} was not. */
+    public boolean running() {
+        return started.get() && !closed.get();
     }
 
     /** Start the background poller. Idempotent. */

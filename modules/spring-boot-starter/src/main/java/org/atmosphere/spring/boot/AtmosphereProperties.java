@@ -304,7 +304,8 @@ public class AtmosphereProperties {
      *  origin, which MUST differ from the console's own origin. The configured
      *  origin MUST serve the console's {@code /atmosphere/console/sandbox.html}.
      *  When blank, the console derives a distinct dev origin (localhost ↔
-     *  127.0.0.1) and otherwise falls back to the opaque-origin direct sandbox. */
+     *  127.0.0.1) and otherwise loads the proxy from its own origin under an
+     *  opaque sandbox (no {@code allow-same-origin}). */
     private String mcpSandboxOrigin = "";
 
     public String getConsoleSubtitle() {
@@ -418,6 +419,8 @@ public class AtmosphereProperties {
 
         private ResumeProperties resume = new ResumeProperties();
 
+        private HumanProperties human = new HumanProperties();
+
         private OpenaiServingProperties openai = new OpenaiServingProperties();
 
         public boolean isEnabled() {
@@ -466,6 +469,14 @@ public class AtmosphereProperties {
 
         public void setResume(ResumeProperties resume) {
             this.resume = resume;
+        }
+
+        public HumanProperties getHuman() {
+            return human;
+        }
+
+        public void setHuman(HumanProperties human) {
+            this.human = human;
         }
 
         public RoutingProperties getRouting() {
@@ -1588,6 +1599,33 @@ public class AtmosphereProperties {
     }
 
     /**
+     * Durable runs parked on a human's question, bound to
+     * {@code atmosphere.ai.human.*}: a {@code HumanDesk} question that outlives
+     * its turn parks its run when durable runs are on over the bundled SQLite
+     * journal, whose durable timers wake it on its answer or deadline.
+     */
+    public static class HumanProperties {
+
+        /**
+         * How many durable runs the application holds parked on a human's
+         * question at once ({@code org.atmosphere.ai.human.maxParkedRuns}).
+         * Unset: the engine's default, 256. {@code 0} turns parking off for new
+         * questions, which then wait live until their turn ends; a run that
+         * parked before still parks again on its question. Parking needs
+         * durable runs over the bundled SQLite journal.
+         */
+        private Integer maxParkedRuns;
+
+        public Integer getMaxParkedRuns() {
+            return maxParkedRuns;
+        }
+
+        public void setMaxParkedRuns(Integer maxParkedRuns) {
+            this.maxParkedRuns = maxParkedRuns;
+        }
+    }
+
+    /**
      * Crash-durable run-resume configuration, bound to {@code atmosphere.ai.resume.*}.
      * Enabling {@code atmosphere.ai.resume.durable.enabled=true} installs a
      * {@code RunJournal}-backed {@code RunRegistry}; when the optional
@@ -1673,6 +1711,17 @@ public class AtmosphereProperties {
         /** Hard per-run effect cap; exceeding it fails the run rather than dropping effects. */
         private int maxEffectsPerRun = 2_000;
 
+        /**
+         * Base64-encoded 32-byte AES-256 key that encrypts the payloads of the bundled
+         * {@code sqlite} journal at rest (AES-GCM; the result payload and failure reason
+         * column only, not run ids, keys, digests or leases). Unset (the default): payloads
+         * are stored in clear and the journal logs a startup WARN. A {@code CheckpointCipher}
+         * bean takes precedence (the {@code @Primary} one if there are several; several
+         * without a primary fail startup), with a WARN that the key is unused. A malformed
+         * key fails startup. Rows written in clear before the key was set still read.
+         */
+        private String encryptionKey;
+
         public boolean isEnabled() {
             return enabled;
         }
@@ -1727,6 +1776,14 @@ public class AtmosphereProperties {
 
         public void setMaxEffectsPerRun(int maxEffectsPerRun) {
             this.maxEffectsPerRun = maxEffectsPerRun;
+        }
+
+        public String getEncryptionKey() {
+            return encryptionKey;
+        }
+
+        public void setEncryptionKey(String encryptionKey) {
+            this.encryptionKey = encryptionKey;
         }
     }
 

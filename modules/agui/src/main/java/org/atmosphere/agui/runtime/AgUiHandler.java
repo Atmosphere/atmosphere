@@ -532,7 +532,8 @@ public final class AgUiHandler implements AtmosphereHandler {
         // message that must land on the parked VT rather than being
         // dispatched to the LLM as a literal user prompt.
         if (org.atmosphere.ai.approval.ApprovalRegistry.isApprovalMessage(message)
-                && pipeline.tryResolveApproval(message)) {
+                && (pipeline.tryResolveApproval(message)
+                        || org.atmosphere.ai.human.HumanInputs.isHumanInputMessage(message))) {
             return;
         }
         if (metadata == null || metadata.isEmpty()) {

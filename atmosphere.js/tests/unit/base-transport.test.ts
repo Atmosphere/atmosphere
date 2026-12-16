@@ -190,6 +190,24 @@ describe('BaseTransport', () => {
     expect(transport.buildUrlForTest()).not.toContain('X-Atmosphere-Run-Id');
   });
 
+  it('keeps the run id when the server refuses an answer to a question the run still waits on', () => {
+    transport.doNotifyOpen(makeResponse());
+    transport.doNotifyMessage(makeResponse({
+      responseBody: '{"type":"metadata","key":"X-Atmosphere-Run-Id","value":"run-79","sessionId":"s1","seq":1}',
+    }));
+    transport.doNotifyMessage(makeResponse({
+      responseBody: '{"type":"error","data":"Human input answer refused: it does not read as the expected answer",'
+        + '"code":"MALFORMED","requestId":"hin_9a8b7c","recoverable":true,"sessionId":"r1","seq":1}',
+    }));
+    expect(transport.capturedRunId).toBe('run-79');
+    expect(transport.buildUrlForTest()).toContain('X-Atmosphere-Run-Id=run-79');
+    // The run's own error still ends it.
+    transport.doNotifyMessage(makeResponse({
+      responseBody: '{"type":"error","data":"provider down","sessionId":"s1","seq":2}',
+    }));
+    expect(transport.capturedRunId).toBeNull();
+  });
+
   it('ignores non-run-id metadata frames', () => {
     transport.doNotifyOpen(makeResponse());
     transport.doNotifyMessage(makeResponse({

@@ -917,8 +917,10 @@ public class AtmosphereAiAutoConfiguration {
             AtmosphereProperties properties,
             org.springframework.beans.factory.ObjectProvider<org.atmosphere.ai.resume.RunJournal>
                     journalProvider,
-            AtmosphereFramework framework) {
-        return new RunRegistryInstaller(properties.getAi().getResume(), journalProvider, framework);
+            AtmosphereFramework framework,
+            org.springframework.beans.factory.ObjectProvider<DurableRunSpineInstaller> spineInstaller) {
+        return new RunRegistryInstaller(properties.getAi().getResume(), journalProvider, framework,
+                spineInstaller);
     }
 
     /**
@@ -942,14 +944,21 @@ public class AtmosphereAiAutoConfiguration {
         // installer put there: shutdown removes that one only.
         private final AtmosphereFramework framework;
         private org.atmosphere.ai.resume.RunRegistry installedRegistry;
+        // The application's durable-run spine installer, when durable runs are
+        // on: installed before the registry rehydrates, so a run its park holds
+        // is told apart from one that did not survive the restart.
+        private final org.springframework.beans.factory.ObjectProvider<DurableRunSpineInstaller> spineInstaller;
 
         RunRegistryInstaller(AtmosphereProperties.ResumeProperties config,
                              org.springframework.beans.factory.ObjectProvider<
                                      org.atmosphere.ai.resume.RunJournal> journalProvider,
-                             AtmosphereFramework framework) {
+                             AtmosphereFramework framework,
+                             org.springframework.beans.factory.ObjectProvider<DurableRunSpineInstaller>
+                                     spineInstaller) {
             this.config = config;
             this.journalProvider = journalProvider;
             this.framework = framework;
+            this.spineInstaller = spineInstaller;
         }
 
         @Override
@@ -966,7 +975,12 @@ public class AtmosphereAiAutoConfiguration {
                     java.time.Clock.systemUTC(),
                     org.atmosphere.ai.resume.RunRegistry.DEFAULT_TTL,
                     journal);
-            var rehydrated = registry.rehydrate();
+            // A run parked on a human's question is not rebuilt as one that
+            // ended with the restart: its park timer or the reconcile pass
+            // drives it on. That needs the application's spine installed first.
+            spineInstaller.ifAvailable(DurableRunSpineInstaller::install);
+            var durableRuns = org.atmosphere.ai.resume.DurableRuns.of(framework.getAtmosphereConfig());
+            var rehydrated = registry.rehydrate(durableRuns::parkedInJournal);
             org.atmosphere.ai.resume.RunRegistries.install(framework.getAtmosphereConfig(), registry);
             installedRegistry = registry;
             if (journal.durable()) {
@@ -1036,7 +1050,11 @@ public class AtmosphereAiAutoConfiguration {
      * resolved as: a user-supplied {@link org.atmosphere.ai.resume.EffectJournal}
      * bean, else the bundled crash-durable SQLite store when the optional
      * {@code atmosphere-checkpoint} module is present, else the in-memory journal
-     * with a NOT-crash-durable warning (Correctness Invariant #5). The spine is
+     * with a NOT-crash-durable warning (Correctness Invariant #5). The bundled
+     * SQLite journal encrypts its payloads with a user {@code CheckpointCipher}
+     * bean, else with {@code atmosphere.durable-runs.encryption-key}, else stores
+     * them in clear with a startup WARN; a malformed key, or several cipher beans
+     * without a primary, fail startup. The spine is
      * uninstalled and a journal this installer created is closed on shutdown
      * (Ownership, Correctness Invariant #1).
      */
@@ -1047,8 +1065,17 @@ public class AtmosphereAiAutoConfiguration {
             AtmosphereProperties properties,
             org.springframework.beans.factory.ObjectProvider<org.atmosphere.ai.resume.EffectJournal>
                     journalProvider,
-            AtmosphereFramework framework) {
-        return new DurableRunSpineInstaller(properties.getDurableRuns(), journalProvider, framework);
+            AtmosphereFramework framework,
+            org.springframework.beans.factory.BeanFactory beanFactory) {
+        // The bound on the runs parked on a human's question; the engine's
+        // default (256) when unset, 0 turns parking off for new questions.
+        var maxParkedRuns = properties.getAi().getHuman().getMaxParkedRuns();
+        if (maxParkedRuns != null) {
+            framework.addInitParameter(org.atmosphere.ai.resume.ParkedRuns.MAX_PARKED_RUNS_PROPERTY,
+                    String.valueOf(maxParkedRuns));
+        }
+        return new DurableRunSpineInstaller(properties.getDurableRuns(), journalProvider, framework,
+                beanFactory);
     }
 
     /**
@@ -1103,26 +1130,56 @@ public class AtmosphereAiAutoConfiguration {
         // The timer service + store the expiry factory created; closed on
         // shutdown (Invariant #1).
         private DurableApprovalExpiryFactory.Handle expiryHandle;
+        // The park timers this installer installed on the application's
+        // durable runs: uninstalled on shutdown before their service closes.
+        private org.atmosphere.ai.resume.ParkTimers installedParkTimers;
+        // install() runs once, whichever of this bean and the run registry's
+        // installer reaches it first.
+        private final java.util.concurrent.atomic.AtomicBoolean installed =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        private final java.util.concurrent.atomic.AtomicBoolean destroyed =
+                new java.util.concurrent.atomic.AtomicBoolean();
         // The application the spine is installed on, and the spine this
         // installer put there: shutdown removes that one only.
         private final AtmosphereFramework framework;
         private org.atmosphere.ai.resume.DurableRunSpine installedSpine;
+        // Where the bundled journal's factory looks up a user CheckpointCipher
+        // bean; typed as BeanFactory so this class never names a checkpoint type.
+        private final org.springframework.beans.factory.BeanFactory beanFactory;
 
         DurableRunSpineInstaller(AtmosphereProperties.DurableRunsProperties config,
                                  org.springframework.beans.factory.ObjectProvider<
                                          org.atmosphere.ai.resume.EffectJournal> journalProvider,
-                                 AtmosphereFramework framework) {
+                                 AtmosphereFramework framework,
+                                 org.springframework.beans.factory.BeanFactory beanFactory) {
             this.config = config;
             this.journalProvider = journalProvider;
             this.framework = framework;
+            this.beanFactory = beanFactory;
         }
 
         @Override
         public void afterSingletonsInstantiated() {
+            install();
+        }
+
+        /**
+         * Builds the journal and installs the spine, and the park timers beside
+         * the bundled SQLite journal, on the application; once, whoever calls it
+         * first (the run registry's installer needs the spine before it rehydrates).
+         */
+        void install() {
+            if (!installed.compareAndSet(false, true)) {
+                return;
+            }
             var userJournal = journalProvider.getIfAvailable();
             org.atmosphere.ai.resume.EffectJournal journal;
             if (userJournal != null) {
                 journal = userJournal;
+                if (hasEncryptionKey()) {
+                    logger.warn("atmosphere.durable-runs.encryption-key is set but the application supplies "
+                            + "its own EffectJournal bean, which this key does not configure");
+                }
             } else {
                 journal = resolveBundledJournal();
                 ownedJournal = journal;
@@ -1133,21 +1190,33 @@ public class AtmosphereAiAutoConfiguration {
             if (sqliteJournalPath != null) {
                 // Restart-surviving approval expiry (registre#26): durable
                 // timers beside the crash-durable journal auto-fail approvals
-                // whose deadline passed while the process was down.
+                // whose deadline passed while the process was down. The same
+                // timers wake the runs parked on a human's question.
                 try {
                     expiryHandle = DurableApprovalExpiryFactory.start(sqliteJournalPath, journal);
                     logger.info("Durable approval-expiry backstop armed (timers={}.timers)",
                             sqliteJournalPath);
                 } catch (RuntimeException e) {
-                    logger.warn("Durable approval-expiry backstop could not start ({}); "
-                            + "approvals expire only via the live await deadline", e.toString());
+                    logger.warn("Durable timers could not start ({}); approvals expire only via the live "
+                            + "await deadline and no run parks on a human's question", e.toString());
                 }
             }
             // The spine, and the approval expiry its runs arm, belong to this
             // application only (Invariant #1).
             installedSpine = new org.atmosphere.ai.resume.DurableRunSpine(journal, spineConfig, owner,
                     expiryHandle != null ? expiryHandle.expiry() : null);
-            org.atmosphere.ai.resume.DurableRuns.of(framework.getAtmosphereConfig()).install(installedSpine);
+            var durableRuns = org.atmosphere.ai.resume.DurableRuns.of(framework.getAtmosphereConfig());
+            durableRuns.install(installedSpine);
+            if (expiryHandle != null) {
+                // Only beside the bundled SQLite journal, whose timers started: a
+                // run whose question outlives its turn parks instead of holding
+                // a thread (atmosphere.ai.human.max-parked-runs=0 turns it off).
+                durableRuns.installParkTimers(expiryHandle.parkTimers());
+                installedParkTimers = expiryHandle.parkTimers();
+                logger.info("Durable runs park on a human's question that outlives its turn "
+                        + "(timers={}.timers; atmosphere.ai.human.max-parked-runs bounds them, 0 turns "
+                        + "parking off)", sqliteJournalPath);
+            }
             if (journal.durable()) {
                 logger.info("Durable agent runs enabled (journal={}, crash-durable, retainOnSuccess={})",
                         journal.name(), config.isRetainOnSuccess());
@@ -1167,11 +1236,21 @@ public class AtmosphereAiAutoConfiguration {
             if (wantsSqlite && sqlitePresent) {
                 var path = config.getPath().replace(
                         "${java.io.tmpdir}", System.getProperty("java.io.tmpdir"));
+                // A malformed key, an ambiguous or failing CheckpointCipher bean
+                // fail startup here, outside the fallback below: they must never
+                // degrade to an in-memory or plaintext journal.
+                requireWellFormedEncryptionKey();
+                var cipher = SqliteEffectJournalFactory.resolveCipher(config.getEncryptionKey(), beanFactory);
                 try {
-                    var journal = SqliteEffectJournalFactory.create(path, maxRuns, maxEffects);
+                    var journal = SqliteEffectJournalFactory.create(path, maxRuns, maxEffects, cipher);
                     sqliteJournalPath = path;
                     return journal;
                 } catch (RuntimeException e) {
+                    if (SqliteEffectJournalFactory.isCipherRequired(e)) {
+                        // The file holds encrypted payloads and no cipher is
+                        // configured: falling back would drop its recorded runs.
+                        throw e;
+                    }
                     logger.error("Failed to open the SQLite effect journal at {} — falling back to the "
                             + "in-memory journal (NOT crash-durable)", path, e);
                     return new org.atmosphere.ai.resume.InMemoryEffectJournal(maxRuns, maxEffects);
@@ -1182,13 +1261,58 @@ public class AtmosphereAiAutoConfiguration {
                         + "not on the classpath — using the in-memory journal (NOT crash-durable). Add the "
                         + "atmosphere-checkpoint dependency for crash survival.");
             }
+            if (hasEncryptionKey()) {
+                logger.warn("atmosphere.durable-runs.encryption-key is set but the journal is in-memory; "
+                        + "the key applies to the bundled SQLite journal only");
+            }
             return new org.atmosphere.ai.resume.InMemoryEffectJournal(maxRuns, maxEffects);
+        }
+
+        private boolean hasEncryptionKey() {
+            var key = config.getEncryptionKey();
+            return key != null && !key.isBlank();
+        }
+
+        /**
+         * Rejects a key that is not base64 of 32 bytes. The message never
+         * carries the value.
+         */
+        private void requireWellFormedEncryptionKey() {
+            if (!hasEncryptionKey()) {
+                return;
+            }
+            byte[] decoded;
+            try {
+                decoded = java.util.Base64.getDecoder().decode(config.getEncryptionKey().trim());
+            } catch (IllegalArgumentException e) {
+                // The decoder's message quotes the offending character of the
+                // key, so it is not attached as the cause.
+                throw new IllegalStateException(
+                        "atmosphere.durable-runs.encryption-key is not valid base64");
+            }
+            if (decoded.length != 32) {
+                throw new IllegalStateException("atmosphere.durable-runs.encryption-key must decode to "
+                        + "32 bytes (an AES-256 key); it decodes to " + decoded.length);
+            }
         }
 
         @Override
         public void destroy() {
+            // Once: a second call must not close the spine or the timers again.
+            if (!destroyed.compareAndSet(false, true)) {
+                return;
+            }
+            if (installedParkTimers != null) {
+                // Before the spine and the timer service go: no fire is routed
+                // to this application from now on, and nothing parks.
+                org.atmosphere.ai.resume.DurableRuns.of(framework.getAtmosphereConfig())
+                        .uninstallParkTimers(installedParkTimers);
+                installedParkTimers = null;
+            }
             if (installedSpine != null) {
                 org.atmosphere.ai.resume.DurableRuns.of(framework.getAtmosphereConfig()).uninstall(installedSpine);
+                // A drive still blocked stops renewing its lease before the journal closes.
+                installedSpine.close();
             }
             if (expiryHandle != null) {
                 try {

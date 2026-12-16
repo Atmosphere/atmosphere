@@ -19,9 +19,15 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 /**
  * The entry point that turns the durable-execution machinery from dormant code
@@ -48,11 +54,22 @@ import java.util.concurrent.RejectedExecutionException;
  *
  * <h2>Ownership &amp; terminal completeness (Invariants&nbsp;#1/#2)</h2>
  *
- * The spine owns one resource per run: the lease. The scope is the caller's to
- * attach and drop with the run's session. {@link #completeDrive} releases the
+ * The spine owns one resource per run: the lease, and the renewal that keeps
+ * it while the drive lives — a ticker renewing it every third of
+ * {@link DurableRunConfig#leaseTtl()}, so a drive blocked in one long step (a
+ * tool call, an approval wait) is not taken over by a resume. The scope is the
+ * caller's to attach and drop with the run's session. {@link #completeDrive}
+ * and {@link #releaseDrive} stop the renewal and release the
  * lease on <em>every</em> terminal path —
  * success, failure, cancel, timeout — even if marking the run terminal throws,
  * so a finished run never strands a lease that would block a later re-drive.
+ * The host that created the spine {@linkplain #close() closes} it when its
+ * application shuts down, which stops the renewal of every drive still live.
+ * A drive that has seen its lease lost (another owner took the run over)
+ * neither finishes the run nor releases a lease: the run is the new owner's.
+ * The lease owner is the node's, not the drive's, so a drive that has not seen
+ * the loss cannot tell its node's later drive of the run from itself (see
+ * {@link #completeDrive}).
  *
  * @since 4.0
  */
@@ -72,6 +89,10 @@ public final class DurableRunSpine {
     private final DurableRunConfig config;
     private final String owner;
     private final org.atmosphere.ai.approval.ApprovalExpiry approvalExpiry;
+    private final LeaseTicker leaseTicker;
+    // The drives whose lease this spine renews now: close() stops them all.
+    private final Set<DurableRunContext> renewing = ConcurrentHashMap.newKeySet();
+    private volatile boolean closed;
 
     /**
      * @param journal the resolved effect journal (may be {@link EffectJournal#NOOP})
@@ -94,6 +115,21 @@ public final class DurableRunSpine {
      */
     public DurableRunSpine(EffectJournal journal, DurableRunConfig config, String owner,
                            org.atmosphere.ai.approval.ApprovalExpiry approvalExpiry) {
+        this(journal, config, owner, approvalExpiry, LeaseTicker.VIRTUAL_THREAD);
+    }
+
+    /**
+     * {@link #DurableRunSpine(EffectJournal, DurableRunConfig, String,
+     * org.atmosphere.ai.approval.ApprovalExpiry)} with the ticker that renews
+     * each live drive's lease: a host that schedules the renewals itself, or a
+     * test that models a node that died (its renewals stopped with it).
+     *
+     * @param leaseTicker renews a live drive's lease; the other constructors
+     *                    use {@link LeaseTicker#VIRTUAL_THREAD}
+     */
+    public DurableRunSpine(EffectJournal journal, DurableRunConfig config, String owner,
+                    org.atmosphere.ai.approval.ApprovalExpiry approvalExpiry, LeaseTicker leaseTicker) {
+        this.leaseTicker = Objects.requireNonNull(leaseTicker, "leaseTicker");
         this.approvalExpiry = approvalExpiry;
         this.journal = Objects.requireNonNull(journal, "journal");
         this.config = Objects.requireNonNull(config, "config");
@@ -113,6 +149,16 @@ public final class DurableRunSpine {
     /** The journal this spine drives against. Never {@code null}. */
     public EffectJournal journal() {
         return journal;
+    }
+
+    /** The lease owner of this node's drives. */
+    String owner() {
+        return owner;
+    }
+
+    /** How long a drive's lease lasts unless renewed. */
+    Duration leaseTtl() {
+        return config.leaseTtl();
     }
 
     /**
@@ -143,17 +189,33 @@ public final class DurableRunSpine {
             logger.warn("Durable run {}: lease already held; driving non-durably this turn", runId);
             return Optional.empty();
         }
-        var ctx = new DurableRunContext(runId, journal, false, owner, userId, endpointPath, approvalExpiry);
+        var ctx = new DurableRunContext(runId, journal, false, owner, userId, endpointPath, approvalExpiry,
+                config.leaseTtl());
+        keepRenewed(ctx);
         logger.debug("Durable run {}: scope begun, lease held by {}", runId, owner);
         return Optional.of(ctx);
     }
 
     /**
-     * Complete a run begun via {@link #beginDrive}: mark it terminal, prune or
-     * retain its history per {@link DurableRunConfig#retainOnSuccess()}, and
-     * release the lease. Idempotent-safe and exception-safe — the lease is
+     * Complete a run begun via {@link #beginDrive}: stop renewing its lease,
+     * mark it terminal, prune or retain its history per
+     * {@link DurableRunConfig#retainOnSuccess()}, and release the lease.
+     * Idempotent-safe and exception-safe — the lease is
      * always released even if marking terminal throws, so no
-     * finished run strands a lease (Invariants&nbsp;#1/#2).
+     * finished run strands a lease (Invariants&nbsp;#1/#2). A journal error
+     * on the renewal that checks the drive still holds the lease is not taken
+     * for a lost lease: the run is still marked terminal.
+     *
+     * <p>A drive that has seen its lease lost — a renewal (a step's, its
+     * ticker's, or the one this call makes) found another owner holding the
+     * run — touches nothing: the run is not marked terminal nor removed, and
+     * no lease is released. The check is by owner, and the owner is this
+     * node's, shared by its drives: when the run's lease went to another node
+     * and came back to this node's later drive of the run before any renewal
+     * of this drive ran (within a third of the lease time while its renewal
+     * runs; at any time once the renewal gave up or {@link #close()} stopped
+     * it), this drive sees the lease as its own and finishes the run, and
+     * releases the lease of that later drive.</p>
      *
      * @param context the scope returned by {@link #beginDrive}
      * @param success {@code true} when the run completed normally
@@ -161,7 +223,22 @@ public final class DurableRunSpine {
     public void completeDrive(DurableRunContext context, boolean success) {
         Objects.requireNonNull(context, "context");
         var runId = context.runId();
+        if (!context.markEnded()) {
+            // Completed or released already: its lease is gone, the run is not this call's.
+            logger.debug("Durable run {}: drive already ended", runId);
+            return;
+        }
+        if (!stillHolds(context)) {
+            logger.warn("Durable run {}: this drive lost the run's lease to another owner; "
+                    + "the run is left to it", runId);
+            return;
+        }
         try {
+            if (context.parkRecorded()) {
+                // Before the run reads as terminal: a park timer that fires later
+                // finds the park closed rather than a question to drive on.
+                closePark(runId);
+            }
             journal.markTerminal(runId, success ? EffectStatus.COMMITTED : EffectStatus.FAILED);
             if (success && !config.retainOnSuccess()) {
                 // Successful runs need no resume anchor; drop their history. A
@@ -177,15 +254,48 @@ public final class DurableRunSpine {
     }
 
     /**
+     * Whether the ending drive {@code context} still holds its run's lease, as
+     * far as the journal tells: a renewal that the journal refuses means
+     * another owner took the run over. A renewal that throws (a journal
+     * error) says nothing about the lease: it is tried once more, and if that
+     * throws too the drive is taken to hold it, so a run that finished is
+     * still marked terminal rather than left resumable with no lease.
+     */
+    private boolean stillHolds(DurableRunContext context) {
+        try {
+            return context.renewLease(context.leaseTtl());
+        } catch (RuntimeException first) {
+            logger.debug("Durable run {}: could not renew its lease at the end of the drive; trying again",
+                    context.runId(), first);
+        }
+        try {
+            return context.renewLease(context.leaseTtl());
+        } catch (RuntimeException second) {
+            logger.warn("Durable run {}: could not renew its lease at the end of the drive ({}); "
+                    + "taken as still held", context.runId(), second.toString());
+            return true;
+        }
+    }
+
+    /**
      * Give the lease of a run taken over by {@link #beginResume} back without
      * finishing the run: nothing was re-driven (no consumer could invoke its
      * {@code @Prompt} body here), so the run is not marked terminal and keeps
-     * its history, and its owner can resume it later.
+     * its history, and its owner can resume it later. The drive's lease
+     * renewal stops. A drive that has seen its lease lost to another owner
+     * releases nothing: the lease is that owner's, or a later drive's.
      *
      * @param context the scope returned by {@link #beginResume}
      */
     public void releaseDrive(DurableRunContext context) {
         Objects.requireNonNull(context, "context");
+        if (!context.markEnded()) {
+            return;
+        }
+        if (!stillHolds(context)) {
+            logger.debug("Durable run {}: this drive lost the run's lease; nothing to release", context.runId());
+            return;
+        }
         journal.releaseLease(context.runId(), context.owner());
         logger.debug("Durable run {}: lease released, run left resumable", context.runId());
     }
@@ -254,7 +364,7 @@ public final class DurableRunSpine {
      */
     public ResumeOutcome beginResume(String runId, String requesterPrincipal) {
         Objects.requireNonNull(requesterPrincipal, "requesterPrincipal");
-        return beginResume(runId, requesterPrincipal::equals, true);
+        return beginResume(runId, requesterPrincipal::equals, "owner", true);
     }
 
     /**
@@ -267,19 +377,93 @@ public final class DurableRunSpine {
      * @param runId the run to resume
      */
     public ResumeOutcome beginResumeAsAdmin(String runId) {
-        return beginResume(runId, userId -> true, false);
+        return beginResume(runId, userId -> true, "admin", true);
+    }
+
+    /**
+     * Take over a run parked on a human's question to drive its body again,
+     * now that its question ended or its node restarted: what
+     * {@link #beginResume} does, without its principal check and without
+     * declining a parked run. Only the application's
+     * {@link ParkedRuns} mints the {@code token}, for a run it holds waking
+     * or restoring; the run's principal was checked when its answer was
+     * (Correctness Invariant #6).
+     *
+     * @param token the run to drive, from the application's parked runs
+     */
+    public ResumeOutcome beginWake(ParkedRuns.Token token) {
+        Objects.requireNonNull(token, "token");
+        var outcome = beginResume(token.runId(), userId -> true, "wake", false);
+        if (outcome instanceof ResumeOutcome.Resume resume) {
+            // The run parked: the drive that finishes it closes its park.
+            resume.context().noteParkRecorded();
+        }
+        return outcome;
+    }
+
+    /**
+     * Whether the journal records {@code runId} as held by a park
+     * ({@link ParkRecord#scan}, {@link ParkRecord.Scan#live()}): it waits on
+     * its question, or its question ended and the run is not finished yet.
+     * Such a run is driven on by its answer, its deadline or its park timer,
+     * never resumed.
+     */
+    boolean parkedInJournal(String runId) {
+        return ParkRecord.scan(journal.fold(runId)).map(ParkRecord.Scan::live).orElse(false);
+    }
+
+    /**
+     * Close the last park of {@code runId}, the run ending: a committed
+     * {@link EffectKeys#humanInputParkClosed} marker, so its timer, a
+     * reconcile or a resume finds nothing left to wake
+     * ({@link ParkRecord.Scan#closed()}). Called holding the run's lease,
+     * before it is marked terminal. A run that never parked, or whose park is
+     * closed already, is left as it is. A journal that refuses the marker
+     * (its effect cap, an I/O error) is logged: the run still ends.
+     *
+     * @return whether the park is closed (or there was none)
+     */
+    boolean closePark(String runId) {
+        try {
+            var scan = ParkRecord.scan(journal.fold(runId)).orElse(null);
+            if (scan == null || scan.closed()) {
+                return true;
+            }
+            var key = EffectKeys.humanInputParkClosed(scan.stepKey());
+            journal.appendPending(runId, EffectKind.HUMAN_INPUT, key,
+                    EffectKeys.sha256Hex("human-input-park-closed", scan.stepKey()));
+            journal.commit(runId, key, "{}");
+            return true;
+        } catch (RuntimeException e) {
+            logger.warn("Durable run {}: the end of its park could not be recorded ({}); a later fire of its "
+                    + "park timer may drive it again", runId, e.toString());
+            return false;
+        }
     }
 
     private ResumeOutcome beginResume(String runId,
                                       java.util.function.Predicate<String> principalOk,
-                                      boolean ownerChecked) {
+                                      String by, boolean declineParked) {
         Objects.requireNonNull(runId, "runId");
         if (!enabled()) {
             return new ResumeOutcome.None("durable runs disabled");
         }
+        if (declineParked && parkedInJournal(runId)) {
+            // Checked before the lease is claimed: a run parked on a question is
+            // its answer's or its timer's to wake, and no lease is taken from it.
+            // A requester other than the run's principal is refused first, as for
+            // any run (a seed that cannot be read refuses all but an admin), so
+            // it cannot make the park be looked at (DurableRunResumer#noteParked).
+            if (!principalOk.test(seedPrincipal(runId).orElse(null))) {
+                logger.warn("Durable run {}: resume refused — requester is not the run principal", runId);
+                return new ResumeOutcome.Refused(runId);
+            }
+            logger.info("Durable run {}: parked on a human's question; not resuming", runId);
+            return ResumeOutcome.None.parked();
+        }
         if (!journal.claimLease(runId, owner, config.leaseTtl())) {
             logger.info("Durable run {}: still leased by a live driver; not resuming", runId);
-            return new ResumeOutcome.None("run still leased");
+            return ResumeOutcome.None.leased();
         }
         var promptRecord = journal.lookupCommitted(runId, EffectKeys.promptInput(runId));
         var seedRecord = journal.lookupCommitted(runId, EffectKeys.runInput(runId));
@@ -322,10 +506,147 @@ public final class DurableRunSpine {
             logger.warn("Durable run {}: resume refused — requester is not the run principal", runId);
             return new ResumeOutcome.Refused(runId);
         }
-        var ctx = new DurableRunContext(runId, journal, true, owner, userId, endpointPath, approvalExpiry);
-        logger.info("Durable run {}: resuming in replay mode ({})", runId,
-                ownerChecked ? "owner" : "admin");
+        var ctx = new DurableRunContext(runId, journal, true, owner, userId, endpointPath, approvalExpiry,
+                config.leaseTtl());
+        keepRenewed(ctx);
+        // The model turns the run committed count against its budget
+        // (ModelTurnMemo.MAX_RUN_BYTES) on this drive too.
+        ctx.seedModelTurnBytes(committedModelTurnBytes(runId));
+        logger.info("Durable run {}: resuming in replay mode ({})", runId, by);
         return new ResumeOutcome.Resume(ctx, seed, prompt);
+    }
+
+    /**
+     * The principal the seeds of {@code runId} record, read with no lease
+     * held: its {@code @Prompt} input's, else its runtime request's; empty
+     * when neither can be read.
+     */
+    private Optional<String> seedPrincipal(String runId) {
+        try {
+            var prompt = journal.lookupCommitted(runId, EffectKeys.promptInput(runId));
+            if (prompt.isPresent()) {
+                return Optional.ofNullable(PromptSeeds.deserialize(prompt.get().resultPayload()).userId());
+            }
+        } catch (RuntimeException e) {
+            logger.debug("Durable run {}: unreadable @Prompt input seed", runId, e);
+        }
+        try {
+            return journal.lookupCommitted(runId, EffectKeys.runInput(runId))
+                    .map(record -> RunSeeds.deserialize(record.resultPayload()).userId());
+        } catch (RuntimeException e) {
+            logger.debug("Durable run {}: unreadable runtime request seed", runId, e);
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Renew the lease of the drive {@code context} while it lives, and track
+     * it so {@link #close()} stops its renewal. It is no longer tracked once
+     * its renewal stops: the drive ended, its ticker found the run lost, or
+     * the spine closed.
+     */
+    private void keepRenewed(DurableRunContext context) {
+        renewing.add(context);
+        context.keepLeaseRenewed((tick, period) -> {
+            var stop = leaseTicker.schedule(() -> {
+                var goesOn = tick.getAsBoolean();
+                if (!goesOn) {
+                    renewing.remove(context);
+                }
+                return goesOn;
+            }, period);
+            return () -> {
+                renewing.remove(context);
+                stop.run();
+            };
+        });
+        if (closed) {
+            // close() ran while this drive began: it renews nothing either.
+            context.stopLeaseRenewal();
+            renewing.remove(context);
+        }
+    }
+
+    /**
+     * The number of drives whose lease this spine renews now.
+     */
+    int renewingDrives() {
+        return renewing.size();
+    }
+
+    /**
+     * Stop renewing the lease of every drive this spine handed out, for the
+     * shutdown of the application that created it: a drive still blocked then
+     * (an approval wait, a hung tool) no longer holds its run, whose lease
+     * lapses after {@link DurableRunConfig#leaseTtl()} so another node can
+     * resume it. A drive that ends later is still completed or released; one
+     * begun after this call is not renewed. Neither the journal nor any lease
+     * is touched. Idempotent.
+     */
+    public void close() {
+        closed = true;
+        for (var context : renewing) {
+            context.stopLeaseRenewal();
+        }
+        renewing.clear();
+    }
+
+    /**
+     * The bytes of the {@link EffectKind#MODEL_TURN} records {@code runId}
+     * committed. A history that cannot be read counts as the whole budget, so
+     * the resumed drive records no more turns rather than outgrow it.
+     */
+    private long committedModelTurnBytes(String runId) {
+        try {
+            long total = 0;
+            for (var effect : journal.fold(runId)) {
+                if (effect.kind() == EffectKind.MODEL_TURN && effect.status() == EffectStatus.COMMITTED
+                        && effect.resultPayload() != null) {
+                    total += effect.resultPayload().getBytes(StandardCharsets.UTF_8).length;
+                }
+            }
+            return total;
+        } catch (RuntimeException e) {
+            logger.warn("Durable run {}: its history could not be read ({}); no more model turns are recorded",
+                    runId, e.toString());
+            return ModelTurnMemo.MAX_RUN_BYTES;
+        }
+    }
+
+    /**
+     * What renews a live drive's lease: runs a tick every {@code period}
+     * until the tick returns {@code false} or the returned handle is run. The
+     * spine starts it when it hands a drive's scope out and stops it when the
+     * drive ends ({@link #completeDrive}, {@link #releaseDrive}, or
+     * {@link DurableRunContext#markEnded()}); a tick never renews once the
+     * drive ended.
+     */
+    @FunctionalInterface
+    public interface LeaseTicker {
+
+        /**
+         * Start ticking.
+         *
+         * @param tick   renews the lease; {@code false} stops the ticker
+         * @param period the time between two ticks
+         * @return the handle that stops the ticker; idempotent
+         */
+        Runnable schedule(BooleanSupplier tick, Duration period);
+
+        /** One virtual thread per drive, waiting {@code period} between ticks. */
+        LeaseTicker VIRTUAL_THREAD = (tick, period) -> {
+            var stopped = new CountDownLatch(1);
+            Thread.ofVirtual().name("atmosphere-durable-lease").start(() -> {
+                try {
+                    while (!stopped.await(period.toNanos(), TimeUnit.NANOSECONDS) && tick.getAsBoolean()) {
+                        // renewed; wait for the next tick
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            return stopped::countDown;
+        };
     }
 
     /**
@@ -356,8 +677,38 @@ public final class DurableRunSpine {
             }
         }
 
-        /** Nothing to resume (disabled, no seed, lease still live, or unreadable seed). */
+        /**
+         * Nothing to resume (disabled, no seed, lease still live, unreadable
+         * seed, or a park holds the run).
+         */
         record None(String reason) implements ResumeOutcome {
+
+            private static final String PARKED = "run parked";
+
+            private static final String LEASED = "run still leased";
+
+            /** Not resumed: a park holds the run ({@link DurableRunSpine#beginResume}). */
+            public static None parked() {
+                return new None(PARKED);
+            }
+
+            /** Whether a park holds the run ({@link #parked()}). */
+            public boolean isParked() {
+                return PARKED.equals(reason);
+            }
+
+            /**
+             * Not resumed: another owner holds the run's lease, live or not
+             * lapsed yet ({@link DurableRunSpine#beginResume}); nothing was claimed.
+             */
+            public static None leased() {
+                return new None(LEASED);
+            }
+
+            /** Whether another owner held the run's lease ({@link #leased()}). */
+            public boolean isLeased() {
+                return LEASED.equals(reason);
+            }
         }
 
         /** A run exists but the requester is not its principal — refused (Inv #6). */

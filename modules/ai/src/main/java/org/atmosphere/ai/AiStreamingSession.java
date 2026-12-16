@@ -306,6 +306,41 @@ public class AiStreamingSession implements StreamingSession {
      */
     private volatile java.time.Instant turnDeadline;
     /**
+     * The principal the run of this turn belongs to, as the surface that started
+     * it resolved it ({@code @AiEndpoint}: the run owner), or {@code null} when
+     * none was declared; read by the turn's {@code HumanDesk}.
+     */
+    private volatile String runPrincipal;
+    /**
+     * Where this turn's run may park on a human's question: set by the
+     * endpoint for a drive it can park (a first drive, or the wake or restore
+     * drive of a run that parked), {@code null} otherwise (a pipeline, a room,
+     * a handoff, a crash resume's re-drive).
+     */
+    private volatile org.atmosphere.ai.resume.ParkSite parkSite;
+    /** Set once the run parked: what the turn would still send is dropped. */
+    private volatile boolean parked;
+    /**
+     * The question whose answer woke this drive of a parked run: until its
+     * body reaches that question again, what it sends repeats what the run's
+     * client was sent before the question, and is dropped. {@code null}
+     * when nothing is muted.
+     */
+    private volatile String mutedUntil;
+    /**
+     * What waits inside this turn for its cancel ({@code HumanDesk} questions):
+     * told the reason of a cancel that ends the turn. Removed by the waiter
+     * when its wait ends; bounded by the waits in progress.
+     */
+    private final java.util.concurrent.CopyOnWriteArrayList<
+            java.util.function.Consumer<RunCancelledException.Reason>> turnCancelListeners =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
+    /**
+     * The request ids of the human input questions this turn waits on; bounded
+     * by the questions in progress, each removed when it ends.
+     */
+    private final java.util.Set<String> pendingHumanInputs = ConcurrentHashMap.newKeySet();
+    /**
      * Framework-scoped injectables stashed by the endpoint handler and
      * threaded into {@code @AiTool} dispatch so tool methods can declare
      * {@code AgentFleet}, {@code AgentIdentity}, etc. directly as parameters.
@@ -638,7 +673,10 @@ public class AiStreamingSession implements StreamingSession {
      * method since before it.
      */
     private static RunCancelledException.Reason expiry(AiStreamingSession session, long cutoff) {
-        if (session.lastActivityMillis < cutoff) {
+        // A turn waiting for a human's answer (HumanDesk) writes nothing while it
+        // waits, yet is in use: its question's own deadline, never longer than
+        // the turn's, ends the wait, and the idle clock restarts when it ends.
+        if (session.lastActivityMillis < cutoff && session.pendingHumanInputs.isEmpty()) {
             return RunCancelledException.Reason.SWEEP;
         }
         if (session.promptReturnedOpen && session.promptReturnedAtMillis < cutoff) {
@@ -878,6 +916,15 @@ public class AiStreamingSession implements StreamingSession {
             // The turn is cancelled: what its @Prompt method has yet to start
             // (a delegation, a tool, an approval, a model call) must not start.
             recordCancelledTurn(sessionId());
+            // What waits inside the turn for a human (a HumanDesk question) is
+            // withdrawn, never answered: nobody is left to answer it.
+            for (var listener : turnCancelListeners) {
+                try {
+                    listener.accept(effective);
+                } catch (RuntimeException e) {
+                    logger.warn("A turn-cancel listener of session {} failed: {}", sessionId(), e.toString(), e);
+                }
+            }
         }
         var handle = this.currentHandle;
         var inFlight = handle != null && !handle.isDone();
@@ -902,6 +949,192 @@ public class AiStreamingSession implements StreamingSession {
             // records what the method still writes and ends when it returns.
             endCancelledTurn(effective);
         }
+    }
+
+    /**
+     * Tell {@code listener} the reason of a cancel that ends this turn (the
+     * prompter gone for good, an operator, the idle sweep, the endpoint torn
+     * down); a {@link RunCancelledException.Reason#CALLER} cancel only cuts a
+     * model call short and is not told. Not told of a cancel that came before.
+     *
+     * @param listener told the reason, on the cancelling thread; must not block
+     * @return removes the listener; the caller runs it when its wait ends
+     */
+    public Runnable onTurnCancelled(java.util.function.Consumer<RunCancelledException.Reason> listener) {
+        java.util.Objects.requireNonNull(listener, "listener");
+        turnCancelListeners.add(listener);
+        return () -> turnCancelListeners.remove(listener);
+    }
+
+    /**
+     * Withdraw what waits inside this turn for a human ({@code HumanDesk}
+     * questions) for {@code reason} without cancelling the turn: the endpoint
+     * that runs it is torn down, and nobody can answer through it any more.
+     *
+     * @param reason why the waits end
+     */
+    public void withdrawHumanWaits(RunCancelledException.Reason reason) {
+        java.util.Objects.requireNonNull(reason, "reason");
+        for (var listener : turnCancelListeners) {
+            try {
+                listener.accept(reason);
+            } catch (RuntimeException e) {
+                logger.warn("A turn-cancel listener of session {} failed: {}", sessionId(), e.toString(), e);
+            }
+        }
+    }
+
+    /**
+     * Why this session's turn was cancelled, when a cancel ended it
+     * ({@link #isTurnCancelled()}); empty otherwise.
+     */
+    public java.util.Optional<RunCancelledException.Reason> turnCancelReason() {
+        var reason = pendingCancelReason.get();
+        return isTurnCancelled() ? java.util.Optional.ofNullable(reason) : java.util.Optional.empty();
+    }
+
+    /**
+     * Declare the principal the run of this turn belongs to (the
+     * {@code @AiEndpoint} run owner): who may answer what the turn asks a
+     * human ({@code HumanDesk}).
+     *
+     * @param principal the run's principal, or {@code null} for none declared
+     */
+    public void setRunPrincipal(String principal) {
+        this.runPrincipal = principal;
+    }
+
+    /** The principal declared by {@link #setRunPrincipal}, if any. */
+    public java.util.Optional<String> runPrincipal() {
+        return java.util.Optional.ofNullable(runPrincipal);
+    }
+
+    /**
+     * Let the run of this turn park on a human's question that outlives the
+     * turn ({@code HumanDesk}), at {@code site}. Only the endpoint calls it,
+     * for a drive of a durable run that may park (its first drive, or the
+     * wake or restore drive of a run that parked) whose {@code @Prompt}
+     * method it dispatches itself; a session it was not called on never parks.
+     *
+     * @param site where the run parks
+     */
+    public void allowParking(org.atmosphere.ai.resume.ParkSite site) {
+        this.parkSite = java.util.Objects.requireNonNull(site, "site");
+    }
+
+    /** Where the run of this turn may park, when the endpoint allowed it ({@link #allowParking}). */
+    public java.util.Optional<org.atmosphere.ai.resume.ParkSite> parkSite() {
+        return java.util.Optional.ofNullable(parkSite);
+    }
+
+    /**
+     * The run of this turn parked on a human's question: from now on what the
+     * turn sends, emits or ends with is dropped, and a model call it starts
+     * ({@link #stream}) or a handoff throws
+     * {@link org.atmosphere.ai.human.HumanInputParked}. Sticky. The run's
+     * replay buffer is left open: the run is not over.
+     */
+    public void enterParked() {
+        parked = true;
+    }
+
+    /** Whether the run of this turn parked ({@link #enterParked}). */
+    public boolean isParked() {
+        return parked;
+    }
+
+    /**
+     * Whether this turn ended: it completed, failed, was handed off, timed
+     * out, or parked. Its deadline is gone with it
+     * ({@link #turnDeadline()} is empty), so this, not the deadline, tells a
+     * turn that ended from one that never had a deadline.
+     */
+    public boolean isTurnEnded() {
+        return terminated.get();
+    }
+
+    /**
+     * The parked turn leaves every place a live turn is reached through: its
+     * connections, its run id and its deadline, without a frame, its
+     * session-scoped resources closed, and its endpoint's own hold on it
+     * dropped ({@link org.atmosphere.ai.resume.ParkSite#detach()}). The run
+     * stays registered with its buffer open; a later drive of its body serves
+     * it.
+     */
+    public void detachParked() {
+        fireTerminate();
+        removeActiveSession(this);
+        var site = parkSite;
+        if (site != null && site.detach() != null) {
+            try {
+                site.detach().run();
+            } catch (RuntimeException e) {
+                logger.warn("Run {}: its endpoint could not let go of its parked turn: {}", runId, e.toString(), e);
+            }
+        }
+    }
+
+    /**
+     * This drive of a run that parked repeats, from the top, what its earlier
+     * drive sent before the question {@code requestId}, whose answer woke it:
+     * what it sends is dropped until its body reaches that question again
+     * ({@link #answerReplayed}) or asks a question live ({@link #unmute()}).
+     * The run's end, complete or error, always gets through.
+     */
+    public void muteUntilAnswered(String requestId) {
+        this.mutedUntil = java.util.Objects.requireNonNull(requestId, "requestId");
+    }
+
+    /**
+     * The body read back the recorded answer to {@code requestId}: when that
+     * is the question whose answer woke this drive, what it sends from now on
+     * reaches the run.
+     */
+    public void answerReplayed(String requestId) {
+        if (requestId != null && requestId.equals(mutedUntil)) {
+            mutedUntil = null;
+        }
+    }
+
+    /**
+     * What this drive sends reaches the run again, whatever it was muted until:
+     * its body asks a question live, so it went past what the earlier drive
+     * sent (it reached a new question, or took another path).
+     */
+    public void unmute() {
+        if (mutedUntil != null) {
+            logger.debug("Run {}: its body asks a question live; what it sends is no longer dropped", runId);
+            mutedUntil = null;
+        }
+    }
+
+    /** Whether what this drive sends is dropped until its body reaches the question that woke it. */
+    public boolean isMuted() {
+        return mutedUntil != null;
+    }
+
+    /** Throw the park signal when the run parked: a call that would start work must not. */
+    private void refuseWhenParked() {
+        if (parked) {
+            throw org.atmosphere.ai.human.HumanInputParked.signal();
+        }
+    }
+
+    /**
+     * Whether {@code session} is registered as a session of the connection
+     * {@code resourceUuid} now: the connection that started its turn, or the one
+     * a reloaded client reattached its run to. The connection an approval
+     * answer of the session is routed from.
+     *
+     * @param resourceUuid the connection's uuid
+     * @param session      the session
+     */
+    public static boolean servesConnection(String resourceUuid, AiStreamingSession session) {
+        if (resourceUuid == null || session == null) {
+            return false;
+        }
+        var sessions = ACTIVE_SESSIONS.get(resourceUuid);
+        return sessions != null && sessions.contains(session);
     }
 
     /** Whether this session's turn is broadcast to a room rather than to its prompter only. */
@@ -1006,6 +1239,70 @@ public class AiStreamingSession implements StreamingSession {
         }
         var session = RUN_SESSIONS.get(runId);
         return session != null && !session.terminated.get() && session.approvalRegistry.isPending(approvalId);
+    }
+
+    /**
+     * Whether the human input question {@code requestId} the turn of run
+     * {@code runId} asked ({@code HumanDesk}) still waits for its answer: a
+     * reattached client is shown its card only then.
+     *
+     * @param runId     the run
+     * @param requestId the question's request id
+     */
+    public static boolean humanInputPending(String runId, String requestId) {
+        if (runId == null || requestId == null) {
+            return false;
+        }
+        var session = RUN_SESSIONS.get(runId);
+        return session != null && !session.terminated.get() && session.pendingHumanInputs.contains(requestId);
+    }
+
+    /**
+     * Whether a turn whose streaming session is {@code sessionId} waits for a
+     * human's answer ({@link #awaitingHumanInput}): the idle sweep of the
+     * streaming sessions leaves that session open, so the reply the answer
+     * lets the turn write still reaches its client. Scans the registered turns;
+     * called by the sweep only for a session it found idle.
+     *
+     * @param sessionId the streaming session's id
+     */
+    static boolean awaitsHumanInput(String sessionId) {
+        if (sessionId == null) {
+            return false;
+        }
+        for (var sessions : ACTIVE_SESSIONS.values()) {
+            for (var session : sessions) {
+                if (!session.pendingHumanInputs.isEmpty() && sessionId.equals(session.sessionId())) {
+                    return true;
+                }
+            }
+        }
+        for (var session : RUN_SESSIONS.values()) {
+            if (!session.pendingHumanInputs.isEmpty() && sessionId.equals(session.sessionId())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Note that this turn waits for the answer to the human input question
+     * {@code requestId} ({@link #humanInputPending}). While the note is held the
+     * idle sweep leaves the session alone ({@link #sweepExpired}): the wait
+     * writes nothing, and its question's deadline bounds it.
+     *
+     * @param requestId the question's request id
+     * @return ends the note and restarts the session's idle clock; the asker
+     *         runs it when the question ends
+     */
+    public Runnable awaitingHumanInput(String requestId) {
+        java.util.Objects.requireNonNull(requestId, "requestId");
+        lastActivityMillis = System.currentTimeMillis();
+        pendingHumanInputs.add(requestId);
+        return () -> {
+            lastActivityMillis = System.currentTimeMillis();
+            pendingHumanInputs.remove(requestId);
+        };
     }
 
     /**
@@ -1604,6 +1901,7 @@ public class AiStreamingSession implements StreamingSession {
 
     @Override
     public void stream(String message, List<Content> inputParts) {
+        refuseWhenParked();
         int attachedBefore;
         synchronized (lineageLock) {
             attachedBefore = lineageAttachments;
@@ -1860,6 +2158,13 @@ public class AiStreamingSession implements StreamingSession {
             }
         }
 
+        // The message as admission left it, before RAG augments it: what a
+        // durable model turn is recorded and replayed for, as on AiPipeline,
+        // whose context providers run inside the runtime (Mode Parity,
+        // Invariant #7). Retrieval that differs between drives does not keep
+        // a committed turn from replaying.
+        var admittedMessage = request.message();
+
         // RAG runs after admission and intent routing, on the LLM path only: a
         // request a handler or a person answers pays no retrieval or rerank
         // model call. AiPipeline hands its context providers to the runtime
@@ -2037,6 +2342,16 @@ public class AiStreamingSession implements StreamingSession {
                 baseSystemPrompt, structuredSchemaText, composed.confidenceCueText(),
                 tools, request.history(), request.message());
 
+        // Durable model-turn memo (Mode Parity with AiPipeline): the turn takes
+        // its ordinal in the run here, before the response cache answers it or
+        // not, so the same turns count on a first drive and on a resume. Null
+        // off the durable path.
+        var modelTurn = org.atmosphere.ai.resume.ModelTurnMemo.begin(this,
+                request.model() != null ? request.model() : model, admittedMessage);
+        // The memory layer writes the turn's exchange once per run, so a
+        // resume that drives the turn again does not write it a second time.
+        composed.bindTurn(modelTurn);
+
         // Endpoint-level response cache — the websocket twin of AiPipeline's gate
         // (Correctness Invariant #7). Same five safety preconditions, same keying,
         // same ai.cache.hit wire signal, so a request behaves identically whichever
@@ -2100,6 +2415,9 @@ public class AiStreamingSession implements StreamingSession {
                     throw e;
                 } finally {
                     cacheTurn.commit();
+                    if (modelTurn != null) {
+                        modelTurn.settle(false);
+                    }
                 }
                 return;
             }
@@ -2132,9 +2450,29 @@ public class AiStreamingSession implements StreamingSession {
         if (isTurnCancelled()) {
             logger.debug("Turn of session {} cancelled before its model call: not starting it",
                     sessionId());
+            if (modelTurn != null) {
+                modelTurn.settle(false);
+            }
             endCancelledTurn(pendingCancelReason.get());
             return;
         }
+
+        // A model turn the run committed before a crash is written on the
+        // turn's decorated session from the journal, as the response-cache hit
+        // is: the guardrails and output decorators see the recorded raw text,
+        // and the runtime is not called.
+        var recordedTurn = modelTurn != null
+                ? modelTurn.replay() : java.util.Optional.<org.atmosphere.ai.resume.ModelTurnFrames.Turn>empty();
+        if (recordedTurn.isPresent()) {
+            replayModelTurn(modelTurn, recordedTurn.get(), context, target,
+                    request.model() != null ? request.model() : model);
+            postProcess(finalRequest);
+            return;
+        }
+        if (modelTurn != null) {
+            streamingTarget = modelTurn.record(streamingTarget);
+        }
+        var turnClean = false;
 
         var turnEvent = new org.atmosphere.ai.jfr.AgentTurnEvent();
         turnEvent.runtime = runtime != null ? runtime.name() : "unknown";
@@ -2199,6 +2537,9 @@ public class AiStreamingSession implements StreamingSession {
                 if (cacheCaptor != null && !cacheCaptor.hasErrored()) {
                     cacheCaptor.commit();
                 }
+                // The durable record of the turn, like the cache entry, is kept
+                // only for a turn that ended cleanly: not errored, not cancelled.
+                turnClean = !streamingTarget.hasErrored() && !cancelledCallEnded && !isTurnCancelled();
             } catch (java.util.concurrent.CompletionException ce) {
                 // Runtime completed exceptionally via Settable.completeExceptionally.
                 // The streamingTarget.error(...) path was already invoked by the
@@ -2232,9 +2573,46 @@ public class AiStreamingSession implements StreamingSession {
             }
         } finally {
             turnEvent.commit();
+            if (modelTurn != null) {
+                modelTurn.settle(turnClean);
+            }
         }
         // Post-process follows execution
         postProcess(finalRequest);
+    }
+
+    /**
+     * Write a model turn the run committed on the turn's decorated session,
+     * with the lifecycle a live turn reports, and no runtime call. A decorator
+     * failing the replay ends the turn as a runtime failure would.
+     */
+    private void replayModelTurn(org.atmosphere.ai.resume.ModelTurnMemo memo,
+                                 org.atmosphere.ai.resume.ModelTurnFrames.Turn turn,
+                                 AgentExecutionContext context, StreamingSession target, String turnModel) {
+        var turnEvent = new org.atmosphere.ai.jfr.AgentTurnEvent();
+        turnEvent.runtime = runtime != null ? runtime.name() : "unknown";
+        turnEvent.model = turnModel != null ? turnModel : "unknown";
+        turnEvent.clientId = resource != null ? resource.uuid() : null;
+        turnEvent.cacheHit = false;
+        turnEvent.begin();
+        AbstractAgentRuntime.fireStart(context);
+        try {
+            org.atmosphere.ai.resume.ModelTurnFrames.replay(turn, target);
+            AbstractAgentRuntime.fireCompletion(context);
+            turnEvent.status = target.hasErrored() ? "error" : "success";
+        } catch (RuntimeException e) {
+            turnEvent.status = "error";
+            turnEvent.errorType = e.getClass().getSimpleName();
+            metrics.recordError(model != null ? model : "unknown", "stream_error");
+            AbstractAgentRuntime.fireError(context, e);
+            logger.error("Streaming error replaying a recorded model turn", e);
+            if (!target.isClosed()) {
+                target.error(e);
+            }
+        } finally {
+            turnEvent.commit();
+            memo.settle(true);
+        }
     }
 
     /** Post-process: LIFO order (matching AtmosphereInterceptor convention). */
@@ -2251,6 +2629,7 @@ public class AiStreamingSession implements StreamingSession {
 
     @Override
     public void handoff(String agentName, String message) {
+        refuseWhenParked();
         if (!handoffInProgress.compareAndSet(false, true)) {
             throw new IllegalStateException("Nested handoffs not supported");
         }
@@ -2373,6 +2752,9 @@ public class AiStreamingSession implements StreamingSession {
 
     @Override
     public void send(String text) {
+        if (parked || mutedUntil != null) {
+            return;
+        }
         lastActivityMillis = System.currentTimeMillis();
         delegate.send(text);
     }
@@ -2385,18 +2767,27 @@ public class AiStreamingSession implements StreamingSession {
         // wrong shape for an AiEndpoint-attached session where the delegate
         // is typically a DefaultStreamingSession that can emit the binary
         // frame on the wire.
+        if (parked || mutedUntil != null) {
+            return;
+        }
         lastActivityMillis = System.currentTimeMillis();
         delegate.sendContent(content);
     }
 
     @Override
     public void sendMetadata(String key, Object value) {
+        if (parked || mutedUntil != null) {
+            return;
+        }
         lastActivityMillis = System.currentTimeMillis();
         delegate.sendMetadata(key, value);
     }
 
     @Override
     public void progress(String message) {
+        if (parked || mutedUntil != null) {
+            return;
+        }
         lastActivityMillis = System.currentTimeMillis();
         delegate.progress(message);
     }
@@ -2485,6 +2876,9 @@ public class AiStreamingSession implements StreamingSession {
 
     @Override
     public void complete() {
+        if (parked) {
+            return;
+        }
         if (firingBeforeCompletion == Thread.currentThread()) {
             logger.warn("AiInterceptor.beforeCompletion invoked complete() on its session; "
                     + "ignoring — hooks must not invoke terminal methods");
@@ -2504,6 +2898,9 @@ public class AiStreamingSession implements StreamingSession {
 
     @Override
     public void complete(String summary) {
+        if (parked) {
+            return;
+        }
         if (firingBeforeCompletion == Thread.currentThread()) {
             logger.warn("AiInterceptor.beforeCompletion invoked complete(summary) on its session; "
                     + "ignoring — hooks must not invoke terminal methods");
@@ -2523,6 +2920,10 @@ public class AiStreamingSession implements StreamingSession {
 
     @Override
     public void error(Throwable t) {
+        if (parked) {
+            logger.trace("Dropping an error of parked run {}", runId, t);
+            return;
+        }
         if (firingBeforeCompletion == Thread.currentThread()) {
             logger.warn("AiInterceptor.beforeCompletion invoked error() on its session; "
                     + "ignoring — hooks must not invoke terminal methods");
@@ -2621,6 +3022,12 @@ public class AiStreamingSession implements StreamingSession {
 
     @Override
     public void emit(AiEvent event) {
+        if (parked) {
+            return;
+        }
+        if (mutedUntil != null && !(event instanceof AiEvent.Complete) && !(event instanceof AiEvent.Error)) {
+            return;
+        }
         lastActivityMillis = System.currentTimeMillis();
         if ((event instanceof AiEvent.Complete || event instanceof AiEvent.Error)
                 && (endCancelledCall() || afterOpenTurnEnded("terminal event"))) {

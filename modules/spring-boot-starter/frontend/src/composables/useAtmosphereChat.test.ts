@@ -10,6 +10,10 @@ let handlers: ChatTransportHandlers
 // The options the composable opened its transport with.
 let transportOptions: { author?: string; rooms?: { memberId: string } }
 const sent: string[] = []
+// The control frames the composable sent (approvals, answers to questions).
+const controls: string[] = []
+// Whether the mocked transport can send control frames (undefined: it says nothing, so it can).
+let mockCanSendControl: boolean | undefined
 // The tracking id the mocked transport reports; undefined for one that has none.
 let transportUuid: string | undefined = 'tab-self'
 // The run id the mocked transport mints for a prompt (null: it mints none), and
@@ -30,6 +34,8 @@ vi.mock('../transports', () => ({
       get uuid() { return transportUuid },
       connect: async () => {},
       send: (text: string) => { sent.push(text); return mintedRunId },
+      sendControl: (frame: string) => { controls.push(frame) },
+      get canSendControl() { return mockCanSendControl },
       get pendingRunId() { return mockPendingRunId },
       close: () => {},
       disconnect: () => {},
@@ -40,6 +46,7 @@ vi.mock('../transports', () => ({
 import { useAtmosphereChat } from './useAtmosphereChat'
 import ChatInput from '../components/ChatInput.vue'
 import ToolCard from '../components/ToolCard.vue'
+import HumanInputCard from '../components/HumanInputCard.vue'
 import ChatMessage from '../components/ChatMessage.vue'
 import { loadMath } from '../lib/markdown'
 import { AgUiEventTranslator } from '../transports/agui'
@@ -241,6 +248,301 @@ describe('a tool whose approval was not given', () => {
     const card = await cardAfter('All cached data for Osaka has been reset.')
     expect(card.status).toBe('Done')
     expect(card.icon).toBe('✓')
+  })
+})
+
+describe('a question the server asks the person', () => {
+  beforeEach(() => { sent.length = 0; controls.length = 0; mockCanSendControl = undefined })
+
+  const ask = (schema: string, sessionId = 's-ask', requestId = 'hin_7f3a9c21d0e4b5a6') => handlers.onEvent({
+    event: 'human-input-required',
+    data: { requestId, questionKey: 'plan', prompt: 'Where should we publish?', jsonSchema: schema, context: { order: 'A-1042' }, expiresIn: 30 },
+    sessionId, seq: 2,
+  })
+  const OBJECT = '{"type":"object","properties":{"channel":{"type":"string"},"publish":{"type":"boolean"}}}'
+
+  it('shows a card, sends the JSON answer as a control frame and drops the card', async () => {
+    const { chat } = await mountChat()
+    chat.send('publish the launch post')
+    ask(OBJECT)
+    await nextTick()
+    expect(chat.humanInputs.value.map(q => q.requestId)).toEqual(['hin_7f3a9c21d0e4b5a6'])
+    const card = mount(HumanInputCard, { props: { question: chat.humanInputs.value[0] } })
+    expect(card.find('[data-testid="human-input-prompt"]').text()).toBe('Where should we publish?')
+    expect(card.text()).toContain('A-1042')
+
+    expect(chat.answerHumanInput('hin_7f3a9c21d0e4b5a6', '{"channel":"#launch","publish":true}')).toBe(true)
+
+    expect(controls).toEqual(['/__approval/hin_7f3a9c21d0e4b5a6/respond {"channel":"#launch","publish":true}'])
+    expect(sent).toEqual(['publish the launch post'])
+    expect(chat.humanInputs.value).toEqual([])
+  })
+
+  it('sends a string answer as typed, JSON-quoted', async () => {
+    const { chat } = await mountChat()
+    ask('{"type":"string"}')
+    chat.answerHumanInput('hin_7f3a9c21d0e4b5a6', 'next Monday')
+    expect(controls).toEqual(['/__approval/hin_7f3a9c21d0e4b5a6/respond "next Monday"'])
+  })
+
+  it('keeps the card with a parse error, sending nothing, for an answer that is not JSON', async () => {
+    const { chat } = await mountChat()
+    ask(OBJECT)
+    expect(chat.answerHumanInput('hin_7f3a9c21d0e4b5a6', '{channel: launch')).toBe(false)
+    await nextTick()
+    expect(controls).toEqual([])
+    expect(chat.humanInputs.value[0].error).toMatch(/^Not valid JSON/)
+    const card = mount(HumanInputCard, { props: { question: chat.humanInputs.value[0] } })
+    await card.find('[data-testid="human-input-text"]').setValue('{channel: launch')
+    expect(card.find('[data-testid="human-input-error"]').text()).toMatch(/^Not valid JSON/)
+    expect(card.find('[data-testid="human-input-answer"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('declines with the reason, or with none', async () => {
+    const { chat } = await mountChat()
+    ask(OBJECT)
+    chat.declineHumanInput('hin_7f3a9c21d0e4b5a6', 'not before\nMonday')
+    ask(OBJECT, 's-ask-2', 'hin_b2')
+    chat.declineHumanInput('hin_b2', '  ')
+    expect(controls).toEqual(['/__approval/hin_7f3a9c21d0e4b5a6/deny not before Monday', '/__approval/hin_b2/deny'])
+    expect(chat.humanInputs.value).toEqual([])
+  })
+
+  it('brings the card back with the reason when the server refuses the answer, and the turn goes on', async () => {
+    const { chat, wrapper } = await mountChat()
+    chat.send('publish the launch post')
+    handlers.onEvent({ type: 'streaming-text', data: 'Let me ask. ', sessionId: 's-ask', seq: 1 })
+    ask(OBJECT)
+    chat.answerHumanInput('hin_7f3a9c21d0e4b5a6', '{"channel":42}')
+    handlers.onEvent({
+      type: 'error', data: 'Human input answer refused: it does not read as the expected answer',
+      code: 'MALFORMED', requestId: 'hin_7f3a9c21d0e4b5a6', recoverable: true, sessionId: 'refusal-1', seq: 1,
+    })
+    await nextTick()
+    expect(chat.humanInputs.value.map(q => [q.requestId, q.error])).toEqual(
+      [['hin_7f3a9c21d0e4b5a6', 'Human input answer refused: it does not read as the expected answer']])
+    expect(chat.isStreaming.value).toBe(true)
+    expect(rendered(wrapper)).not.toContain('Error')
+    const card = mount(HumanInputCard, { props: { question: chat.humanInputs.value[0] } })
+    expect((card.find('[data-testid="human-input-text"]').element as HTMLTextAreaElement).value)
+      .toBe('{"channel":42}')
+    expect(card.find('[data-testid="human-input-error"]').text()).toContain('does not read as the expected answer')
+
+    chat.answerHumanInput('hin_7f3a9c21d0e4b5a6', '{"channel":"#launch","publish":true}')
+    handlers.onEvent({ type: 'streaming-text', data: 'publishing to #launch', sessionId: 's-ask', seq: 3 })
+    handlers.onEvent({ type: 'complete', sessionId: 's-ask', seq: 4 })
+    await new Promise(r => setTimeout(r, 120))
+    expect(rendered(wrapper)).toContain('publishing to #launch')
+    expect(chat.humanInputs.value).toEqual([])
+  })
+
+  it('drops the card of a question whose turn ended unanswered', async () => {
+    const { chat } = await mountChat()
+    ask(OBJECT)
+    handlers.onEvent({ type: 'cancelled', data: 'withdrawn', sessionId: 's-ask', seq: 3 })
+    expect(chat.humanInputs.value).toEqual([])
+    expect(chat.answerHumanInput('hin_7f3a9c21d0e4b5a6', '{}')).toBe(false)
+    expect(controls).toEqual([])
+  })
+
+  it('sends the text as a JSON string when the schema names no type and the text is not JSON', async () => {
+    const { chat } = await mountChat()
+    ask('{"enum":["#launch","#news"]}')
+    expect(chat.answerHumanInput('hin_7f3a9c21d0e4b5a6', '#launch')).toBe(true)
+    ask('{"enum":["#launch","#news"]}', 's-ask-2', 'hin_b2')
+    expect(chat.answerHumanInput('hin_b2', '"#news"')).toBe(true)
+    expect(controls).toEqual(['/__approval/hin_7f3a9c21d0e4b5a6/respond "#launch"',
+      '/__approval/hin_b2/respond "#news"'])
+  })
+
+  it('shows a question read-only over a transport that cannot send an answer, sending nothing', async () => {
+    mockCanSendControl = false
+    const { chat } = await mountChat()
+    ask(OBJECT)
+    await nextTick()
+    expect(chat.humanInputs.value[0].unanswerable).toMatch(/cannot be answered over the .* transport/)
+    expect(chat.answerHumanInput('hin_7f3a9c21d0e4b5a6', '{"channel":"#launch"}')).toBe(false)
+    expect(chat.declineHumanInput('hin_7f3a9c21d0e4b5a6', 'no')).toBe(false)
+    expect(controls).toEqual([])
+    expect(chat.humanInputs.value.map(q => q.requestId)).toEqual(['hin_7f3a9c21d0e4b5a6'])
+    const card = mount(HumanInputCard, { props: { question: chat.humanInputs.value[0] } })
+    expect(card.find('[data-testid="human-input-answer"]').attributes('disabled')).toBeDefined()
+    expect(card.find('[data-testid="human-input-decline"]').attributes('disabled')).toBeDefined()
+    expect(card.find('[data-testid="human-input-error"]').text()).toMatch(/cannot be answered/)
+  })
+
+  it('ignores a question with no question id', async () => {
+    const { chat } = await mountChat()
+    ask(OBJECT, 's-ask', 'apr_1')
+    expect(chat.humanInputs.value).toEqual([])
+  })
+})
+
+describe('a run that parks on its question', () => {
+  beforeEach(() => { sent.length = 0; controls.length = 0; mockCanSendControl = undefined; sessionStorage.clear() })
+  // A parked turn keeps its prompt for a reload until the run ends.
+  afterEach(() => { sessionStorage.clear() })
+
+  const REQUEST = 'hin_7f3a9c21d0e4b5a6'
+  const OBJECT = '{"type":"object","properties":{"channel":{"type":"string"},"publish":{"type":"boolean"}}}'
+
+  /** The asking turn (session s-ask of run run-1): its text, its question, then its park. */
+  function askAndPark(expiresAt = new Date(Date.now() + 3_600_000).toISOString()) {
+    handlers.onEvent({ type: 'metadata', key: 'X-Atmosphere-Run-Id', value: 'run-1', sessionId: 's-ask', seq: 1 })
+    handlers.onEvent({ type: 'streaming-text', data: 'Let me ask. ', sessionId: 's-ask', seq: 2 })
+    handlers.onEvent({
+      event: 'human-input-required',
+      data: { requestId: REQUEST, questionKey: 'plan', prompt: 'Where should we publish?', jsonSchema: OBJECT, context: {}, expiresIn: 3 },
+      sessionId: 's-ask', seq: 3,
+    })
+    handlers.onEvent({ type: 'metadata', key: 'ai.run.parked', value: { requestId: REQUEST, expiresAt }, sessionId: 's-ask', seq: 4 })
+  }
+
+  it('unlocks the input and shows the run waiting on an answerable card', async () => {
+    const { chat } = await mountChat()
+    chat.send('publish the launch post')
+    const expiresAt = new Date(Date.now() + 3_600_000).toISOString()
+    askAndPark(expiresAt)
+    await nextTick()
+
+    expect(chat.isStreaming.value).toBe(false)
+    expect(chat.waitingForAnswer.value).toEqual({ requestId: REQUEST, expiresAt: Date.parse(expiresAt) })
+    expect(chat.humanInputs.value.map(q => [q.requestId, q.parked, q.expiresAt]))
+      .toEqual([[REQUEST, true, Date.parse(expiresAt)]])
+    const input = mount(ChatInput, { props: { disabled: false, isStreaming: chat.isStreaming.value } })
+    await input.find('[data-testid="chat-input"]').setValue('meanwhile, another question')
+    expect(input.find('[data-testid="chat-send"]').attributes('disabled')).toBeUndefined()
+    expect(chat.answerHumanInput(REQUEST, '{"channel":"#launch","publish":true}')).toBe(true)
+    expect(controls).toEqual([`/__approval/${REQUEST}/respond {"channel":"#launch","publish":true}`])
+  })
+
+  it('continues the same reply when the woken run streams on under its run id', async () => {
+    const { chat, wrapper } = await mountChat()
+    chat.send('publish the launch post')
+    askAndPark()
+    chat.answerHumanInput(REQUEST, '{"channel":"#launch","publish":true}')
+    // The answering connection follows the woken run: the asking session's
+    // frames again (already here), then the wake, under the run id.
+    handlers.onEvent({ type: 'streaming-text', data: 'Let me ask. ', sessionId: 's-ask', seq: 2 })
+    handlers.onEvent({ type: 'streaming-text', data: 'publishing to #launch', sessionId: 'run-1', seq: 5 })
+    expect(chat.waitingForAnswer.value).toBeNull()
+    expect(chat.isStreaming.value).toBe(true)
+    handlers.onEvent({ type: 'complete', sessionId: 'run-1', seq: 6 })
+    await new Promise(r => setTimeout(r, 120))
+
+    expect(wrapper.findAll('p.assistant').map(p => p.text())).toEqual(['Let me ask. publishing to #launch'])
+    expect(chat.isStreaming.value).toBe(false)
+    expect(chat.humanInputs.value).toEqual([])
+  })
+
+  it('shows each woken frame once across a reconnect in the middle of the wake', async () => {
+    const { chat, wrapper } = await mountChat()
+    chat.send('publish the launch post')
+    askAndPark()
+    chat.answerHumanInput(REQUEST, '{"channel":"#launch","publish":true}')
+    // The answering connection: the run named under its own id, the backlog it
+    // holds, then the wake under the run id, numbered by the run's own events.
+    handlers.onEvent({ type: 'metadata', key: 'X-Atmosphere-Run-Id', value: 'run-1', sessionId: 'run-1', seq: 1 })
+    handlers.onEvent({ type: 'streaming-text', data: 'Let me ask. ', sessionId: 's-ask', seq: 2 })
+    handlers.onEvent({ type: 'streaming-text', data: 'part A ', sessionId: 'run-1', seq: 7 })
+    // The connection drops; the next one is written the wake under the same
+    // numbers, a frame it already holds included.
+    handlers.onEvent({ type: 'metadata', key: 'X-Atmosphere-Run-Id', value: 'run-1', sessionId: 'run-1', seq: 1 })
+    handlers.onEvent({ type: 'streaming-text', data: 'part A ', sessionId: 'run-1', seq: 7 })
+    handlers.onEvent({ type: 'streaming-text', data: 'part B', sessionId: 'run-1', seq: 8 })
+    handlers.onEvent({ type: 'complete', sessionId: 'run-1', seq: 9 })
+    await new Promise(r => setTimeout(r, 120))
+
+    expect(wrapper.findAll('p.assistant').map(p => p.text())).toEqual(['Let me ask. part A part B'])
+    expect(chat.isStreaming.value).toBe(false)
+  })
+
+  it('keeps the woken run\'s reply in its own bubble when another prompt was sent meanwhile', async () => {
+    const { chat, wrapper } = await mountChat()
+    chat.send('publish the launch post')
+    askAndPark()
+    chat.send('what time is it?')
+    handlers.onEvent({ type: 'streaming-text', data: 'It is noon.', sessionId: 's-two', seq: 1 })
+    // The question was answered from another tab: the run wakes while this turn streams.
+    handlers.onEvent({ type: 'streaming-text', data: 'publishing to #launch', sessionId: 'run-1', seq: 5 })
+    handlers.onEvent({ type: 'complete', sessionId: 'run-1', seq: 6 })
+    expect(chat.isStreaming.value).toBe(true)
+    handlers.onEvent({ type: 'complete', sessionId: 's-two', seq: 2 })
+    await new Promise(r => setTimeout(r, 120))
+
+    expect(wrapper.findAll('p.assistant').map(p => p.text()))
+      .toEqual(['Let me ask. publishing to #launch', 'It is noon.'])
+    expect(chat.isStreaming.value).toBe(false)
+  })
+
+  it('drops the card of a question that ended elsewhere (ALREADY_ANSWERED)', async () => {
+    const { chat } = await mountChat()
+    chat.send('publish the launch post')
+    askAndPark()
+    chat.answerHumanInput(REQUEST, '{"channel":"#launch","publish":true}')
+    handlers.onEvent({
+      type: 'error', data: 'Human input answer not recorded: the question was answered or expired already',
+      code: 'ALREADY_ANSWERED', requestId: REQUEST, recoverable: true, sessionId: 'answered-1', seq: 1,
+    })
+    await nextTick()
+    expect(chat.humanInputs.value).toEqual([])
+    expect(chat.waitingForAnswer.value).toBeNull()
+    // Not an error of the turn.
+    expect(chat.messages.value.some(m => m.content.includes('Error'))).toBe(false)
+  })
+
+  it('brings the card back with a retry message and the answer when the run was BUSY', async () => {
+    const { chat } = await mountChat()
+    chat.send('publish the launch post')
+    askAndPark()
+    chat.answerHumanInput(REQUEST, '{"channel":"#launch","publish":true}')
+    handlers.onEvent({
+      type: 'error', data: 'Human input answer not recorded: the run could not record it now; send it again',
+      code: 'BUSY', requestId: REQUEST, recoverable: true, sessionId: 'busy-1', seq: 1,
+    })
+    await nextTick()
+    expect(chat.humanInputs.value.map(q => [q.requestId, q.parked, q.lastAnswer])).toEqual(
+      [[REQUEST, true, '{"channel":"#launch","publish":true}']])
+    const card = mount(HumanInputCard, { props: { question: chat.humanInputs.value[0] } })
+    expect(card.find('[data-testid="human-input-error"]').text()).toMatch(/not recorded.*Send it again/)
+    expect(card.find('[data-testid="human-input-answer"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('follows the woken run in the same reply after a reload whose replay names no run', async () => {
+    // The page sent the prompt and was reloaded while the run was parked.
+    sessionStorage.setItem('atmosphere.console.inFlightPrompt',
+      JSON.stringify({ sessionId: 's-ask', runId: 'run-1', text: 'publish the launch post', turn: 'run-1' }))
+    const { chat, wrapper } = await mountChat()
+    // The reattach replays the asking session's frames, without its run-id frame.
+    handlers.onEvent({ type: 'streaming-text', data: 'Let me ask. ', sessionId: 's-ask', seq: 2 })
+    handlers.onEvent({
+      event: 'human-input-required',
+      data: { requestId: REQUEST, questionKey: 'plan', prompt: 'Where should we publish?', jsonSchema: OBJECT, context: {}, expiresIn: 3 },
+      sessionId: 's-ask', seq: 3,
+    })
+    handlers.onEvent({ type: 'metadata', key: 'ai.run.parked', value: { requestId: REQUEST, expiresAt: new Date(Date.now() + 60_000).toISOString() }, sessionId: 's-ask', seq: 4 })
+    expect(chat.isStreaming.value).toBe(false)
+    expect(chat.answerHumanInput(REQUEST, '{"channel":"#launch","publish":true}')).toBe(true)
+    handlers.onEvent({ type: 'streaming-text', data: 'publishing to #launch', sessionId: 'run-1', seq: 5 })
+    handlers.onEvent({ type: 'complete', sessionId: 'run-1', seq: 6 })
+    await new Promise(r => setTimeout(r, 120))
+
+    expect(wrapper.findAll('p.assistant').map(p => p.text())).toEqual(['Let me ask. publishing to #launch'])
+    expect(chat.messages.value.filter(m => m.role === 'user').map(m => m.content)).toEqual(['publish the launch post'])
+    expect(sessionStorage.getItem('atmosphere.console.inFlightPrompt')).toBeNull()
+  })
+
+  it('keeps a replayed card on the parked question\'s real deadline', async () => {
+    const { chat } = await mountChat()
+    const expiresAt = new Date(Date.now() + 3_600_000).toISOString()
+    askAndPark(expiresAt)
+    // A reconnect replays the question with the expiresIn it was first asked with.
+    handlers.onEvent({
+      event: 'human-input-required',
+      data: { requestId: REQUEST, questionKey: 'plan', prompt: 'Where should we publish?', jsonSchema: OBJECT, context: {}, expiresIn: 3 },
+      sessionId: 'run-1', seq: 3,
+    })
+    expect(chat.humanInputs.value.map(q => [q.parked, q.expiresAt])).toEqual([[true, Date.parse(expiresAt)]])
   })
 })
 

@@ -147,6 +147,31 @@ class EffectJournalContractTest {
     }
 
     @Test
+    void renewExtendsOnlyTheOwnersOwnLease() {
+        var clock = new TestClock(Instant.parse("2026-01-01T00:00:00Z"));
+        var leased = new InMemoryEffectJournal(100, 100, clock);
+        assertFalse(leased.renewLease("r1", "ownerA", Duration.ofMinutes(1)),
+                "a renew never takes a free lease");
+        assertTrue(leased.claimLease("r1", "ownerA", Duration.ofMinutes(1)));
+
+        clock.advance(Duration.ofSeconds(50));
+        assertTrue(leased.renewLease("r1", "ownerA", Duration.ofMinutes(1)));
+        clock.advance(Duration.ofSeconds(50)); // past the first claim, within the renewal
+        assertFalse(leased.claimLease("r1", "ownerB", Duration.ofMinutes(1)), "the renewal extended it");
+
+        clock.advance(Duration.ofMinutes(2));
+        assertTrue(leased.renewLease("r1", "ownerA", Duration.ofMinutes(1)),
+                "an expired lease no one claimed since is still the owner's");
+
+        clock.advance(Duration.ofMinutes(2));
+        assertTrue(leased.claimLease("r1", "ownerB", Duration.ofMinutes(1)), "ownerB takes the run over");
+        assertFalse(leased.renewLease("r1", "ownerA", Duration.ofMinutes(1)));
+        leased.releaseLease("r1", "ownerB");
+        assertFalse(leased.renewLease("r1", "ownerA", Duration.ofMinutes(1)),
+                "a lease taken over and released is not ownerA's again");
+    }
+
+    @Test
     void retentionEvictsOldestTerminalButNeverNonTerminal() {
         var clock = new TestClock(Instant.parse("2026-01-01T00:00:00Z"));
         var bounded = new InMemoryEffectJournal(2, 100, clock);

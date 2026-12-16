@@ -177,6 +177,24 @@ class LongPollingRepliesTest {
     }
 
     @Test
+    void humanInputRequiredHandsTheReplySoFarOver() {
+        var uuid = newId();
+        var session = new DefaultStreamingSession("s-" + uuid, longPolling(uuid));
+
+        session.send("Let me check with you.");
+        session.emit(new AiEvent.HumanInputRequired("hin_" + "c".repeat(24), "ship", "Ship?",
+                "{\"type\":\"boolean\"}", Map.of(), 60));
+
+        assertEquals(List.of("streaming-text", "human-input-required"), kinds(take(uuid)),
+                "the run waits for the human's answer, so the frames so far cannot wait for the end");
+        assertTrue(LongPollingReplies.inFlight(uuid));
+
+        session.send("Shipped.");
+        session.complete();
+        assertEquals(List.of("streaming-text", "complete"), kinds(take(uuid)));
+    }
+
+    @Test
     void framesParkedTwiceBeforeAPollAreDeliveredTogetherInOrder() {
         var uuid = newId();
         var session = new DefaultStreamingSession("s-" + uuid, longPolling(uuid));

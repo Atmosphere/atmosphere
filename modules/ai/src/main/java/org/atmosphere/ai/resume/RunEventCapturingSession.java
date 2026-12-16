@@ -248,6 +248,14 @@ public final class RunEventCapturingSession extends DelegatingStreamingSession {
                     return;
                 }
             }
+            case AiEvent.HumanInputRequired question -> {
+                // A client that reattaches while the body waits for a human gets
+                // the question back, and can answer it (replayed while pending only).
+                position = captureEvent(event);
+                if (delegate.isClosed()) {
+                    return;
+                }
+            }
             case AiEvent.Handoff handoff -> {
                 // A reattached client is shown the handoff before the answer
                 // of the agent the turn was handed to.

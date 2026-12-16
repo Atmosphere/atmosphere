@@ -233,6 +233,41 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      */
     private final ConcurrentHashMap<String, AiStreamingSession> startedRuns = new ConcurrentHashMap<>();
 
+    /**
+     * The turns of this endpoint's runs parked on a human's question, kept so
+     * a wake on this node drives the body on into the same run: its
+     * registration, its execution handle, its {@code @Prompt} thread's slot
+     * and what its request held. One per run the application's
+     * {@link org.atmosphere.ai.resume.ParkedRuns} holds, so within its cap;
+     * each leaves when its run ends or is forgotten
+     * ({@link org.atmosphere.ai.resume.ParkDriver#forget}).
+     */
+    private final ConcurrentHashMap<String, ParkedTurn> parkedTurns = new ConcurrentHashMap<>();
+
+    /**
+     * The connections whose conversation memory was kept when they left, for
+     * the runs parked on a question that go on with it: cleared when the last
+     * of those runs ends. One per parked run at most.
+     */
+    private final java.util.Set<String> keptMemory = ConcurrentHashMap.newKeySet();
+
+    /**
+     * The parked runs whose wake or restore drive ended here, still held until
+     * their wakes let them go: they use their conversation memory no more. One
+     * per parked run at most, each removed once its drive's end is handed on.
+     * Read and written under {@link #keptMemoryLock}.
+     */
+    private final java.util.Set<String> endedParkedRuns = new java.util.HashSet<>();
+
+    /**
+     * Decides, one at a time, whether a conversation memory still has a
+     * parked run going on with it: kept for it, or cleared.
+     */
+    private final Object keptMemoryLock = new Object();
+
+    /** What drives this endpoint's parked runs on again ({@link EndpointParkDriver}). */
+    private final org.atmosphere.ai.resume.ParkDriver parkDriver = new EndpointParkDriver();
+
     /** Guards {@link #sweeperHeld} and {@link #destroyed}. */
     private final Object lifecycleLock = new Object();
 
@@ -1018,8 +1053,60 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                     () -> toolRegistry != null
                             ? java.util.List.copyOf(toolRegistry.allTools())
                             : java.util.List.of(),
-                    bodyRedriver);
+                    bodyRedriver, durableSteps());
+            // The runs an endpoint destroyed at this path left parked wake into the turns
+            // their drives kept, before any wake can reach this endpoint.
+            adoptLeftTurns(config);
+            // Its runs parked on a human's question are driven on here, when
+            // the application parks runs at all (its host installed park timers).
+            org.atmosphere.ai.resume.DurableRuns.of(config).registerParkDriver(pathTemplate, parkDriver);
         }
+    }
+
+    /**
+     * The steps a durable run of this endpoint can record: its {@code @Prompt}
+     * input and model turns; the tool calls and approvals of any runtime, as
+     * tools reach a turn from a registry that changes while the endpoint runs
+     * or from an interceptor, and an approval only for a tool that requires
+     * one; the LLM rounds and request seed only on the BuiltIn runtime, when
+     * its calls go through the OpenAI-compatible client, which records them;
+     * the memory writes of its model turns when it has a conversation memory;
+     * and what a turn-scoped injectable its {@code @Prompt}
+     * method receives records (a coordinator's fleet: its agent calls).
+     */
+    private java.util.Set<org.atmosphere.ai.resume.EffectKind> durableSteps() {
+        var steps = java.util.EnumSet.of(org.atmosphere.ai.resume.EffectKind.PROMPT_INPUT,
+                org.atmosphere.ai.resume.EffectKind.MODEL_TURN,
+                org.atmosphere.ai.resume.EffectKind.TOOL_CALL,
+                org.atmosphere.ai.resume.EffectKind.APPROVAL);
+        if (memory != null) {
+            steps.add(org.atmosphere.ai.resume.EffectKind.MEMORY_WRITE);
+        }
+        if (toolRegistry != null
+                && toolRegistry.getTool(org.atmosphere.ai.human.AskHumanTool.TOOL_NAME).isPresent()) {
+            // The ask_human tool records the person's answer as a step of its own.
+            steps.add(org.atmosphere.ai.resume.EffectKind.HUMAN_INPUT);
+        }
+        if (runtime instanceof org.atmosphere.ai.llm.BuiltInAgentRuntime) {
+            steps.add(org.atmosphere.ai.resume.EffectKind.LLM_ROUND);
+            steps.add(org.atmosphere.ai.resume.EffectKind.RUN_INPUT);
+        }
+        if (promptMethod != null) {
+            for (var type : promptMethod.getParameterTypes()) {
+                // Resolved as PromptMethodInvoker resolves it: by exact type, else assignable.
+                var injectable = injectables.get(type);
+                if (injectable == null) {
+                    injectable = injectables.entrySet().stream()
+                            .filter(e -> type.isAssignableFrom(e.getKey()))
+                            .map(Map.Entry::getValue)
+                            .findFirst().orElse(null);
+                }
+                if (injectable instanceof org.atmosphere.ai.TurnScoped scoped) {
+                    steps.addAll(scoped.durableSteps());
+                }
+            }
+        }
+        return steps;
     }
 
     /**
@@ -1032,6 +1119,18 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 ? resource.getAtmosphereConfig() : durableConfig;
         return config != null ? org.atmosphere.ai.resume.DurableRuns.of(config).spine()
                 : org.atmosphere.ai.resume.DurableRunSpineHolder.get();
+    }
+
+    /**
+     * The durable-run state of the application {@code resource} belongs to,
+     * else of the application this endpoint was deployed in; empty for an
+     * endpoint used with no application.
+     */
+    private java.util.Optional<org.atmosphere.ai.resume.DurableRuns> durableRuns(AtmosphereResource resource) {
+        var config = resource != null && resource.getAtmosphereConfig() != null
+                ? resource.getAtmosphereConfig() : durableConfig;
+        return config != null ? java.util.Optional.of(org.atmosphere.ai.resume.DurableRuns.of(config))
+                : java.util.Optional.empty();
     }
 
     /**
@@ -1256,6 +1355,105 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     }
 
     /**
+     * Take {@code message} as the answer of the connection {@code resource} to a
+     * question of this application's {@link org.atmosphere.ai.human.HumanInputs}:
+     * the answerer is the connection's principal ({@link #resolveRunOwner}) and
+     * its {@code ai.userRoles}. An answer refused, malformed or too large leaves
+     * the question pending, one that could not be recorded now ({@code BUSY})
+     * leaves it pending to be sent again, and one to a question that ended
+     * already ({@code ALREADY_ANSWERED}) is not recorded: each is answered on
+     * the connection with {@link #humanInputErrorFrame}. An unknown id is
+     * logged and dropped.
+     *
+     * @return {@code false}, with nothing resolved, when the connection's request
+     * can no longer be read (a long-polling poll that returned after the answer
+     * resolved to it): the caller waits for the client's next connection, as
+     * for a prompt ({@link #dispatchPrompt(AtmosphereResource, String)})
+     */
+    private boolean answerHumanInput(AtmosphereResource resource, String message) {
+        org.atmosphere.ai.human.HumanInputs.Answerer answerer;
+        try {
+            answerer = new org.atmosphere.ai.human.HumanInputs.Answerer(resolveRunOwner(resource),
+                    resource.uuid(), org.atmosphere.ai.tool.ToolExecutionHelper.extractCallerSet(
+                            resource, "ai.userRoles"));
+        } catch (IllegalStateException e) {
+            logger.debug("Human input answer on {}: its request can no longer be read; handed to the next "
+                    + "connection", resource.uuid(), e);
+            return false;
+        }
+        var inputs = org.atmosphere.ai.human.HumanInputs.of(resource.getAtmosphereConfig());
+        var requestId = org.atmosphere.ai.human.HumanInputs.requestIdOf(message).orElse(null);
+        // The run parked on the question, read before the answer ends it.
+        var parkedRun = inputs.parkedRunOf(requestId);
+        var outcome = inputs.answer(message, answerer);
+        var reason = switch (outcome) {
+            case REFUSED -> "Human input answer refused: not authorized to answer this question";
+            case MALFORMED -> "Human input answer refused: it does not read as the expected answer";
+            case TOO_LARGE -> "Human input answer refused: it is larger than "
+                    + org.atmosphere.ai.human.HumanInputs.MAX_ANSWER_BYTES + " bytes";
+            case ALREADY_ANSWERED -> "Human input answer not recorded: the question was answered or expired already";
+            case BUSY -> "Human input answer not recorded: the run could not record it now; send it again";
+            case ACCEPTED, UNKNOWN, NOT_HUMAN_INPUT -> null;
+        };
+        if (reason == null) {
+            logger.debug("Human input answer on {}: {}", resource.uuid(), outcome);
+            if (outcome == org.atmosphere.ai.human.HumanInputs.AnswerOutcome.ACCEPTED && parkedRun.isPresent()) {
+                followWokenRun(resource, parkedRun.get());
+            }
+            return true;
+        }
+        try {
+            resource.write(humanInputErrorFrame(UUID.randomUUID().toString(), requestId, outcome.name(), reason));
+        } catch (RuntimeException e) {
+            logger.warn("Could not tell {} its human input answer was refused: {}", resource.uuid(), e.toString());
+        }
+        return true;
+    }
+
+    /**
+     * The owner of a parked run answered its question on {@code resource}:
+     * the connection follows the run as it is woken, as a reattach by its id
+     * does. A reviewer who answered is not attached: the right to answer is
+     * not the right to read the run ({@code reattachPrompt} checks the owner).
+     */
+    private void followWokenRun(AtmosphereResource resource, String runId) {
+        try {
+            var registry = runRegistry(resource);
+            registry.lookupReplayable(runId).ifPresent(run -> org.atmosphere.ai.resume.RunReattachSupport
+                    .reattachPrompt(org.atmosphere.ai.RunScopedResource.connection(resource), registry, run));
+        } catch (RuntimeException e) {
+            logger.debug("Connection {} could not follow woken run {}", resource.uuid(), runId, e);
+        }
+    }
+
+    /**
+     * The error frame a human-input answer that was not recorded (refused,
+     * malformed, oversized, sent while the run could not record it, or to a
+     * question that ended already) is answered with on the answerer's own
+     * connection: a session of its own ({@code seq} 1, as
+     * {@link #webSocketRefusalFrame}), so it never ends the run that asked.
+     * {@code code} is the
+     * {@link org.atmosphere.ai.human.HumanInputs.AnswerOutcome} name and
+     * {@code requestId} the question's id; neither carries the answer.
+     */
+    static String humanInputErrorFrame(String sessionId, String requestId, String code, String message) {
+        var frame = new java.util.LinkedHashMap<String, Object>();
+        frame.put("type", "error");
+        frame.put("data", message);
+        frame.put("code", code);
+        if (requestId != null) {
+            frame.put("requestId", requestId);
+        }
+        frame.put("recoverable", true);
+        frame.put("sessionId", sessionId);
+        frame.put("seq", 1);
+        return HUMAN_INPUT_JSON.writeValueAsString(frame);
+    }
+
+    private static final tools.jackson.databind.ObjectMapper HUMAN_INPUT_JSON =
+            tools.jackson.databind.json.JsonMapper.builder().build();
+
+    /**
      * Runs {@code userMessage} as a prompt of {@code resource}, the one
      * connection that sent it: an approval answer is routed to its pending
      * approval, anything else starts a streaming session and dispatches the
@@ -1288,6 +1486,12 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         // same socket) and only short-circuits on RESOLVED; a stale/unknown ID
         // in one overlapping session is not allowed to swallow the message
         // before a sibling session that owns it gets a turn.
+        // A human's answer to a question a @Prompt body asked (HumanDesk): routed
+        // to the application's pending questions, never to a tool approval, the
+        // cluster relay or a @Prompt method, whatever becomes of it.
+        if (org.atmosphere.ai.human.HumanInputs.isHumanInputMessage(userMessage)) {
+            return answerHumanInput(resource, userMessage);
+        }
         if (ApprovalRegistry.isApprovalMessage(userMessage)) {
             if (AiStreamingSession.tryResolveApprovalForResource(resource.uuid(), userMessage)) {
                 logger.debug("Approval response routed for resource {}", resource.uuid());
@@ -1386,7 +1590,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         }
 
         return startRun(new TurnStart(resource, run, connection, promptText, multiModal, roomBroadcast,
-                runUserId, businessMdc, clientRunId, firstDrive(resource, runUserId), null, null, null, null));
+                runUserId, businessMdc, clientRunId, firstDrive(resource, runUserId), null, null, null, null,
+                null, null, false));
     }
 
     /** This endpoint's {@link org.atmosphere.ai.resume.PromptRedriver}: {@link #redrive}. */
@@ -1398,6 +1603,213 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         public Outcome redrive(org.atmosphere.ai.resume.EffectRecord.PromptSeed seed, StreamingSession session,
                                AtmosphereResource resource) {
             return AiEndpointHandler.this.redrive(seed, session, resource);
+        }
+    }
+
+    /**
+     * Drives the {@code @Prompt} body of this endpoint's runs parked on a
+     * human's question again, with no client: once a question ended (its
+     * answer, its deadline) into the run its first drive registered here,
+     * muted until the body reaches that question; after a restart into a
+     * fresh run, so the body parks again on its question. The drive runs as a
+     * prompt dispatched now does — the endpoint's sessions, memory, guardrails,
+     * interceptors and timeout, the application's AI environment — over a
+     * resource with no connection behind it ({@link DetachedRunResource}).
+     */
+    private final class EndpointParkDriver implements org.atmosphere.ai.resume.ParkDriver {
+
+        @Override
+        public boolean drive(org.atmosphere.ai.resume.DurableRunContext context,
+                             org.atmosphere.ai.resume.EffectRecord.PromptSeed seed, String requestId,
+                             boolean restore, java.util.function.Consumer<DriveEnd> ended) {
+            return driveParked(context, seed, requestId, restore, ended);
+        }
+
+        @Override
+        public boolean drivenElsewhere(String runId, boolean restore) {
+            // A wake (restore = false) is of a run parked on this path, held here since: a run by
+            // its id registered here with no turn kept is the registration its drive left as it
+            // parked, under an endpoint at this path destroyed since, never a live drive.
+            return restore && runRegistry(null).lookup(runId).isPresent();
+        }
+
+        @Override
+        public void forget(String runId) {
+            var turn = parkedTurns.remove(runId);
+            if (turn != null) {
+                releaseKeptMemory(runId, turn.memoryKey(), turn.restored());
+            }
+        }
+    }
+
+    /** {@link EndpointParkDriver#drive}. */
+    private boolean driveParked(org.atmosphere.ai.resume.DurableRunContext context,
+                                org.atmosphere.ai.resume.EffectRecord.PromptSeed seed, String requestId,
+                                boolean restore,
+                                java.util.function.Consumer<org.atmosphere.ai.resume.ParkDriver.DriveEnd> ended) {
+        var config = durableConfig;
+        if (config == null || destroyed) {
+            return false;
+        }
+        var runId = context.runId();
+        var adopt = restore ? null : parkedTurns.get(runId);
+        var registered = adopt == null ? runRegistry(null).lookup(runId).orElse(null) : null;
+        if (registered != null) {
+            if (restore) {
+                // A run by that id is live here with no turn kept for it: not this drive's.
+                logger.warn("Durable run {}: registered here with no parked turn; not driven again", runId);
+                return false;
+            }
+            // Its wake: the registration its drive left as it parked, under an endpoint at this
+            // path destroyed since (EndpointParkDriver#drivenElsewhere), whose turn was not left
+            // to this one (that endpoint was driving the run as it was destroyed). The run is
+            // driven into a registration of this endpoint's, as a run parked before a restart
+            // is; the one left is let go of without ending the run.
+            logger.info("Durable run {}: parked under an endpoint destroyed since; driven on by this one", runId);
+            runRegistry(null).release(registered);
+        }
+        var memoryKey = seed.memoryKey() != null ? seed.memoryKey()
+                : adopt != null ? adopt.memoryKey() : null;
+        java.util.Map<String, Object> attributes;
+        if (adopt != null) {
+            attributes = new java.util.HashMap<>(adopt.attributes());
+        } else {
+            // After a restart only what the run's journal holds is known: its
+            // principal and conversation. Its roles are not replayed.
+            attributes = new java.util.HashMap<>();
+            attributes.put("ai.userId", context.userId());
+            if (seed.conversationId() != null) {
+                attributes.put("ai.conversationId", seed.conversationId());
+            }
+        }
+        attributes.put(DetachedRunResource.DETACHED_ATTRIBUTE, Boolean.TRUE);
+        AtmosphereResource resource;
+        try {
+            resource = DetachedRunResource.create(config, runId, pathTemplate, attributes);
+        } catch (RuntimeException e) {
+            logger.warn("Durable run {}: no resource could be made to drive its body again ({})", runId,
+                    e.toString(), e);
+            return false;
+        }
+        var spine = org.atmosphere.ai.resume.DurableRuns.of(config).spine();
+        var once = new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.function.Consumer<org.atmosphere.ai.resume.ParkDriver.DriveEnd> end = how -> {
+            if (once.compareAndSet(false, true)) {
+                ended.accept(how);
+            }
+        };
+        var durability = new TurnDurability() {
+            @Override
+            public java.util.Optional<org.atmosphere.ai.resume.DurableRunContext> begin(String id) {
+                return java.util.Optional.of(context);
+            }
+
+            @Override
+            public void end(org.atmosphere.ai.resume.DurableRunContext c, boolean success) {
+                try {
+                    spine.completeDrive(c, success);
+                } finally {
+                    try {
+                        parkedRunEnded(runId, memoryKey, adopt == null || adopt.restored());
+                        end.accept(success ? org.atmosphere.ai.resume.ParkDriver.DriveEnd.COMPLETED
+                                : org.atmosphere.ai.resume.ParkDriver.DriveEnd.FAILED);
+                    } finally {
+                        // Its hold is gone now (or was never this drive's to end).
+                        synchronized (keptMemoryLock) {
+                            endedParkedRuns.remove(runId);
+                        }
+                    }
+                }
+            }
+
+            @Override
+            public void notBegun() {
+                end(context, false);
+            }
+
+            @Override
+            public boolean canPark() {
+                return true;
+            }
+
+            @Override
+            public void park(org.atmosphere.ai.resume.DurableRunContext c) {
+                try {
+                    spine.releaseDrive(c);
+                } finally {
+                    end.accept(org.atmosphere.ai.resume.ParkDriver.DriveEnd.PARKED);
+                }
+            }
+        };
+        final java.util.Map<String, String> businessMdc;
+        try {
+            businessMdc = snapshotBusinessMdc(resource);
+        } catch (IllegalStateException e) {
+            logger.debug("Durable run {}: its request could not be read", runId, e);
+            return false;
+        }
+        var message = seed.message() != null ? seed.message() : "";
+        logger.info("Durable run {}: invoking its @Prompt body again, {}", runId,
+                adopt != null ? "its question ended" : "parked before this node started");
+        try {
+            return startRun(new TurnStart(resource, org.atmosphere.ai.RunScopedResource.of(resource),
+                    org.atmosphere.ai.RunScopedResource.connection(resource), message,
+                    new org.atmosphere.ai.MultiModalInput.Decoded(message, List.of()), false, context.userId(),
+                    businessMdc, null, durability, runId, new ParkedRunLeaf(runId), memoryKey,
+                    seed.conversationId(), adopt, adopt != null ? requestId : null, true));
+        } catch (RuntimeException | Error e) {
+            // startRun ended the run it registered; the drive did not begin.
+            logger.warn("Durable run {}: its body could not be driven again", runId, e);
+            if (once.get()) {
+                return true;
+            }
+            spine.releaseDrive(context);
+            return false;
+        }
+    }
+
+    /**
+     * A parked run's wake or restore drive finished the run: its kept turn
+     * goes, and the conversation memory its body used is cleared when the
+     * connection it was kept for left (or, after a restart, when no
+     * connection by that id is here), unless another parked run goes on with
+     * it.
+     */
+    private void parkedRunEnded(String runId, String memoryKey, boolean restored) {
+        parkedTurns.remove(runId);
+        synchronized (keptMemoryLock) {
+            endedParkedRuns.add(runId);
+        }
+        releaseKeptMemory(runId, memoryKey, restored);
+    }
+
+    /**
+     * The run {@code runId}, which used the conversation memory
+     * {@code memoryKey}, ended: that memory is cleared when it was kept for
+     * the runs of a connection that left (or, for a {@code restored} run,
+     * when no connection by that id is here) and no other run held here goes
+     * on with it. A run that shares it clears it when it ends in turn.
+     */
+    private void releaseKeptMemory(String runId, String memoryKey, boolean restored) {
+        if (memoryKey == null || memory == null) {
+            return;
+        }
+        var config = durableConfig;
+        boolean gone;
+        synchronized (keptMemoryLock) {
+            if (parkedRunGoesOnWith(memoryKey, runId)) {
+                logger.debug("Conversation memory {} kept: another parked run goes on with it", memoryKey);
+                return;
+            }
+            gone = keptMemory.remove(memoryKey)
+                    || (restored && config != null && config.resourcesFactory().findResource(memoryKey).isEmpty());
+        }
+        if (gone) {
+            try {
+                memory.clear(memoryKey);
+            } catch (RuntimeException e) {
+                logger.warn("Conversation memory {} could not be cleared ({})", memoryKey, e.toString());
+            }
         }
     }
 
@@ -1499,7 +1911,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 org.atmosphere.ai.RunScopedResource.connection(resource), message,
                 new org.atmosphere.ai.MultiModalInput.Decoded(message, List.of()), false, context.userId(),
                 businessMdc, null, durability, context.runId(), session, seed.memoryKey(),
-                seed.conversationId()))) {
+                seed.conversationId(), null, null, false))) {
             // Only a run by that id registered here already stops a resumed run starting.
             var already = registered.get();
             return already != null ? already : org.atmosphere.ai.resume.PromptRedriver.Outcome.RUNNING;
@@ -1525,6 +1937,16 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             @Override
             public void end(org.atmosphere.ai.resume.DurableRunContext context, boolean success) {
                 spine.completeDrive(context, success);
+            }
+
+            @Override
+            public boolean canPark() {
+                return true;
+            }
+
+            @Override
+            public void park(org.atmosphere.ai.resume.DurableRunContext context) {
+                spine.releaseDrive(context);
             }
         };
     }
@@ -1553,6 +1975,23 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
          */
         default void registeredAlready(boolean running) {
         }
+
+        /**
+         * Whether the drive may park on a human's question that outlives its
+         * turn: a first drive may, a crash-resume re-drive may not.
+         */
+        default boolean canPark() {
+            return false;
+        }
+
+        /**
+         * End the drive begun by {@link #begin} that parked: its lease is
+         * given back and the run is not finished. A drive that cannot park
+         * ends failed.
+         */
+        default void park(org.atmosphere.ai.resume.DurableRunContext context) {
+            end(context, false);
+        }
     }
 
     /**
@@ -1569,7 +2008,85 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                              String promptText, org.atmosphere.ai.MultiModalInput.Decoded multiModal,
                              boolean roomBroadcast, String runUserId, java.util.Map<String, String> businessMdc,
                              String clientRunId, TurnDurability durability, String resumedRunId,
-                             StreamingSession leaf, String memoryKey, String conversationId) {
+                             StreamingSession leaf, String memoryKey, String conversationId,
+                             ParkedTurn adopt, String muteUntilAnswered, boolean detached) {
+    }
+
+    /**
+     * The turns of the runs parked under an endpoint destroyed at a path, left
+     * in its application's properties for the endpoint deployed next there
+     * ({@link #leaveTurns}, {@link #adoptLeftTurns}). At most as many as the
+     * application holds parked runs.
+     */
+    private record LeftTurns(java.util.Map<String, ParkedTurn> turns) {
+    }
+
+    /** The application property an endpoint at {@code path} leaves its parked runs' turns under. */
+    private static String leftTurnsProperty(String path) {
+        return AiEndpointHandler.class.getName() + ".parkedTurns:" + path;
+    }
+
+    /**
+     * This endpoint is destroyed: the turns of its parked runs that no drive
+     * of it is driving now are left to the endpoint deployed next at its path,
+     * with any left there before.
+     */
+    private void leaveTurns(AtmosphereConfig config) {
+        var left = new java.util.HashMap<String, ParkedTurn>();
+        for (var parked : parkedTurns.entrySet()) {
+            if (!startedRuns.containsKey(parked.getKey())) {
+                left.put(parked.getKey(), parked.getValue());
+            }
+        }
+        var key = leftTurnsProperty(pathTemplate);
+        if (config.properties().get(key) instanceof LeftTurns earlier) {
+            earlier.turns().forEach(left::putIfAbsent);
+        }
+        if (left.isEmpty()) {
+            config.properties().remove(key);
+        } else {
+            config.properties().put(key, new LeftTurns(java.util.Map.copyOf(left)));
+        }
+    }
+
+    /**
+     * Take the turns an endpoint destroyed at this path left
+     * ({@link #leaveTurns}): those of the runs the application still holds
+     * parked are kept here, so their wake goes on in the registration, replay
+     * buffer and execution handle their first drive made, which their
+     * clients follow.
+     */
+    private void adoptLeftTurns(AtmosphereConfig config) {
+        if (!(config.properties().remove(leftTurnsProperty(pathTemplate)) instanceof LeftTurns left)) {
+            return;
+        }
+        var parked = org.atmosphere.ai.resume.DurableRuns.of(config).parkedRuns();
+        left.turns().forEach((runId, turn) -> {
+            if (parked.holds(runId)) {
+                parkedTurns.put(runId, turn);
+            }
+        });
+    }
+
+    /**
+     * The turn of a run that parked on a human's question, kept for its wake
+     * on this node ({@link #parkedTurns}): the run's registration and
+     * execution handle, which the wake drive goes on with, the slot of its
+     * {@code @Prompt} thread, which a cancel of the run interrupts, the
+     * attributes its request held (no connection, no roles), its
+     * conversation memory key, and whether the run was restored on this node
+     * (its first drive ran before a restart, or on another node), so its
+     * memory is cleared at its end when no connection by that key is here.
+     */
+    private record ParkedTurn(org.atmosphere.ai.resume.AgentResumeHandle handle,
+                              org.atmosphere.ai.ExecutionHandle.Settable execution,
+                              java.util.concurrent.atomic.AtomicReference<Thread> promptThread,
+                              java.util.Map<String, Object> attributes, String memoryKey, boolean restored) {
+
+        /** Whether the drive {@code turn} runs is of a run restored on this node. */
+        static boolean restored(TurnStart turn) {
+            return turn.detached() && (turn.adopt() == null || turn.adopt().restored());
+        }
     }
 
     /**
@@ -1605,7 +2122,11 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 : clientRunId != null ? clientRunId : java.util.UUID.randomUUID().toString();
         // A room's run id reaches every member with the reply: the buffer knows
         // its room, so only the prompter's own reattach holds its grace off.
-        var replayBuffer = roomBroadcast
+        // A parked run woken on this node goes on in the run its first drive
+        // registered: its buffer, its handle, the slot of its @Prompt thread.
+        final var adopt = turn.adopt();
+        var replayBuffer = adopt != null ? adopt.handle().replayBuffer()
+                : roomBroadcast
                 ? org.atmosphere.ai.resume.RunEventReplayBuffer.forRoomRun(runId,
                         resource.getAtmosphereConfig(), roomIdOf(resource))
                 : org.atmosphere.ai.resume.RunEventReplayBuffer.forRun(runId,
@@ -1622,17 +2143,23 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         // end. Cancelling the handle via RunRegistry (or admin plane) must
         // actually interrupt the @Prompt virtual thread; we close over
         // promptThreadRef after it's started below.
-        var promptThreadRef = new java.util.concurrent.atomic.AtomicReference<Thread>();
-        var runExecutionHandle = new org.atmosphere.ai.ExecutionHandle.Settable(() -> {
-            var t = promptThreadRef.get();
-            if (t != null) {
-                t.interrupt();
-            }
-        });
-        recordConnectionOwner(run);
+        var promptThreadRef = adopt != null ? adopt.promptThread()
+                : new java.util.concurrent.atomic.AtomicReference<Thread>();
+        var runExecutionHandle = adopt != null ? adopt.execution()
+                : new org.atmosphere.ai.ExecutionHandle.Settable(() -> {
+                    var t = promptThreadRef.get();
+                    if (t != null) {
+                        t.interrupt();
+                    }
+                });
+        if (!turn.detached()) {
+            recordConnectionOwner(run);
+        }
         var registry = runRegistry(resource);
         final org.atmosphere.ai.resume.AgentResumeHandle handle;
-        if (turn.resumedRunId() != null) {
+        if (adopt != null) {
+            handle = adopt.handle();
+        } else if (turn.resumedRunId() != null) {
             handle = registry.registerIfAbsent(
                     pathTemplate, runUserId, resource.uuid(), runExecutionHandle, replayBuffer, runId);
             if (handle == null) {
@@ -1641,7 +2168,10 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 // is its own. The client follows that run instead.
                 logger.info("Run {} is registered meanwhile; its @Prompt body is not invoked again", runId);
                 var known = registry.lookupReplayable(runId);
-                known.ifPresent(k -> promptOfKnownRun(resource, k));
+                if (!turn.detached()) {
+                    // A drive with no connection has nobody to point at that run.
+                    known.ifPresent(k -> promptOfKnownRun(resource, k));
+                }
                 turn.durability().registeredAlready(known.isPresent() && !known.get().isDone());
                 return false;
             }
@@ -1660,10 +2190,14 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         }
         // A handoff's run: the run that handed the turn off records it, so a
         // client reattaching to that run by its id follows the turn here.
+        final boolean handedOffHere;
         if (run.getRequest() != null
                 && run.getRequest().getAttribute(org.atmosphere.ai.resume.RunReattachSupport.HANDOFF_FROM_ATTRIBUTE)
                 instanceof String from) {
+            handedOffHere = true;
             registry.lookupReplayable(from).ifPresent(parent -> parent.replayBuffer().handedOffTo(handle.runId()));
+        } else {
+            handedOffHere = false;
         }
         // The run's sessions; a failure building them ends the run registered above.
         final org.atmosphere.ai.resume.RunEventCapturingSession capturing;
@@ -1714,12 +2248,27 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             if (turn.conversationId() != null) {
                 session.setConversationId(turn.conversationId());
             }
+            // Who may answer what the turn asks a human (HumanDesk): the run's owner.
+            session.setRunPrincipal(runUserId);
+            if (turn.muteUntilAnswered() != null) {
+                // Woken by an answer: what the body sent before the question, its
+                // run's client has already; it is not sent twice.
+                session.muteUntilAnswered(turn.muteUntilAnswered());
+            }
             AiStreamingSession.registerActive(session);
         } catch (RuntimeException | Error e) {
             runExecutionHandle.completeExceptionally(e);
             throw e;
         }
 
+        if (adopt != null) {
+            // Its question was answered: a reattaching client is no longer shown it.
+            replayBuffer.parkedOn(null);
+        }
+        if (turn.detached()) {
+            // No connection serves the run: its session leaves the live sessions with the run's end.
+            replayBuffer.whenTerminated().whenComplete((end, failure) -> AiStreamingSession.removeActiveSession(session));
+        }
         // The session's sweep and detach look the run up where it was registered.
         session.setRunId(handle.runId(), registry);
         // The endpoint's destroy reaches the run while it goes on.
@@ -1801,12 +2350,31 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                             var from = org.atmosphere.ai.RoomMemberIds.of(resource.uuid());
                             session.setPromptEcho(promptText, text -> capturing.sendPrompt(text, from));
                         }
+                        // A drive that may park (a first drive, or a parked run's wake or
+                        // restore drive) whose body this dispatches itself, outside a
+                        // room and not handed off to, may park on a question that
+                        // outlives its turn; the desk checks the rest at the question.
+                        if (!roomBroadcast && !handedOffHere && turn.durability().canPark()
+                                && durableScope.get().isPresent()) {
+                            var memoryKey = turn.memoryKey() != null ? turn.memoryKey() : run.uuid();
+                            var parkedRunId = handle.runId();
+                            durableRuns(resource).ifPresent(runs -> session.allowParking(
+                                    new org.atmosphere.ai.resume.ParkSite(runs, pathTemplate, memoryKey, () -> {
+                                        startedRuns.remove(parkedRunId, session);
+                                        org.atmosphere.ai.resume.RunDisconnectGrace.withdraw(parkedRunId);
+                                    })));
+                        }
                         invokePrompt(promptText, session, run);
                     } else {
                         session.stream(promptText);
                     }
-                    durableSuccess[0] = true;
-                    leftOpen[0] = endRunWithItsSession(session, replayBuffer, runExecutionHandle, registry, handle);
+                    // A body that swallowed its park returns into a run that is
+                    // parked: it neither succeeds nor ends here.
+                    if (!session.isParked()) {
+                        durableSuccess[0] = true;
+                        leftOpen[0] = endRunWithItsSession(session, replayBuffer, runExecutionHandle, registry,
+                                handle);
+                    }
                 } catch (Throwable t) {
                     // Throwable, not Exception: an Error the @Prompt path throws
                     // without reflection wrapping it must end the run too, or its
@@ -1815,6 +2383,15 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                     if (t instanceof java.lang.reflect.InvocationTargetException ite
                             && ite.getCause() != null) {
                         cause = ite.getCause();
+                    }
+                    if (session.isParked()) {
+                        // The run parked on a question: its unwind is not a failure.
+                        // No error frame, the handle stays open; only an Error other
+                        // than the park signal goes on up.
+                        if (cause instanceof Error err && !(err instanceof org.atmosphere.ai.human.HumanInputParked)) {
+                            throw err;
+                        }
+                        return;
                     }
                     logger.error("Error invoking @Prompt method", cause);
                     // Route the terminal error through the session, whose capture
@@ -1835,7 +2412,14 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                         throw err;
                     }
                 } finally {
-                    if (durableScope.get().isEmpty()) {
+                    var parkedOn = durableScope.get().flatMap(org.atmosphere.ai.resume.DurableRunContext::parkTicket);
+                    if (parkedOn.isPresent()) {
+                        // Checked first: a parked run is neither ended nor left open.
+                        finishParkedDrive(parkedOn.get(), turn.durability(), session, durableScope.get().get(),
+                                resource, new ParkedTurn(handle, runExecutionHandle, promptThreadRef,
+                                        parkedAttributes(run), turn.memoryKey() != null ? turn.memoryKey()
+                                        : run.uuid(), ParkedTurn.restored(turn)));
+                    } else if (durableScope.get().isEmpty()) {
                         turn.durability().notBegun();
                     } else if (leftOpen[0]) {
                         durableScope.get().ifPresent(c -> replayBuffer.whenTerminated().whenComplete((end, failure) ->
@@ -1871,7 +2455,11 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         if (suspendTimeout > 0) {
             Thread.startVirtualThread(() -> {
                 try {
-                    if (!promptThread.join(Duration.ofMillis(suspendTimeout))) {
+                    if (!promptThread.join(Duration.ofMillis(suspendTimeout))
+                            && !watchParkedDrive(promptThread, handle.runId(), durableScope, turn.durability(),
+                                    session, resource, new ParkedTurn(handle, runExecutionHandle, promptThreadRef,
+                                            parkedAttributes(run), turn.memoryKey() != null ? turn.memoryKey()
+                                            : run.uuid(), ParkedTurn.restored(turn)))) {
                         logger.warn("@Prompt method timed out after {}ms for client {}",
                                 suspendTimeout, resource.uuid());
                         var timeout = new TimeoutException(
@@ -2012,6 +2600,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                             resource.uuid(), e.getMessage());
                 }
             }
+            // The built-in ask_human tool asks through this turn's desk.
+            org.atmosphere.ai.human.AskHumanTool.bindTurn(toolScope, session);
             session.setInjectables(toolScope);
         }
 
@@ -2118,6 +2708,113 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         spine.recordPromptInput(context, new org.atmosphere.ai.resume.EffectRecord.PromptSeed(
                 promptText, run.uuid(), conversationId(run), runUserId, pathTemplate, model,
                 org.atmosphere.ai.resume.EffectKeys.sha256Hex(toolNames)));
+    }
+
+    /** How long the watchdog waits for the thread of a parked run to unwind, before and after interrupting it. */
+    static final Duration PARK_UNWIND_WAIT = Duration.ofSeconds(5);
+
+    /**
+     * End the drive of a run that parked on a human's question, once: from
+     * its {@code @Prompt} thread as it unwinds, or from the watchdog when a
+     * body that swallowed the park keeps that thread busy. The run's scope
+     * leaves its session, the drive's lease is given back without finishing
+     * the run, and the run is parked in its application's
+     * {@link org.atmosphere.ai.resume.ParkedRuns}. Its registration stays, its
+     * handle not done and its buffer open: a client reattaching by its id finds
+     * it, and a crash-resume does not take it for a crashed run.
+     */
+    private void finishParkedDrive(org.atmosphere.ai.resume.ParkTicket ticket, TurnDurability durability,
+                                   AiStreamingSession session, org.atmosphere.ai.resume.DurableRunContext context,
+                                   AtmosphereResource resource, ParkedTurn turn) {
+        ticket.finishOnce(() -> {
+            var runId = ticket.runId();
+            session.removeInjectable(org.atmosphere.ai.resume.DurableRunContext.class);
+            // Kept before the run reads as parked: its wake goes on with this turn.
+            parkedTurns.put(runId, turn);
+            turn.handle().replayBuffer().parkedOn(ticket.requestId());
+            try {
+                durability.park(context);
+            } catch (RuntimeException e) {
+                logger.warn("Durable run {}: the lease of its parked drive could not be given back ({}); it "
+                        + "lapses", runId, e.toString(), e);
+            }
+            var runs = durableRuns(resource);
+            if (runs.isPresent() && runs.get().parkedRuns().parked(runId)) {
+                // Its question ended while it parked: it wakes now.
+                logger.debug("Durable run {}: its question ended while it parked; woken", runId);
+                runs.get().parkWakes().wake(runId);
+            } else if (runs.isEmpty() || !runs.get().parkedRuns().holds(runId)) {
+                // Nothing holds the run here any more (its application shut down meanwhile).
+                parkedTurns.remove(runId, turn);
+            }
+            logger.debug("Durable run {}: parked drive ended, lease given back", runId);
+        });
+    }
+
+    /**
+     * What a parked run's request held that its later drives read, with no
+     * connection behind it: the attributes of the run's view that are plain
+     * values (text, numbers, flags), never the caller's roles
+     * ({@code ai.userRoles}), which a drive with no caller does not replay,
+     * so a role check in it fails closed.
+     */
+    private static java.util.Map<String, Object> parkedAttributes(AtmosphereResource run) {
+        var kept = new java.util.HashMap<String, Object>();
+        try {
+            var request = run != null ? run.getRequest() : null;
+            if (request != null) {
+                for (var names = request.getAttributeNames(); names.hasMoreElements(); ) {
+                    var name = names.nextElement();
+                    var value = request.getAttribute(name);
+                    if (!"ai.userRoles".equals(name) && (value instanceof String || value instanceof Number
+                            || value instanceof Boolean)) {
+                        kept.put(name, value);
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            logger.debug("The request of a parked run could not be read", e);
+        }
+        return java.util.Map.copyOf(kept);
+    }
+
+    /**
+     * The watchdog of a run whose turn outlived its timeout: when the run is
+     * parking or parked, its thread is given time to unwind, then interrupted,
+     * then the park is finished here should a body that swallowed it keep the
+     * thread busy (the latch keeps that thread from reaching the run). The
+     * run's buffer gets no frame: it is not over.
+     *
+     * @return whether the run was parking or parked, so the timeout does not apply
+     */
+    private boolean watchParkedDrive(Thread promptThread, String runId,
+                                     java.util.concurrent.atomic.AtomicReference<
+                                             java.util.Optional<org.atmosphere.ai.resume.DurableRunContext>> scope,
+                                     TurnDurability durability, AiStreamingSession session,
+                                     AtmosphereResource resource, ParkedTurn turn) throws InterruptedException {
+        var parkedRuns = durableRuns(resource).map(org.atmosphere.ai.resume.DurableRuns::parkedRuns);
+        var state = parkedRuns.flatMap(p -> p.state(runId));
+        if (state.isEmpty() || (state.get() != org.atmosphere.ai.resume.ParkedRuns.State.PARKING
+                && state.get() != org.atmosphere.ai.resume.ParkedRuns.State.PARKED)) {
+            return false;
+        }
+        if (!promptThread.join(PARK_UNWIND_WAIT)) {
+            promptThread.interrupt();
+            promptThread.join(PARK_UNWIND_WAIT);
+        }
+        var context = scope.get();
+        var ticket = context.flatMap(org.atmosphere.ai.resume.DurableRunContext::parkTicket);
+        if (ticket.isEmpty()) {
+            // It did not park after all (its question waits live): the timeout applies,
+            // unless the thread ended meanwhile.
+            return !promptThread.isAlive();
+        }
+        if (promptThread.isAlive()) {
+            logger.error("Durable run {}: its @Prompt body ignored the park and still runs; its drive is ended "
+                    + "here, what the body does is dropped", runId);
+            finishParkedDrive(ticket.get(), durability, session, context.get(), resource, turn);
+        }
+        return true;
     }
 
     /**
@@ -2504,10 +3201,35 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         }
     }
 
+    /**
+     * Whether a run held parked here, other than {@code except} and than the
+     * runs whose drive ended already, goes on with the conversation memory
+     * {@code memoryKey}. Called under {@link #keptMemoryLock}.
+     */
+    private boolean parkedRunGoesOnWith(String memoryKey, String except) {
+        return durableRuns(null).map(runs -> runs.parkedRuns().list().stream()
+                .anyMatch(run -> memoryKey.equals(run.memoryKey()) && !run.runId().equals(except)
+                        && !endedParkedRuns.contains(run.runId())))
+                .orElse(false);
+    }
+
     /** Release the conversation memory and tape state of a connection that went away. */
     private void releaseConnectionState(String uuid) {
         if (memory != null) {
-            memory.clear(uuid);
+            // A run parked on a question keeps the conversation it will go on
+            // with; its memory is cleared when the last such run ends.
+            boolean kept;
+            synchronized (keptMemoryLock) {
+                kept = parkedRunGoesOnWith(uuid, null);
+                if (kept) {
+                    keptMemory.add(uuid);
+                }
+            }
+            if (kept) {
+                logger.debug("Conversation memory of {} kept: a parked run of it goes on with it", uuid);
+            } else {
+                memory.clear(uuid);
+            }
         }
         // Session tape: cancel-mark every open taped run of this resource.
         // atmosphere.js reconnects under the uuid it holds, so this runs only
@@ -2576,6 +3298,11 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 endRunOnDestroy(run.getValue());
             }
         }
+        // A run still waiting for a human (HumanDesk) can no longer be answered
+        // through this endpoint: its questions are withdrawn, not declined.
+        for (var session : List.copyOf(startedRuns.values())) {
+            session.withdrawHumanWaits(org.atmosphere.ai.RunCancelledException.Reason.OPERATOR);
+        }
         if (release) {
             StreamingSessionSweeper.release();
             org.atmosphere.ai.resume.RunDisconnectGrace.release();
@@ -2584,6 +3311,18 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         var deployedIn = durableConfig;
         if (deployedIn != null) {
             org.atmosphere.ai.resume.DurableRuns.of(deployedIn).removeEndpoint(pathTemplate, runtime);
+            org.atmosphere.ai.resume.DurableRuns.of(deployedIn).removeParkDriver(pathTemplate, parkDriver);
+        }
+        // A run parked here stays parked in its journal, and registered: a client reattaching
+        // still finds its question, and the run can still be ended. Its turn is left to the
+        // endpoint deployed next at this path, whose wake of the run goes on with it.
+        if (deployedIn != null) {
+            leaveTurns(deployedIn);
+        }
+        parkedTurns.clear();
+        keptMemory.clear();
+        synchronized (keptMemoryLock) {
+            endedParkedRuns.clear();
         }
         super.destroy();
     }

@@ -64,6 +64,10 @@ public final class ToolExecutionHelper {
     public static final String TURN_ENDED_RESULT =
             "{\"error\":\"The turn already ended; the tool was not executed.\"}";
 
+    /** What a tool call answers when its turn was cancelled while it ran. */
+    static final String TURN_CANCELLED_TOOL_RESULT =
+            "{\"error\":\"The run was cancelled; the tool did not finish.\"}";
+
     /** The {@code tool-error} text of a tool call whose turn was cancelled before it was dispatched. */
     static final String TURN_CANCELLED_ERROR = "The run was cancelled; the tool was not executed.";
 
@@ -84,16 +88,29 @@ public final class ToolExecutionHelper {
      * the call's result, reported as a {@code tool-result} that clients render
      * as denied or timed out.
      *
-     * @param text  the string returned to the model
-     * @param error why the tool failed, or {@code null} when it did not
+     * @param text      the string returned to the model
+     * @param error     why the tool failed, or {@code null} when it did not
+     * @param unrecorded whether the call ended without an outcome a durable
+     *                   run may record: its turn was cancelled (it threw a
+     *                   {@link org.atmosphere.ai.RunCancelledException}), or it
+     *                   threw a {@link ToolFailedException#notRecorded} failure.
+     *                   The run marks the call failed, so a resume runs it again
      */
-    record Outcome(String text, String error) {
+    record Outcome(String text, String error, boolean unrecorded) {
+        Outcome(String text, String error) {
+            this(text, error, false);
+        }
+
         static Outcome result(String text) {
             return new Outcome(text, null);
         }
 
         static Outcome failure(String text, String error) {
             return new Outcome(text, error != null && !error.isBlank() ? error : "The tool failed.");
+        }
+
+        static Outcome unrecorded(String text, String error) {
+            return new Outcome(text, error, true);
         }
 
         boolean failed() {
@@ -265,13 +282,22 @@ public final class ToolExecutionHelper {
             // cause, and the wrapper's own message is null.
             Throwable failure = e instanceof java.lang.reflect.InvocationTargetException wrapped
                     && wrapped.getCause() != null ? wrapped.getCause() : e;
+            if (failure instanceof org.atmosphere.ai.RunCancelledException cancelled) {
+                // The tool gave up because its turn was cancelled (a question
+                // nobody is left to answer): it ends as a call of a cancelled
+                // turn does, and is not an outcome a durable run records.
+                logger.debug("Tool {} ended with its cancelled turn ({})", toolName, cancelled.reason().wire());
+                return Outcome.unrecorded(TURN_CANCELLED_TOOL_RESULT, cancelled.getMessage());
+            }
             if (failure instanceof ToolFailedException expected) {
                 // A failure the tool reports to the model in its own words
                 // (a file not found, a store not bound): the model reads the
                 // text as written, the call still ends with a tool-error.
                 var text = errorMessage(expected);
                 logger.debug("Tool {} failed: {}", toolName, text);
-                return Outcome.failure(text, text);
+                // A failure that is no outcome of the call (a question its turn
+                // had no time left to show): a durable run does not record it.
+                return expected.recorded() ? Outcome.failure(text, text) : Outcome.unrecorded(text, text);
             }
             logger.error("Tool {} execution failed", toolName, failure);
             var message = errorMessage(failure);
@@ -618,8 +644,8 @@ public final class ToolExecutionHelper {
         var ctx = DurableRunContext.of(session);
         if (ctx == null || ctx.journal() == EffectJournal.NOOP) {
             // Durable runs off: byte-identical live path, no memoization.
-            return executeWithApprovalLive(toolName, tool, args, session, strategy, policy, injectables)
-                    .text();
+            return executeWithApprovalLive(toolName, tool, args, session, strategy, policy,
+                    withCallSite(injectables, session, null)).text();
         }
         var journal = ctx.journal();
         // Advance the per-(tool,args) occurrence cursor exactly once per call, on
@@ -661,13 +687,26 @@ public final class ToolExecutionHelper {
         journal.appendPending(ctx.runId(), EffectKind.TOOL_CALL, key, digest);
         Outcome result;
         try {
-            result = executeWithApprovalLive(toolName, tool, args, session, strategy, policy, injectables);
+            result = executeWithApprovalLive(toolName, tool, args, session, strategy, policy,
+                    withCallSite(injectables, session, key));
         } catch (RuntimeException e) {
             // Helper-level failure (a tool error is encoded as JSON by the live
             // path, not thrown): record FAILED so a resume re-runs rather than
             // replaying a non-result.
             journal.markFailed(ctx.runId(), key, errorMessage(e));
             throw e;
+        }
+        if (result.unrecorded()) {
+            // The call ended with its cancelled turn (or with a failure that is
+            // no outcome), not with an outcome: FAILED, so a resume runs it
+            // again rather than replaying the cancellation.
+            try {
+                journal.markFailed(ctx.runId(), key, result.error());
+            } catch (RuntimeException e) {
+                logger.warn("Tool {} ended without an outcome; its effect could not be marked failed ({})",
+                        toolName, e.toString());
+            }
+            return result.text();
         }
         try {
             journal.commit(ctx.runId(), key, recordedPayload(result));
@@ -728,6 +767,25 @@ public final class ToolExecutionHelper {
         return outcome.failed()
                 ? new AiEvent.ToolError(toolName, outcome.error())
                 : new AiEvent.ToolResult(toolName, outcome.text());
+    }
+
+    /**
+     * The tool scope with this call's {@link ToolCallSite} (the session the
+     * call writes to, and its durable effect key) under
+     * {@code ToolCallSite.class}, replacing any site the scope carried (a tool
+     * that dispatches another tool with the scope it received hands on its own
+     * call's site, which is not the nested call's). The scope's other entries,
+     * its {@code StreamingSession} included, are left as the caller passed them.
+     */
+    private static Map<Class<?>, Object> withCallSite(Map<Class<?>, Object> injectables,
+                                                      StreamingSession session, String effectKey) {
+        var scope = injectables != null ? injectables : Map.<Class<?>, Object>of();
+        if (session == null && effectKey == null && !scope.containsKey(ToolCallSite.class)) {
+            return scope;
+        }
+        var withSite = new java.util.LinkedHashMap<Class<?>, Object>(scope);
+        withSite.put(ToolCallSite.class, new ToolCallSite(session, effectKey));
+        return java.util.Collections.unmodifiableMap(withSite);
     }
 
     /**
@@ -1215,7 +1273,7 @@ public final class ToolExecutionHelper {
         // (the emit==return invariant). Opt-in and off by default — see
         // ToolOutputSafetyScreen for the posture rationale.
         var screened = ToolOutputSafetyScreen.screen(toolName, outcome.text());
-        var effective = new Outcome(maybeOffload(toolName, screened, scope), outcome.error());
+        var effective = new Outcome(maybeOffload(toolName, screened, scope), outcome.error(), outcome.unrecorded());
         if (session != null) {
             session.emit(terminalFrame(toolName, effective));
         }
@@ -1404,9 +1462,12 @@ public final class ToolExecutionHelper {
      * the authorization check is the single source of decision — every
      * pathological shape becomes an unauthenticated caller, which fails
      * closed against any non-empty {@link ToolAuthorization}.</p>
+     *
+     * <p>Public so the {@code @AiEndpoint} handler reads a human-input
+     * answerer's roles ({@code ai.userRoles}) exactly as this gate does.</p>
      */
     @SuppressWarnings("unchecked")
-    private static java.util.Set<String> extractCallerSet(
+    public static java.util.Set<String> extractCallerSet(
             org.atmosphere.cpr.AtmosphereResource resource, String attributeName) {
         if (resource == null || resource.getRequest() == null) {
             return java.util.Set.of();

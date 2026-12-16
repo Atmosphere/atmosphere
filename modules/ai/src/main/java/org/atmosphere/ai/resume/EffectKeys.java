@@ -68,7 +68,35 @@ public final class EffectKeys {
      * in order.
      */
     public static String llmRound(String runId, int toolRound) {
-        return sha256Hex(runId, "llm", Integer.toString(toolRound));
+        return llmRound(runId, 0, toolRound);
+    }
+
+    /**
+     * Key for an LLM round of the {@code modelTurn}-th model turn of a run
+     * ({@link DurableRunContext#modelTurn()}), so two turns of one run never
+     * share their rounds' keys. The first turn's keys are those of
+     * {@link #llmRound(String, int)}, so a run journaled before turns were
+     * counted keeps replaying its rounds.
+     */
+    public static String llmRound(String runId, int modelTurn, int toolRound) {
+        if (modelTurn == 0) {
+            return sha256Hex(runId, "llm", Integer.toString(toolRound));
+        }
+        return sha256Hex(runId, "llm", Integer.toString(toolRound), "turn", Integer.toString(modelTurn));
+    }
+
+    /** Key for the {@code ordinal}-th model turn of a run ({@link EffectKind#MODEL_TURN}). */
+    public static String modelTurn(String runId, int ordinal) {
+        return step(runId, EffectKind.MODEL_TURN, "", ordinal);
+    }
+
+    /**
+     * Key for the write of {@code part} ({@code user} or {@code assistant}) of
+     * the {@code ordinal}-th model turn of a run to the conversation memory
+     * ({@link EffectKind#MEMORY_WRITE}).
+     */
+    public static String memoryWrite(String runId, int ordinal, String part) {
+        return step(runId, EffectKind.MEMORY_WRITE, part, ordinal);
     }
 
     /**
@@ -94,6 +122,49 @@ public final class EffectKeys {
                                   Map<String, Object> args, int occurrence) {
         return sha256Hex(runId, "approval", toolName, canonicalJson(args),
                 Integer.toString(occurrence));
+    }
+
+    /**
+     * Key for the {@code occurrence}-th question a run asked a human under
+     * {@code questionKey} ({@link EffectKind#HUMAN_INPUT}) on a drive for
+     * {@code principal}, the ordinal coming from
+     * {@link DurableRunContext#nextOccurrence}. The principal is part of the
+     * key: drives of one run for two principals never share a step, so one's
+     * answer is never committed where the other's drive looks it up. A question
+     * key never holds {@code '/'}, so the discriminator is unambiguous.
+     */
+    public static String humanInput(String runId, String questionKey, String principal, int occurrence) {
+        return step(runId, EffectKind.HUMAN_INPUT, questionKey + "/" + principal, occurrence);
+    }
+
+    /**
+     * Key of the park record of the {@link EffectKind#HUMAN_INPUT} step
+     * {@code stepKey} ({@link #humanInput}): committed, with a
+     * {@link ParkRecord}, when the run parked on that question, so the run's
+     * question is known to outlive the drive that asked it.
+     */
+    public static String humanInputPark(String stepKey) {
+        return sha256Hex(stepKey, "park");
+    }
+
+    /**
+     * Key of the marker that closes the park of the {@link EffectKind#HUMAN_INPUT}
+     * step {@code stepKey} ({@link #humanInputPark}): committed when the run
+     * that parked on it ends, before the run is marked terminal, so a timer
+     * that fires later finds nothing left to wake.
+     */
+    public static String humanInputParkClosed(String stepKey) {
+        return sha256Hex(stepKey, "park-closed");
+    }
+
+    /**
+     * Key for the {@code occurrence}-th step of {@code kind} identified by
+     * {@code discriminator} in a run, the ordinal coming from
+     * {@link DurableRunContext#nextOccurrence}. A step kind without a key
+     * helper of its own ({@link EffectKind#AGENT_CALL}) is keyed here.
+     */
+    public static String step(String runId, EffectKind kind, String discriminator, int occurrence) {
+        return sha256Hex(runId, kind.name(), discriminator, Integer.toString(occurrence));
     }
 
     /**

@@ -59,5 +59,50 @@ public enum EffectKind {
      * A human-in-the-loop approval outcome bound to the originating user.
      * Payload is the approval decision string. Replay does not re-prompt.
      */
-    APPROVAL
+    APPROVAL,
+
+    /**
+     * One call a {@code @Coordinator}'s fleet delegated to an agent during a
+     * durable turn: {@code call}, {@code callAsync}, {@code callWithHandle} and
+     * each branch of a fan-out. Payload is the agent's successful result.
+     * Memoized so a resumed turn takes a committed call's result from the
+     * journal instead of calling the agent again.
+     */
+    AGENT_CALL,
+
+    /**
+     * One model turn of a run as its runtime streamed it, recorded at the
+     * runtime dispatch of {@code AiStreamingSession} and {@code AiPipeline},
+     * whichever runtime drives it: the frames the runtime wrote, before any
+     * guardrail or output decorator saw them, and how far the turn moved the
+     * run's step cursors. Payload is the {@code ModelTurnFrames} encoding.
+     * Memoized so a resumed run replays a committed turn through the same
+     * decorators instead of calling the model again.
+     */
+    MODEL_TURN,
+
+    /**
+     * One part of a model turn's exchange, its user message or its assistant
+     * answer, written to the conversation memory, keyed by the turn's ordinal
+     * ({@link EffectKeys#memoryWrite}). Payload is the part's name. Memoized so
+     * a resumed run that drives the turn again, replayed from the journal or
+     * live, does not write the part to the memory a second time.
+     */
+    MEMORY_WRITE,
+
+    /**
+     * The answer to a question a {@code @Prompt} body asked a human through its
+     * {@code HumanDesk}, keyed by the question's key, the run's principal and
+     * the question's occurrence in the run ({@link EffectKeys#humanInput}).
+     * Payload is the JSON object
+     * {@code {"outcome":"GIVEN"|"DECLINED"|"EXPIRED","answer":<json>,
+     * "answeredBy":..,"reason":..,"deadline":..}}. The request digest folds in
+     * the question's key, its answer type and the run's principal; with the
+     * principal in the key too, another principal's drive neither replays the
+     * step nor records its own answer in it. Replay returns the recorded answer
+     * without asking again: no {@code human-input-required} event, nothing
+     * pending. A question withdrawn (its turn cancelled) is marked failed and
+     * asked again on resume.
+     */
+    HUMAN_INPUT
 }

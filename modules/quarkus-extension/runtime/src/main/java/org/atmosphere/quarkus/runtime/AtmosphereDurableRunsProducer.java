@@ -28,6 +28,7 @@ import org.atmosphere.ai.resume.DurableRunSpine;
 import org.atmosphere.ai.resume.DurableRuns;
 import org.atmosphere.ai.resume.EffectJournal;
 import org.atmosphere.ai.resume.InMemoryEffectJournal;
+import org.atmosphere.ai.resume.ParkTimers;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -50,7 +51,26 @@ import java.util.UUID;
  * {@code atmosphere-checkpoint} module is present, else the in-memory journal
  * with a NOT-crash-durable warning (Correctness Invariant #5).</p>
  *
- * <p>{@link #onShutdown(ShutdownEvent)} removes the spine and closes a journal
+ * <p>The bundled SQLite journal encrypts its payloads at rest with an
+ * {@code AesGcmCheckpointCipher} built from
+ * {@code quarkus.atmosphere.durable-runs.encryption-key}, a run-time key (see
+ * {@link AtmosphereRuntimeConfig}); unset, the payloads are stored in clear and
+ * the journal logs a startup WARN. A malformed key fails startup rather than
+ * fall back to a plaintext or in-memory journal. Unlike the Spring starter, a
+ * {@code CheckpointCipher} CDI bean is not looked up: the key is the only
+ * way to configure the bundled journal's cipher here.</p>
+ *
+ * <p>Beside the bundled SQLite journal, the durable timers this bean starts
+ * also install the application's park timers ({@code DurableParkTimers}): a
+ * {@code HumanDesk} question that outlives its turn parks its run, which its
+ * answer or its deadline wakes, after a restart too. A user-supplied
+ * {@link EffectJournal} bean or the in-memory journal parks nothing.
+ * {@code quarkus.atmosphere.ai.human.max-parked-runs} (run time, see
+ * {@link AtmosphereRuntimeConfig}) bounds the parked runs; {@code 0} turns
+ * parking off for new questions.</p>
+ *
+ * <p>{@link #onShutdown(ShutdownEvent)} uninstalls the park timers, removes the
+ * spine and closes a journal
  * this bean created (but never a user-supplied bean) so a Quarkus dev-mode live
  * reload does not leak the previous journal — symmetric to
  * {@code DisposableBean.destroy()} in the Spring configuration (Ownership,
@@ -62,8 +82,17 @@ public class AtmosphereDurableRunsProducer {
     private static final Logger logger =
             LoggerFactory.getLogger(AtmosphereDurableRunsProducer.class);
 
+    /** The journal's refusal to open an encrypted file with no cipher. */
+    private static final String CIPHER_REQUIRED_EXCEPTION =
+            "org.atmosphere.checkpoint.SqliteEffectJournal$CipherRequiredException";
+
     @Inject
     AtmosphereConfig config;
+
+    // The journal encryption key: a secret, so read at run time, never
+    // recorded at build time with the rest of the durable-runs keys.
+    @Inject
+    AtmosphereRuntimeConfig runtimeConfig;
 
     // Instance<> is always satisfiable, so an absent EffectJournal bean does not
     // make this producer's injection unresolvable; isResolvable() == exactly one.
@@ -76,6 +105,12 @@ public class AtmosphereDurableRunsProducer {
     // Timer service + store the expiry wiring created; closed on shutdown
     // (Invariant #1).
     private java.util.List<AutoCloseable> expiryCloseables = java.util.List.of();
+    // The park timers built over that timer service, before it started; null
+    // unless the timers started beside the bundled SQLite journal.
+    private volatile ParkTimers parkTimers;
+    // The park timers installed on the application once the framework was up:
+    // shutdown uninstalls them before the timer service closes.
+    private volatile ParkTimers installedParkTimers;
     // Non-null only when this bean created the journal — so onShutdown() closes a
     // journal we own but never a user-supplied bean (Correctness Invariant #1).
     private volatile EffectJournal ownedJournal;
@@ -120,6 +155,10 @@ public class AtmosphereDurableRunsProducer {
         EffectJournal journal;
         if (journalInstance.isResolvable()) {
             journal = journalInstance.get();
+            if (encryptionKey() != null) {
+                logger.warn("quarkus.atmosphere.durable-runs.encryption-key is set but the application "
+                        + "supplies its own EffectJournal bean, which this key does not configure");
+            }
         } else {
             journal = resolveBundledJournal();
             ownedJournal = journal;
@@ -133,10 +172,19 @@ public class AtmosphereDurableRunsProducer {
         var built = new DurableRunSpine(journal, spineConfig, owner, expiry);
         spine = built;
         installed = true;
+        var timers = parkTimers;
         LazyAtmosphereConfigurator.whenFramework(framework -> {
             var application = framework.getAtmosphereConfig();
-            DurableRuns.of(application).install(built);
+            var runs = DurableRuns.of(application);
+            runs.install(built);
             installedOn = application;
+            if (timers != null) {
+                // Only beside the bundled SQLite journal, whose timers started.
+                runs.installParkTimers(timers);
+                installedParkTimers = timers;
+                logger.info("Durable runs park on a human's question that outlives its turn "
+                        + "(quarkus.atmosphere.ai.human.max-parked-runs bounds them, 0 turns parking off)");
+            }
         });
         if (journal.durable()) {
             logger.info("Durable agent runs enabled (journal={}, crash-durable, retainOnSuccess={})",
@@ -157,11 +205,21 @@ public class AtmosphereDurableRunsProducer {
         if (wantsSqlite && sqlitePresent) {
             var path = durable.path().replace(
                     "${java.io.tmpdir}", System.getProperty("java.io.tmpdir"));
+            // A malformed key fails startup here, outside the fallback below:
+            // it must never degrade to an in-memory or plaintext journal.
+            var encryptionKey = encryptionKey();
+            requireWellFormedEncryptionKey(encryptionKey);
             try {
-                var journal = createSqliteJournal(path, maxRuns, maxEffects);
+                var journal = createSqliteJournal(path, maxRuns, maxEffects, encryptionKey);
                 sqliteJournalPath = path;
                 return journal;
             } catch (RuntimeException e) {
+                if (CIPHER_REQUIRED_EXCEPTION.equals(e.getClass().getName())) {
+                    // The file holds encrypted payloads and no key is configured:
+                    // falling back would drop its recorded runs. Compared by name
+                    // so this class names no checkpoint type.
+                    throw e;
+                }
                 logger.error("Failed to open the SQLite effect journal at {} — falling back to the "
                         + "in-memory journal (NOT crash-durable)", path, e);
                 return new InMemoryEffectJournal(maxRuns, maxEffects);
@@ -172,7 +230,42 @@ public class AtmosphereDurableRunsProducer {
                     + "is not on the classpath — using the in-memory journal (NOT crash-durable). Add the "
                     + "atmosphere-checkpoint dependency for crash survival.");
         }
+        if (encryptionKey() != null) {
+            logger.warn("quarkus.atmosphere.durable-runs.encryption-key is set but the journal is in-memory; "
+                    + "the key applies to the bundled SQLite journal only");
+        }
         return new InMemoryEffectJournal(maxRuns, maxEffects);
+    }
+
+    /** The configured journal key, or {@code null} when unset or blank. */
+    private String encryptionKey() {
+        return runtimeConfig.durableRuns().encryptionKey()
+                .filter(key -> !key.isBlank())
+                .map(String::trim)
+                .orElse(null);
+    }
+
+    /**
+     * Rejects a key that is not base64 of 32 bytes. The message never carries
+     * the value.
+     */
+    private static void requireWellFormedEncryptionKey(String encryptionKey) {
+        if (encryptionKey == null) {
+            return;
+        }
+        byte[] decoded;
+        try {
+            decoded = java.util.Base64.getDecoder().decode(encryptionKey);
+        } catch (IllegalArgumentException e) {
+            // The decoder's message quotes the offending character of the key,
+            // so it is not attached as the cause.
+            throw new IllegalStateException(
+                    "quarkus.atmosphere.durable-runs.encryption-key is not valid base64");
+        }
+        if (decoded.length != 32) {
+            throw new IllegalStateException("quarkus.atmosphere.durable-runs.encryption-key must decode to "
+                    + "32 bytes (an AES-256 key); it decodes to " + decoded.length);
+        }
     }
 
     /**
@@ -198,20 +291,39 @@ public class AtmosphereDurableRunsProducer {
      * <p>In a native image that <em>does</em> bundle checkpoint, the application must
      * register {@code SqliteEffectJournal} (constructor) and {@code org.sqlite.JDBC}
      * for reflection; absent that the call falls back to the in-memory journal,
-     * logged by the caller.</p>
+     * logged by the caller. The durable timers beside it ({@link #startApprovalExpiry})
+     * need the constructors of {@code SqliteDurableTimerStore},
+     * {@code DurableTimerService}, {@code DurableApprovalExpiry} and
+     * {@code DurableParkTimers} and the {@code start} method of
+     * {@code DurableTimerService} registered too; absent that no timer starts and
+     * no run parks, logged as a WARN. With an encryption key it must also register
+     * {@code org.atmosphere.checkpoint.AesGcmCheckpointCipher} (its
+     * {@code fromBase64} method) and {@code org.atmosphere.checkpoint.CheckpointCipher};
+     * without a key the journal is built through the constructor it always was.</p>
      */
-    private static EffectJournal createSqliteJournal(String path, int maxRuns, int maxEffects) {
+    private static EffectJournal createSqliteJournal(String path, int maxRuns, int maxEffects,
+                                                     String encryptionKey) {
         try {
             var journalClass = loadClass("org.atmosphere.checkpoint.SqliteEffectJournal");
             // Quarkus' isolated runtime classloader does not ServiceLoader-discover
             // the SQLite JDBC driver; initialise it via the journal's own classloader
             // (which carries the transitive sqlite-jdbc) so DriverManager finds it.
             initClass("org.sqlite.JDBC", journalClass.getClassLoader());
-            var constructor = journalClass.getConstructor(java.nio.file.Path.class, int.class, int.class);
-            return (EffectJournal) constructor.newInstance(java.nio.file.Path.of(path), maxRuns, maxEffects);
+            if (encryptionKey == null) {
+                var constructor = journalClass.getConstructor(java.nio.file.Path.class, int.class, int.class);
+                return (EffectJournal) constructor.newInstance(java.nio.file.Path.of(path), maxRuns, maxEffects);
+            }
+            var cipherInterface = loadClass("org.atmosphere.checkpoint.CheckpointCipher");
+            var cipherClass = loadClass("org.atmosphere.checkpoint.AesGcmCheckpointCipher");
+            var cipher = cipherClass.getMethod("fromBase64", String.class).invoke(null, encryptionKey);
+            var constructor = journalClass.getConstructor(
+                    java.nio.file.Path.class, int.class, int.class, cipherInterface);
+            return (EffectJournal) constructor.newInstance(
+                    java.nio.file.Path.of(path), maxRuns, maxEffects, cipher);
         } catch (java.lang.reflect.InvocationTargetException e) {
             // Surface the journal's own failure (e.g. unwritable path) so the
-            // caller's RuntimeException handler falls back to the in-memory journal.
+            // caller's RuntimeException handler falls back to the in-memory journal,
+            // or rethrows the journal's refusal of an encrypted file with no key.
             if (e.getCause() instanceof RuntimeException re) {
                 throw re;
             }
@@ -225,31 +337,64 @@ public class AtmosphereDurableRunsProducer {
     /**
      * Arms the restart-surviving approval-expiry backstop (registre#26):
      * durable timers beside the crash-durable journal auto-fail approvals
-     * whose deadline passed while the process was down. Constructed entirely
-     * through reflection for the same GraalVM link-at-build-time reasons as
-     * {@link #createSqliteJournal} — every optional class name reaches
-     * {@link #loadClass} as a parameter. A failure degrades to the live
-     * await-deadline-only behaviour with a WARN, never a startup failure.
+     * whose deadline passed while the process was down. The same timer
+     * service backs the application's park timers ({@code DurableParkTimers},
+     * kept in {@link #parkTimers}), built before the service starts so a
+     * timer armed before a restart is not fired with no handler. Constructed
+     * entirely through reflection for the same GraalVM link-at-build-time
+     * reasons as {@link #createSqliteJournal} — every optional class name
+     * reaches {@link #loadClass} as a parameter. A failure closes what was
+     * built and degrades to the live await-deadline-only behaviour, with no run
+     * parking, and a WARN, never a startup failure.
      */
     private org.atmosphere.ai.approval.ApprovalExpiry startApprovalExpiry(String journalPath, EffectJournal journal) {
+        var built = new java.util.ArrayList<AutoCloseable>();
         try {
             var storeClass = loadClass("org.atmosphere.checkpoint.SqliteDurableTimerStore");
             var store = storeClass.getConstructor(java.nio.file.Path.class)
                     .newInstance(java.nio.file.Path.of(journalPath + ".timers"));
+            built.add((AutoCloseable) store);
             var storeInterface = loadClass("org.atmosphere.checkpoint.DurableTimerStore");
             var serviceClass = loadClass("org.atmosphere.checkpoint.DurableTimerService");
             var service = serviceClass.getConstructor(storeInterface).newInstance(store);
+            // Closed before the store it polls.
+            built.addFirst((AutoCloseable) service);
             var expiryClass = loadClass("org.atmosphere.checkpoint.DurableApprovalExpiry");
             var expiry = (org.atmosphere.ai.approval.ApprovalExpiry) expiryClass
                     .getConstructor(serviceClass, EffectJournal.class)
                     .newInstance(service, journal);
+            var timers = buildParkTimers(serviceClass, service);
             serviceClass.getMethod("start").invoke(service);
-            expiryCloseables = java.util.List.of((AutoCloseable) service, (AutoCloseable) store);
+            expiryCloseables = java.util.List.copyOf(built);
+            parkTimers = timers;
             logger.info("Durable approval-expiry backstop armed (timers={}.timers)", journalPath);
             return expiry;
         } catch (ReflectiveOperationException | RuntimeException e) {
-            logger.warn("Durable approval-expiry backstop could not start ({}); "
-                    + "approvals expire only via the live await deadline", e.toString());
+            logger.warn("Durable timers could not start ({}); approvals expire only via the live await "
+                    + "deadline and no run parks on a human's question", e.toString());
+            for (var closeable : built) {
+                try {
+                    closeable.close();
+                } catch (Exception closeFailure) {
+                    logger.debug("Error closing the durable timers after a failed start", closeFailure);
+                }
+            }
+            return null;
+        }
+    }
+
+    /**
+     * The park timers over {@code service}, built before it starts; {@code null},
+     * with a WARN, when they cannot be: the approval-expiry backstop over the
+     * same service still starts, and no run parks.
+     */
+    private static ParkTimers buildParkTimers(Class<?> serviceClass, Object service) {
+        try {
+            var parkTimersClass = loadClass("org.atmosphere.checkpoint.DurableParkTimers");
+            return (ParkTimers) parkTimersClass.getConstructor(serviceClass).newInstance(service);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            logger.warn("Park timers could not be built ({}); no run parks on a human's question",
+                    e.toString());
             return null;
         }
     }
@@ -279,8 +424,20 @@ public class AtmosphereDurableRunsProducer {
             return;
         }
         var application = installedOn;
+        var timers = installedParkTimers;
+        if (application != null && timers != null) {
+            // Before the spine and the timer service go: no fire is routed to
+            // this application from now on, and nothing parks.
+            DurableRuns.of(application).uninstallParkTimers(timers);
+        }
+        installedParkTimers = null;
+        parkTimers = null;
         if (application != null && spine != null) {
             DurableRuns.of(application).uninstall(spine);
+        }
+        if (spine != null) {
+            // A drive still blocked stops renewing its lease before the journal closes.
+            spine.close();
         }
         installedOn = null;
         spine = null;

@@ -87,6 +87,8 @@ final class DurableEndpointHarness implements AutoCloseable {
     private final DefaultBroadcasterFactory factory;
     private final Broadcaster room;
     private final List<AiEndpointHandler> handlers = new CopyOnWriteArrayList<>();
+    // The node's spine: close() stops the lease renewal of a drive the test left running.
+    private final DurableRunSpine spine;
     private final Map<String, List<String>> written = new ConcurrentHashMap<>();
 
     /**
@@ -95,14 +97,49 @@ final class DurableEndpointHarness implements AutoCloseable {
      * history is kept, so a test can read it afterwards.
      */
     DurableEndpointHarness(EffectJournal journal, String owner, Duration leaseTtl) {
+        this(journal, owner, leaseTtl, true);
+    }
+
+    /**
+     * {@link #DurableEndpointHarness(EffectJournal, String, Duration)} for a node
+     * that renews its live drives' leases ({@code renewsLeases}) or, as one
+     * that crashed, does not: a drive the test leaves blocked then loses its
+     * lease once {@code leaseTtl} passed.
+     */
+    DurableEndpointHarness(EffectJournal journal, String owner, Duration leaseTtl, boolean renewsLeases) {
+        this(journal, owner, leaseTtl, renewsLeases, Map.of());
+    }
+
+    /**
+     * {@link #DurableEndpointHarness(EffectJournal, String, Duration, boolean)}
+     * for an application with {@code initParams}, set before anything of the
+     * application reads them.
+     */
+    DurableEndpointHarness(EffectJournal journal, String owner, Duration leaseTtl, boolean renewsLeases,
+                           Map<String, String> initParams) {
         RunRegistryHolder.reset();
-        config = new AtmosphereFramework().getAtmosphereConfig();
+        config = frameworkWith(initParams).getAtmosphereConfig();
         factory = new DefaultBroadcasterFactory();
         factory.configure(DefaultBroadcaster.class, "NEVER", config);
         config.framework().setBroadcasterFactory(factory);
         room = factory.get(DefaultBroadcaster.class, PATH + "/" + UUID.randomUUID());
-        DurableRuns.of(config).install(new DurableRunSpine(journal,
-                new DurableRunConfig(true, leaseTtl, true), owner));
+        spine = new DurableRunSpine(journal,
+                new DurableRunConfig(true, leaseTtl, true), owner, null,
+                renewsLeases ? DurableRunSpine.LeaseTicker.VIRTUAL_THREAD : (tick, period) -> () -> { });
+        DurableRuns.of(config).install(spine);
+    }
+
+    /** A framework, not initialized, whose configuration reads {@code initParams}. */
+    static AtmosphereFramework frameworkWith(Map<String, String> initParams) {
+        var params = mock(jakarta.servlet.ServletConfig.class);
+        when(params.getServletContext()).thenReturn(mock(jakarta.servlet.ServletContext.class));
+        var framework = new AtmosphereFramework() {
+            {
+                servletConfig(params, true);
+            }
+        };
+        initParams.forEach(framework::addInitParameter);
+        return framework;
     }
 
     AtmosphereConfig config() {
@@ -136,13 +173,53 @@ final class DurableEndpointHarness implements AutoCloseable {
         return handler;
     }
 
+    /**
+     * {@link #deploy(Class, AgentRuntime, AiConversationMemory, Map)} for an
+     * endpoint whose {@code @Prompt} method is {@code onPrompt(parameterTypes)}.
+     */
+    AiEndpointHandler deploy(Class<?> endpoint, Class<?>[] parameterTypes, AgentRuntime runtime,
+                             AiConversationMemory memory, Map<Class<?>, Object> injectables) throws Exception {
+        return deploy(endpoint, parameterTypes, runtime, memory, injectables, 30_000L);
+    }
+
+    /**
+     * {@link #deploy(Class, Class[], AgentRuntime, AiConversationMemory, Map)}
+     * whose turns time out after {@code timeoutMillis}.
+     */
+    AiEndpointHandler deploy(Class<?> endpoint, Class<?>[] parameterTypes, AgentRuntime runtime,
+                             AiConversationMemory memory, Map<Class<?>, Object> injectables,
+                             long timeoutMillis) throws Exception {
+        var handler = new AiEndpointHandler(endpoint.getDeclaredConstructor().newInstance(),
+                endpoint.getDeclaredMethod("onPrompt", parameterTypes),
+                timeoutMillis, "", PATH, runtime, List.<AiInterceptor>of(), memory,
+                AnnotatedLifecycle.scan(endpoint), new org.atmosphere.ai.tool.DefaultToolRegistry(),
+                List.of(), List.of(), org.atmosphere.ai.AiMetrics.NOOP, List.of(), null, injectables);
+        handler.init(config);
+        handlers.add(handler);
+        return handler;
+    }
+
+    /** Every frame {@code r} was written, raw, in order. */
+    List<String> written(AtmosphereResource r) {
+        return List.copyOf(written.getOrDefault(r.uuid(), List.of()));
+    }
+
     /** A connection authenticated as {@code user}; what it is written is recorded. */
     AtmosphereResourceImpl connection(String user) {
+        return connection(user, AtmosphereResponseImpl.newInstance());
+    }
+
+    /**
+     * A connection authenticated as {@code user} answered through
+     * {@code response}: what a reattach writes to its writer is the
+     * response's to record.
+     */
+    AtmosphereResourceImpl connection(String user, org.atmosphere.cpr.AtmosphereResponse response) {
         var request = AtmosphereRequestImpl.newInstance();
         if (user != null) {
             request.setAttribute("ai.userId", user);
         }
-        var r = new AtmosphereResourceImpl(config, room, request, AtmosphereResponseImpl.newInstance(),
+        var r = new AtmosphereResourceImpl(config, room, request, response,
                 mock(BlockingIOCometSupport.class), new Recorder());
         r.transport(AtmosphereResource.TRANSPORT.WEBSOCKET);
         room.addAtmosphereResource(r);
@@ -157,13 +234,19 @@ final class DurableEndpointHarness implements AutoCloseable {
      */
     AtmosphereResource reconnect(AiEndpointHandler handler, String uuid, String user, String runId)
             throws Exception {
+        return reconnect(handler, uuid, user, runId, new StringWriter());
+    }
+
+    /** {@link #reconnect(AiEndpointHandler, String, String, String)}, what it is written kept in {@code into}. */
+    AtmosphereResource reconnect(AiEndpointHandler handler, String uuid, String user, String runId,
+                                 StringWriter into) throws Exception {
         var resource = mock(AtmosphereResource.class);
         var request = mock(AtmosphereRequest.class);
         var response = mock(AtmosphereResponse.class);
         when(resource.uuid()).thenReturn(uuid);
         when(resource.getRequest()).thenReturn(request);
         when(resource.getResponse()).thenReturn(response);
-        when(response.getWriter()).thenReturn(new PrintWriter(new StringWriter()));
+        when(response.getWriter()).thenReturn(new PrintWriter(into));
         when(resource.getAtmosphereConfig()).thenReturn(config);
         when(resource.getBroadcaster()).thenReturn(room);
         when(resource.transport()).thenReturn(AtmosphereResource.TRANSPORT.WEBSOCKET);
@@ -247,6 +330,7 @@ final class DurableEndpointHarness implements AutoCloseable {
     @Override
     public void close() {
         handlers.forEach(AiEndpointHandler::destroy);
+        spine.close();
         RunRegistryHolder.reset();
         room.destroy();
         factory.destroy();
@@ -280,6 +364,8 @@ final class DurableEndpointHarness implements AutoCloseable {
         final List<List<org.atmosphere.ai.llm.ChatMessage>> histories = new CopyOnWriteArrayList<>();
         /** The conversation each call named. */
         final List<String> conversationIds = new CopyOnWriteArrayList<>();
+        /** Whether a call completes the session; a model turn inside a longer turn leaves it open. */
+        volatile boolean completes = true;
 
         @Override
         public String name() {
@@ -311,7 +397,9 @@ final class DurableEndpointHarness implements AutoCloseable {
             histories.add(context.history() != null ? List.copyOf(context.history()) : List.of());
             conversationIds.add(String.valueOf(context.conversationId()));
             session.send("answer to " + context.message());
-            session.complete();
+            if (completes) {
+                session.complete();
+            }
         }
 
         @Override

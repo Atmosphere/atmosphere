@@ -117,6 +117,19 @@ agent has no `@Prompt` turn, so `responseAsOn` has no effect there (logged as
 a warning). `@Coordinator` takes the same `responseAsOn` for its A2A and AG-UI
 surfaces; it serves no OpenAI-compatible surface, so `OPENAI` is refused there.
 
+## The model asks the person: `humanInput`
+
+`@Agent(name = "publisher", humanInput = true)` offers the model the built-in
+`ask_human` tool. The model asks the person a question in its own words and
+receives the answer as text. The question is a `HumanDesk` question of the turn,
+answered over the approval wire (`/__approval/<requestId>/respond` or `.../deny`).
+It waits live, bounded by its timeout and the turn's deadline. On the A2A and
+AG-UI pipeline turns it asks as the pipeline's caller. The agent's
+OpenAI-compatible, batch and channel surfaces carry no answer, so there the tool
+answers at once that nobody can be asked. The agent's MCP surface leaves the
+tool out, and a headless agent does not register it (logged as a warning). `@Coordinator` takes the same attribute. See the
+`atmosphere-ai` README, *Typed human input*, for the full contract.
+
 ## `@Message` results are room-wide
 
 A web-facing agent may also declare a `@Message` method. It runs on a message

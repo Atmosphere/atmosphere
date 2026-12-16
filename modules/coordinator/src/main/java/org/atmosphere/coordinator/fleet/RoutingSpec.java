@@ -106,6 +106,24 @@ public final class RoutingSpec {
     }
 
     /**
+     * Copies these routes and this fallback into {@code target}, in order,
+     * with every action run on {@code fleet} whatever fleet evaluates
+     * {@code target}. A decorating fleet hands its routes to the fleet it
+     * wraps this way, so that fleet's {@code route} (its journal included)
+     * still evaluates them while their dispatches go through the decorator.
+     */
+    void copyBoundTo(RoutingSpec target, AgentFleet fleet) {
+        for (var route : routes) {
+            var action = route.action;
+            target.routes.add(new Route(route.condition, ignored -> action.apply(fleet)));
+        }
+        if (fallback != null) {
+            var action = fallback;
+            target.fallback = ignored -> action.apply(fleet);
+        }
+    }
+
+    /**
      * Outcome of route evaluation, including which route index matched.
      */
     public record RouteOutcome(AgentResult result, int matchedIndex, boolean matched) {}

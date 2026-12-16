@@ -6,7 +6,7 @@
     <packaging>pom</packaging>
     <name>atmosphere-project</name>
     <description>Atmosphere Framework</description>
-    <version>4.0.79-SNAPSHOT</version>
+    <version>4.0.81-SNAPSHOT</version>
     <url>https://github.com/Atmosphere/atmosphere</url>
     <scm>
         <connection>scm:git:git@github.com:Atmosphere/atmosphere.git</connection>
@@ -234,6 +234,18 @@
                          clock, not test runtime. -->
                     <forkedProcessTimeoutInSeconds>600</forkedProcessTimeoutInSeconds>
                     <argLine>-Djdk.attach.allowAttachSelf=true --add-opens java.base/java.util.concurrent.locks=ALL-UNNAMED --add-opens java.base/java.util.concurrent=ALL-UNNAMED</argLine>
+                    <systemPropertyVariables>
+                        <!-- The Quarkus test bootstrap (QuarkusExtensionTest, @QuarkusTest) in
+                             the forked JVM resolves artifacts with its own Maven resolver and
+                             finds the settings file only through -s in MAVEN_CMD_LINE_ARGS or
+                             this property. A -s passed in MAVEN_ARGS (as the CI workflows pass
+                             .github/maven-settings.xml) is not in MAVEN_CMD_LINE_ARGS, so the
+                             fork lost the mirror: every artifact the build had cached under the
+                             mirror's id read as unverified for "central" and was re-checked
+                             against Maven Central at test time, which hung each test class
+                             until the fork timeout when Central answered 429. -->
+                        <maven.settings>${session.request.userSettingsFile.path}</maven.settings>
+                    </systemPropertyVariables>
                     <excludes>
                     </excludes>
                 </configuration>

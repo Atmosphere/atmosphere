@@ -34,8 +34,13 @@ import java.util.Objects;
  * <p>All payloads are {@link String}s the journal (de)serializes against
  * <em>known</em> record types — {@link RunSeed} for {@link EffectKind#RUN_INPUT},
  * {@link PromptSeed} for {@link EffectKind#PROMPT_INPUT},
- * {@link RecordedRound} for {@link EffectKind#LLM_ROUND}, and a plain result
- * string for {@link EffectKind#TOOL_CALL}/{@link EffectKind#APPROVAL} — so the
+ * {@link RecordedRound} for {@link EffectKind#LLM_ROUND}, a plain result
+ * string for {@link EffectKind#TOOL_CALL}, the decision JSON for
+ * {@link EffectKind#APPROVAL}, the agent's result for
+ * {@link EffectKind#AGENT_CALL}, the {@code ModelTurnFrames} encoding for
+ * {@link EffectKind#MODEL_TURN}, the part name for
+ * {@link EffectKind#MEMORY_WRITE} and the answer JSON for
+ * {@link EffectKind#HUMAN_INPUT} — so the
  * generic-{@code Object} deserialization caveat of the checkpoint store never
  * applies here.</p>
  *
@@ -84,6 +89,10 @@ public record EffectRecord(
      *                     principal is refused before any effect is replayed (Inv #6)
      * @param endpointPath the {@code @AiEndpoint} path the run was driven against,
      *                     so a resume can resolve the live tool set / runtime
+     * @param modelTurn    the run's model turn ({@link DurableRunContext#modelTurn()})
+     *                     the request was dispatched in, so a re-drive from this
+     *                     seed replays the rounds that turn recorded; 0 when
+     *                     {@code null} (a seed recorded before turns were counted)
      */
     public record RunSeed(
             String model,
@@ -92,10 +101,18 @@ public record EffectRecord(
             String responseType,
             String conversationId,
             String userId,
-            String endpointPath) {
+            String endpointPath,
+            Integer modelTurn) {
 
         public RunSeed {
             messages = messages != null ? List.copyOf(messages) : List.of();
+            modelTurn = modelTurn != null ? modelTurn : 0;
+        }
+
+        /** A seed dispatched in the run's first model turn. */
+        public RunSeed(String model, List<ChatMessage> messages, String toolsDigest, String responseType,
+                       String conversationId, String userId, String endpointPath) {
+            this(model, messages, toolsDigest, responseType, conversationId, userId, endpointPath, 0);
         }
     }
 

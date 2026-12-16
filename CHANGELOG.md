@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.80] - 2026-12-15
+
+### Fixed
+
+- a cancelled turn ends complete, not with the interrupt as an error
+- a closing session cancels the tasks it owns instead of leaving them running
+- a task answers only the client that created it
+
+### Changed
+
+- move main alone for a released version; stash leftovers before rebase
+
+## [4.0.79] - 2026-12-14
+
+### Fixed
+
+- an MCP App's frame cannot leave its app, and the bridge answers only its proxy
+
+### Changed
+
+- release a patch from a release branch with the same gates and channels as release-4x
+
 ## [4.0.78] - 2026-11-23
 
 ### Fixed

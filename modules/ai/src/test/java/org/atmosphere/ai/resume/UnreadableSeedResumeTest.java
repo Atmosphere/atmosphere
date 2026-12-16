@@ -38,7 +38,7 @@ class UnreadableSeedResumeTest {
 
     private final InMemoryEffectJournal journal = new InMemoryEffectJournal();
     private final DurableRunSpine spine = new DurableRunSpine(journal,
-            new DurableRunConfig(true, Duration.ofMinutes(5), true), "node-a");
+            new DurableRunConfig(true, Duration.ofMinutes(5), true), "node-a", null, (tick, period) -> () -> { });
 
     @Test
     void anUnreadablePromptSeedLeavesTheRunResumableFromItsRuntimeRequest() {

@@ -15,6 +15,7 @@
  */
 package org.atmosphere.quarkus.runtime.vertx;
 
+import io.netty.channel.ChannelFutureListener;
 import io.quarkus.arc.Arc;
 import io.quarkus.security.identity.CurrentIdentityAssociation;
 import io.quarkus.security.identity.SecurityIdentity;
@@ -25,6 +26,7 @@ import io.vertx.core.Handler;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpHeaders;
 import io.vertx.core.http.HttpServerRequest;
+import io.vertx.core.net.impl.ConnectionBase;
 import io.vertx.ext.web.RoutingContext;
 import org.atmosphere.container.BlockingIOCometSupport;
 import org.atmosphere.cpr.AtmosphereFramework;
@@ -156,6 +158,7 @@ public final class VertxAtmosphereHandler implements Handler<RoutingContext> {
         var requestContext = Arc.container().requestContext();
         requestContext.activate();
         VertxServletResponse nativeResponse = null;
+        Runnable stopWatchingConnection = () -> { };
         try {
             bindCurrentRequest(rc);
             var identity = resolveIdentity(rc);
@@ -164,7 +167,7 @@ public final class VertxAtmosphereHandler implements Handler<RoutingContext> {
             // Wrapped exactly like a servlet response, so the interceptor writer
             // (SSE, padding, framing) is installed on top the same way.
             AtmosphereResponse response = AtmosphereResponseImpl.wrap(nativeResponse);
-            cancelOnDisconnect(rc, request, response, nativeResponse);
+            stopWatchingConnection = cancelOnDisconnect(rc, request, response, nativeResponse);
             framework.doCometSupport(request, response);
             nativeResponse.finish();
         } catch (Exception e) {
@@ -175,6 +178,7 @@ public final class VertxAtmosphereHandler implements Handler<RoutingContext> {
                 rc.response().setStatusCode(500).end();
             }
         } finally {
+            stopWatchingConnection.run();
             requestContext.terminate();
         }
     }
@@ -182,9 +186,11 @@ public final class VertxAtmosphereHandler implements Handler<RoutingContext> {
     /**
      * A client that goes away while its request is suspended must release the
      * parked virtual thread and fire the resource's disconnect listeners.
+     *
+     * @return removes the connection listener this installs; run once the exchange is over
      */
-    private void cancelOnDisconnect(RoutingContext rc, AtmosphereRequest request,
-                                    AtmosphereResponse response, VertxServletResponse nativeResponse) {
+    private Runnable cancelOnDisconnect(RoutingContext rc, AtmosphereRequest request,
+                                        AtmosphereResponse response, VertxServletResponse nativeResponse) {
         var once = new AtomicBoolean();
         Runnable cancel = () -> {
             if (!once.compareAndSet(false, true)) {
@@ -217,6 +223,25 @@ public final class VertxAtmosphereHandler implements Handler<RoutingContext> {
         if (rc.response().closed() && !nativeResponse.completedByServer()) {
             threads.newThread(cancel).start();
         }
+        // The connection closing is the last signal left when the stream reports neither.
+        // An HTTP/2 connection that drops before the server reads a RST_STREAM (an h2c
+        // client gone after the upgrade, a lost network) closes its streams through
+        // DefaultHttp2Stream.onClose, where the same quarkus-micrometer NullPointerException
+        // is raised before Vert.x schedules the exception or the close handler. The listener
+        // goes on the channel's close future, which several streams can share, and is
+        // removed when the exchange ends so a keep-alive connection does not collect one per
+        // request.
+        if (rc.request().connection() instanceof ConnectionBase connection) {
+            var closed = connection.channel().closeFuture();
+            ChannelFutureListener lost = f -> {
+                if (!nativeResponse.completedByServer()) {
+                    threads.newThread(cancel).start();
+                }
+            };
+            closed.addListener(lost);
+            return () -> closed.removeListener(lost);
+        }
+        return () -> { };
     }
 
     private void upgrade(RoutingContext rc) {

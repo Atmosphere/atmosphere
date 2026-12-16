@@ -71,6 +71,7 @@ public final class DurableRunResumer {
     private final DurableRunSpine spine;
     private final java.util.function.Function<String, java.util.Optional<ResumableEndpointRegistry.EndpointContext>>
             endpoints;
+    private final java.util.function.Consumer<String> parked;
 
     /**
      * A resumer whose admin re-drive resolves endpoints in the process
@@ -89,8 +90,36 @@ public final class DurableRunResumer {
     public DurableRunResumer(DurableRunSpine spine,
                              java.util.function.Function<String,
                                      java.util.Optional<ResumableEndpointRegistry.EndpointContext>> endpoints) {
+        this(spine, endpoints, runId -> { });
+    }
+
+    /**
+     * @param spine     the spine the runs are resumed through
+     * @param endpoints the live re-drive context of an endpoint path, for an
+     *                  admin re-drive
+     * @param parked    told the id of a run that is not resumed because a park
+     *                  holds it ({@link DurableRunSpine.ResumeOutcome.None#parked()}),
+     *                  so what wakes parked runs can make sure it will be
+     */
+    public DurableRunResumer(DurableRunSpine spine,
+                             java.util.function.Function<String,
+                                     java.util.Optional<ResumableEndpointRegistry.EndpointContext>> endpoints,
+                             java.util.function.Consumer<String> parked) {
         this.spine = Objects.requireNonNull(spine, "spine");
         this.endpoints = Objects.requireNonNull(endpoints, "endpoints");
+        this.parked = Objects.requireNonNull(parked, "parked");
+    }
+
+    /** Tell {@link #parked} about {@code runId} when a park holds it, then hand {@code outcome} back. */
+    private DurableRunSpine.ResumeOutcome noteParked(String runId, DurableRunSpine.ResumeOutcome outcome) {
+        if (outcome instanceof DurableRunSpine.ResumeOutcome.None none && none.isParked()) {
+            try {
+                parked.accept(runId);
+            } catch (RuntimeException e) {
+                logger.warn("Resume of run {}: its park could not be looked at ({})", runId, e.toString(), e);
+            }
+        }
+        return outcome;
     }
 
     /**
@@ -132,7 +161,7 @@ public final class DurableRunResumer {
                          AgentRuntime runtime, StreamingSession freshSession,
                          PromptRedriver redriver, org.atmosphere.cpr.AtmosphereResource resource) {
         Objects.requireNonNull(freshSession, "freshSession");
-        return drive(spine.beginResume(runId, requesterPrincipal),
+        return drive(noteParked(runId, spine.beginResume(runId, requesterPrincipal)),
                 liveTools, approvalStrategy, runtime, freshSession, redriver, resource);
     }
 
@@ -153,9 +182,19 @@ public final class DurableRunResumer {
      */
     public Status resumeAsAdmin(String runId, StreamingSession freshSession) {
         Objects.requireNonNull(freshSession, "freshSession");
-        var outcome = spine.beginResumeAsAdmin(runId);
+        var outcome = noteParked(runId, spine.beginResumeAsAdmin(runId));
         if (outcome instanceof DurableRunSpine.ResumeOutcome.Resume resume) {
-            var endpoint = endpoints.apply(resume.context().endpointPath());
+            java.util.Optional<ResumableEndpointRegistry.EndpointContext> endpoint;
+            List<ToolDefinition> tools;
+            try {
+                endpoint = endpoints.apply(resume.context().endpointPath());
+                tools = endpoint.isPresent() ? endpoint.get().tools().get() : List.of();
+            } catch (RuntimeException e) {
+                // The resume holds the run's lease and renews it: an endpoint
+                // that cannot be resolved gives it back, the run stays resumable.
+                spine.releaseDrive(resume.context());
+                throw e;
+            }
             if (endpoint.isEmpty()) {
                 logger.warn("Admin resume of run {}: endpoint '{}' is not registered; cannot re-drive",
                         resume.context().runId(), resume.context().endpointPath());
@@ -167,7 +206,7 @@ public final class DurableRunResumer {
                 }
                 return Status.NOT_FOUND;
             }
-            return drive(outcome, endpoint.get().tools().get(), null,
+            return drive(outcome, tools, null,
                     endpoint.get().runtime(), freshSession, endpoint.get().redriver(), null);
         }
         return drive(outcome, List.of(), null, null, freshSession, null, null);
@@ -196,6 +235,9 @@ public final class DurableRunResumer {
                     // (claimed re-entrantly by this node): neither the runtime
                     // nor a release may touch it, that drive completes it.
                     logger.info("Resume of run {}: it is being driven here already", context.runId());
+                    // This scope drives nothing: its own lease renewal stops,
+                    // the live drive renews the lease.
+                    context.markEnded();
                     return Status.NOT_FOUND;
                 }
                 case ENDED -> {
@@ -220,12 +262,16 @@ public final class DurableRunResumer {
             spine.releaseDrive(context);
             return Status.NOT_FOUND;
         }
-        // The re-drive's session carries the run's scope, so its journaled
-        // seams replay against it whichever runtime drives it.
-        var scoped = new ScopedRunSession(freshSession, context);
-        freshSession = scoped;
+        ScopedRunSession scoped = null;
         var ok = false;
         try {
+            // The re-drive's session carries the run's scope, so its journaled
+            // seams replay against it whichever runtime drives it.
+            scoped = new ScopedRunSession(freshSession, context);
+            freshSession = scoped;
+            // The rounds are keyed under the model turn the seed was recorded in,
+            // which a runtime re-driven from it does not begin again.
+            context.resumeModelTurn(resume.seed().modelTurn());
             var execContext = reconstruct(resume.seed(), liveTools, approvalStrategy,
                     freshSession.sessionId());
             Objects.requireNonNull(runtime, "runtime").execute(execContext, freshSession);
@@ -236,7 +282,9 @@ public final class DurableRunResumer {
                 freshSession.error(e);
             }
         } finally {
-            scoped.end();
+            if (scoped != null) {
+                scoped.end();
+            }
             spine.completeDrive(context, ok);
         }
         return Status.RESUMED;
@@ -255,10 +303,11 @@ public final class DurableRunResumer {
     private PromptRedriver.Outcome redriveBody(DurableRunSpine.ResumeOutcome.Resume resume, PromptRedriver redriver,
                                 StreamingSession freshSession, org.atmosphere.cpr.AtmosphereResource resource) {
         var context = resume.context();
-        var scoped = new ScopedRunSession(freshSession, context);
+        ScopedRunSession scoped = null;
         // What a redriver that throws ends the run with.
         var outcome = PromptRedriver.Outcome.FAILED;
         try {
+            scoped = new ScopedRunSession(freshSession, context);
             outcome = redriver.redrive(resume.prompt(), scoped, resource);
             if (outcome == null) {
                 outcome = PromptRedriver.Outcome.FAILED;
@@ -266,15 +315,18 @@ public final class DurableRunResumer {
         } catch (Exception e) {
             logger.warn("Resume of run {} failed invoking its @Prompt body again", context.runId(), e);
             try {
-                if (!scoped.isClosed()) {
-                    scoped.error(e);
+                var sink = scoped != null ? scoped : freshSession;
+                if (!sink.isClosed()) {
+                    sink.error(e);
                 }
             } catch (RuntimeException writeFailure) {
                 logger.debug("Could not send the failure of run {}", context.runId(), writeFailure);
             }
         } finally {
             if (outcome == PromptRedriver.Outcome.COMPLETED || outcome == PromptRedriver.Outcome.FAILED) {
-                scoped.end();
+                if (scoped != null) {
+                    scoped.end();
+                }
                 spine.completeDrive(context, outcome == PromptRedriver.Outcome.COMPLETED);
             }
         }

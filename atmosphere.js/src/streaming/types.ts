@@ -98,6 +98,12 @@ export interface StreamingMessage {
   seq: number;
   /** AiEvent type name (e.g., "text-delta", "tool-start"). Present only in AiEvent format. */
   event?: string;
+  /** The code of an `error` frame refusing a human-input answer (`REFUSED`, `MALFORMED`, `TOO_LARGE`, `BUSY`, `ALREADY_ANSWERED`). */
+  code?: string;
+  /** The question an `error` frame refusing a human-input answer is about (`hin_…`). */
+  requestId?: string;
+  /** Whether an `error` frame leaves what it is about open (a refused answer: the question still waits). */
+  recoverable?: boolean;
 }
 
 /**
@@ -142,6 +148,68 @@ export type ToolPart =
   | { type: 'tool-call'; toolName: string; arguments: Record<string, unknown>; state: 'started' }
   | { type: 'tool-result'; toolName: string; result: unknown; state: 'completed' }
   | { type: 'tool-error'; toolName: string; error: string; state: 'error' };
+
+/**
+ * A question the server asks a person and waits for (the `human-input-required`
+ * AiEvent): a `@Prompt` body asked it through `HumanDesk`, or the model asked it
+ * with the built-in `ask_human` tool. Answer it with
+ * {@link StreamingHandle.answer} or decline it with {@link StreamingHandle.decline}.
+ */
+export interface HumanInputQuestion {
+  /** The question's id (`hin_…`), the same on every drive of a durable run. */
+  requestId: string;
+  /** The key the question was asked under. */
+  questionKey: string;
+  /** What the person is asked. */
+  prompt: string;
+  /**
+   * The JSON schema of the answer (`{"type":"string"}`, an object schema, ...),
+   * or `null` when the server could not render one.
+   */
+  jsonSchema: Record<string, unknown> | null;
+  /** What the server shows beside the prompt. */
+  context: Record<string, unknown>;
+  /** Seconds until the question expires, when it was sent. */
+  expiresIn: number;
+}
+
+/**
+ * Why the server did not record an answer sent with {@link StreamingHandle.answer}
+ * or {@link StreamingHandle.decline}. For every code but `ALREADY_ANSWERED` the
+ * question still waits, so the person can answer again.
+ */
+export interface HumanInputError {
+  /** The question the answer was for. */
+  requestId: string;
+  /**
+   * `REFUSED` (not authorized to answer it), `MALFORMED` (not the expected
+   * answer), `TOO_LARGE`, `BUSY` (a run parked on the question could not record
+   * it now: nothing was recorded, send the same answer again),
+   * `ALREADY_ANSWERED` (the question ended elsewhere: another answer, its
+   * expiry or a cancel was recorded first; drop it), or a newer code.
+   */
+  code: 'REFUSED' | 'MALFORMED' | 'TOO_LARGE' | 'BUSY' | 'ALREADY_ANSWERED' | (string & {});
+  /** The server's message, safe to show. */
+  message: string;
+  /** Whether the same answer can be sent again as it is (`BUSY`). */
+  retry: boolean;
+  /** Whether the question no longer waits (`ALREADY_ANSWERED`): it can no longer be answered. */
+  ended: boolean;
+}
+
+/**
+ * A durable run parked on a question that outlives its turn (the server's
+ * `ai.run.parked` metadata frame, right after the question's
+ * `human-input-required` frame): no thread waits on it and its turn's stream
+ * stops without a terminal frame. The run is not over: it wakes once the
+ * question is answered, declined or expires, and streams on under its run id.
+ */
+export interface RunParked {
+  /** The question the run parked on (`hin_…`). */
+  requestId: string;
+  /** When the question expires (ISO-8601), or `null` when the server sent none. */
+  expiresAt: string | null;
+}
 
 /**
  * Event handlers for a streaming session.
@@ -197,6 +265,27 @@ export interface StreamingHandlers {
    * fire so existing untyped consumers keep working.
    */
   onToolPart?: (part: ToolPart) => void;
+  /**
+   * Called when the server asks a person a question and waits for the answer
+   * (`human-input-required`). The typed counterpart to {@link #onAiEvent},
+   * which fires too. Answer with {@link StreamingHandle.answer}, decline with
+   * {@link StreamingHandle.decline}.
+   */
+  onHumanInput?: (question: HumanInputQuestion) => void;
+  /**
+   * Called when the server refused an answer to a question (its own `error`
+   * frame, which never ends the turn that asked): the question still waits.
+   */
+  onHumanInputError?: (error: HumanInputError) => void;
+  /**
+   * Called when the run of the turn this handle follows parked on a question
+   * (the `ai.run.parked` metadata frame, which {@link #onMetadata} still
+   * receives). The turn is not streaming any more although no terminal frame
+   * came: a UI stops its "generating" state, keeps the question answerable and
+   * lets the person type. Once the question is answered the run wakes and its
+   * frames reach the same handlers, then its terminal frame ends the turn.
+   */
+  onRunParked?: (parked: RunParked) => void;
   /** Called when the session completes, errors or is cancelled, with aggregated stats and routing info. */
   onSessionComplete?: (stats: SessionStats, routing: RoutingInfo) => void;
   /**
@@ -276,6 +365,15 @@ export interface StreamingHandle {
    * for the current phase.
    */
   readonly connectionStatus: import('../resilience').ConnectionStatus;
+  /**
+   * The question the run of the followed turn is parked on
+   * ({@link StreamingHandlers.onRunParked}), or `null`: cleared when the run
+   * streams on or ends, when the question ended elsewhere (`ALREADY_ANSWERED`)
+   * and on {@link #send}. A `send` while a run is parked follows the new turn:
+   * the parked run's later frames are then not reported on this handle (a
+   * subscription that reattaches with its run id receives them).
+   */
+  readonly parked: RunParked | null;
   /** Send a prompt/message to the server to start or continue streaming. */
   /** Send a prompt; returns the run id it went under when the request mints one (`clientRunId`), else `null`. */
   send(message: string | object, options?: SendOptions): string | null;
@@ -291,6 +389,22 @@ export interface StreamingHandle {
    * guard, and every frame of the answer is discarded.
    */
   resetSession(): void;
+  /**
+   * Answer the question `requestId` (from {@link StreamingHandlers.onHumanInput})
+   * with `value`, sent as JSON: a string for a `{"type":"string"}` schema, an
+   * object, number or boolean otherwise. Sent as a control frame: it does not
+   * start a new turn, and the handle keeps following the turn that asked.
+   *
+   * @throws Error when `requestId` is not a question id (`hin_…`) or `value` is `undefined`
+   */
+  answer(requestId: string, value: unknown): void;
+  /**
+   * Decline the question `requestId`, with an optional reason the server
+   * passes on. Sent as a control frame, as {@link #answer} is.
+   *
+   * @throws Error when `requestId` is not a question id (`hin_…`)
+   */
+  decline(requestId: string, reason?: string): void;
   /**
    * Suspend the underlying subscription: the connection stays open but
    * frames that arrive while suspended are dropped, not buffered.

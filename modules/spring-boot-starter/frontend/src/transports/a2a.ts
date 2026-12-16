@@ -171,6 +171,8 @@ export class A2aChatTransport implements ChatTransport {
     void this.exchange(text, this.abort.signal)
   }
 
+  readonly canSendControl = false
+
   sendControl(): void {
     // A2A has no client→server control channel mid-stream (approvals flow
     // over the Atmosphere transport only) — documented no-op.

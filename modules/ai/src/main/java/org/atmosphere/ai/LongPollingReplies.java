@@ -45,7 +45,7 @@ import java.util.function.Predicate;
  * {@link DefaultStreamingSession} whose client is on long-polling does not
  * stream: it keeps its frames in a bounded {@link Buffer} and hands them over
  * complete, at its terminal frame, at a frame the client must answer before
- * the reply can go on ({@code approval-required}), and at the run id
+ * the reply can go on ({@code approval-required}, {@code human-input-required}), and at the run id
  * ({@code X-Atmosphere-Run-Id} metadata), which a client that loses its
  * connection mid-reply needs to reattach to the run. Handing over parks the
  * frames under the client's tracking id and resumes the poll waiting for it, if

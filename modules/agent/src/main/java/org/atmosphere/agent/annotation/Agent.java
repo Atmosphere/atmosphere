@@ -184,4 +184,21 @@ public @interface Agent {
      * responseAsOn = {ProtocolSurface.A2A, ProtocolSurface.OPENAI})}</p>
      */
     ProtocolSurface[] responseAsOn() default {};
+
+    /**
+     * Offer the model the built-in {@code ask_human} tool
+     * ({@link org.atmosphere.ai.human.AskHumanTool}): the model asks the person
+     * a question in its own words and receives the answer as text. The
+     * question waits live, bounded by its timeout and the turn's deadline; it
+     * never parks the run. It is answered over the same wire as a question a
+     * {@code @Prompt} body asks through {@link org.atmosphere.ai.human.HumanDesk}
+     * ({@code /__approval/<requestId>/respond} or {@code .../deny}), by the run's
+     * principal. A headless agent and the agent's MCP surface do not offer it:
+     * they have no turn to ask a person in. The agent's OpenAI-compatible, batch
+     * and channel surfaces carry no answer, so there the tool answers at once
+     * that nobody can be asked.
+     *
+     * <p>Defaults to {@code false}: the tool is not offered.</p>
+     */
+    boolean humanInput() default false;
 }

@@ -108,6 +108,8 @@ public final class AtmosphereBootstrap {
      * {@code atmosphere.ai.runtime} names and uses the native clients a bean
      * bound into the environment. In a running application it is the
      * {@code AiEnvironment} CDI bean ({@code AtmosphereAiEnvironmentProducer}).
+     * Also sets {@code quarkus.atmosphere.ai.human.max-parked-runs}, when set,
+     * as the framework's bound on the runs parked on a human's question.
      * A no-op when {@code atmosphere-ai} (an optional dependency) is
      * absent; no type from it is linked before that check.
      *
@@ -116,6 +118,7 @@ public final class AtmosphereBootstrap {
     public static void bridgeAiKnobs(AtmosphereFramework framework) {
         if (hasAiConfig()) {
             AiKnobBridge.install(framework);
+            AiKnobBridge.bridgeMaxParkedRuns(framework);
         }
     }
 

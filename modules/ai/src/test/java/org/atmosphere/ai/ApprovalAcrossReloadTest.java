@@ -147,6 +147,26 @@ class ApprovalAcrossReloadTest {
     }
 
     @Test
+    void aReloadedPageGetsTheCardOfAQuestionToAHumanOnlyWhileItWaits() throws Exception {
+        var run = runAwaitingApproval();
+        var stopWaiting = run.session().awaitingHumanInput("hin_0123456789abcdef01234567");
+        run.session().emit(new AiEvent.HumanInputRequired("hin_0123456789abcdef01234567", "confirm",
+                "Ship?", "{\"type\":\"string\"}", Map.of(), 60));
+
+        var waiting = new ArrayList<String>();
+        RunReattachSupport.replayPendingRun(reconnected(run.runId(), "reloaded",
+                AtmosphereResource.TRANSPORT.WEBSOCKET, waiting), run.registry());
+        assertEquals(List.of("tool-start", "approval-required", "human-input-required"), events(waiting));
+
+        stopWaiting.run();
+        var answered = new ArrayList<String>();
+        RunReattachSupport.replayPendingRun(reconnected(run.runId(), "reloaded-again",
+                AtmosphereResource.TRANSPORT.WEBSOCKET, answered), run.registry());
+        assertEquals(List.of("tool-start", "approval-required"), events(answered),
+                "an answered question shows no card");
+    }
+
+    @Test
     void anApprovalWaitsNoLongerThanItsTurn() {
         var tool = ToolDefinition.builder("reset_city_data", "Reset a city's data")
                 .parameter("city", "the city", "string")

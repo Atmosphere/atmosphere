@@ -479,7 +479,7 @@ public final class McpHandler implements AtmosphereHandler {
             if (removed != null) {
                 // Fail any in-flight server-initiated request so callers
                 // awaiting an elicitation response unblock (Invariant #2).
-                var cancelled = removed.close();
+                var cancelled = closeSession(removed);
                 logger.info("MCP session terminated: {} ({} pending server request(s) cancelled)",
                         sessionId, cancelled);
             }
@@ -682,9 +682,25 @@ public final class McpHandler implements AtmosphereHandler {
         }
         var session = stream.session();
         sessions.remove(session.sessionId(), session);
-        var cancelled = session.close();
+        var cancelled = closeSession(session);
         logger.debug("MCP session {} closed with its WebSocket {} ({} pending server request(s) cancelled)",
                 session.sessionId(), resource.uuid(), cancelled);
+    }
+
+    /**
+     * Close a session and settle the tasks it owns: once it is closed no
+     * request can reach them (Invariant #2).
+     *
+     * @return the number of pending server-initiated requests cancelled
+     */
+    private int closeSession(McpSession session) {
+        var cancelled = session.close();
+        var tasks = protocolHandler.taskManager()
+                .release(McpTaskManager.Owner.session(session.sessionId()), "Session closed");
+        if (tasks > 0) {
+            logger.debug("MCP session {} closed: {} running task(s) cancelled", session.sessionId(), tasks);
+        }
+        return cancelled;
     }
 
     private static boolean isWebSocket(AtmosphereResource resource) {
@@ -707,7 +723,7 @@ public final class McpHandler implements AtmosphereHandler {
         for (var sessionId : Set.copyOf(sessions.keySet())) {
             var session = sessions.remove(sessionId);
             if (session != null) {
-                session.close();
+                closeSession(session);
             }
         }
         webSocketStreams.clear();
@@ -730,7 +746,7 @@ public final class McpHandler implements AtmosphereHandler {
             if (entry.getValue().isExpired(sessionTtlMs)) {
                 it.remove();
                 evicted++;
-                var cancelled = entry.getValue().close();
+                var cancelled = closeSession(entry.getValue());
                 logger.info("Evicted expired MCP session: {} ({} pending server request(s) cancelled)",
                         entry.getKey(), cancelled);
             }

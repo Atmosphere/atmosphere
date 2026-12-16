@@ -25,11 +25,13 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 /**
  * The one gather algorithm behind {@link AgentFleet#parallel(Gather, AgentCall...)}.
@@ -53,6 +55,17 @@ final class GatherRun {
     }
 
     static Gathered gather(AgentFleet fleet, Gather rule, AgentCall... calls) {
+        return gather(fleet, rule, fleet::parallelCancellable, calls);
+    }
+
+    /**
+     * {@link #gather(AgentFleet, Gather, AgentCall...)} dispatching the
+     * branches through {@code dispatch} instead of the fleet's
+     * {@link AgentFleet#parallelCancellable}; it must return one handle per
+     * call, keyed as {@code parallelCancellable} keys them.
+     */
+    static Gathered gather(AgentFleet fleet, Gather rule,
+                           Function<AgentCall[], Map<String, AgentExecution>> dispatch, AgentCall... calls) {
         Objects.requireNonNull(rule, "rule");
         if (calls == null || calls.length == 0) {
             throw new IllegalArgumentException("parallel(Gather, ...) requires at least one AgentCall");
@@ -79,7 +92,7 @@ final class GatherRun {
         var start = System.nanoTime();
         var hasDeadline = rule.deadline() != null;
         var deadlineNanos = hasDeadline ? start + saturatedNanos(rule.deadline()) : 0L;
-        var handles = fleet.parallelCancellable(calls);
+        var handles = dispatch.apply(calls);
 
         var completions = new LinkedBlockingQueue<String>();
         var pending = new LinkedHashSet<String>(handles.keySet());
@@ -166,6 +179,22 @@ final class GatherRun {
             ordered.put(key, settled.get(key));
         }
         return new Gathered(satisfied, accepted, ordered, superseded);
+    }
+
+    /**
+     * Whether {@code results}, branches of a gather over {@code branches}
+     * branches that ended already, satisfy {@code rule} on their own: as many
+     * of them count toward it as it needs.
+     */
+    static boolean satisfiedBy(Gather rule, int branches, List<AgentResult> results) {
+        var needed = needed(rule, branches);
+        var accepted = 0;
+        for (var result : results) {
+            if (counts(rule, result) && ++accepted >= needed) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** How many accepted results satisfy {@code rule} over {@code branches} branches. */

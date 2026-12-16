@@ -54,8 +54,11 @@ import java.util.function.Consumer;
  * via the negotiated {@code io.modelcontextprotocol/tasks} extension (SEP-2663):
  * {@code tools/call} returns a {@code CreateTaskResult} handle the client polls
  * with {@code tasks/get}, plus {@code tasks/cancel}/{@code tasks/update}. There
- * is no {@code tasks/list} on the stateless model. {@code resources/subscribe}
- * remains session-only and reports {@code METHOD_NOT_FOUND}.</p>
+ * is no {@code tasks/list} on the stateless model. A task answers only the
+ * requestor that created it: the authenticated principal when there is one,
+ * otherwise the initialized MCP session, otherwise whoever holds its random
+ * task id. {@code resources/subscribe} remains session-only and reports
+ * {@code METHOD_NOT_FOUND}.</p>
  */
 final class StatelessDialect implements ProtocolDialect {
 
@@ -167,7 +170,12 @@ final class StatelessDialect implements ProtocolDialect {
             if (denial != null) {
                 return denial;
             }
-            var task = core.startToolTask(ctx.resource(), toolOpt.get(), params);
+            var owner = core.taskOwner(ctx.resource(), true);
+            if (owner == null) {
+                return JsonRpc.Response.error(ctx.id(), JsonRpc.INVALID_REQUEST,
+                        "Could not resolve the requestor of this task");
+            }
+            var task = core.startToolTask(ctx.resource(), toolOpt.get(), params, owner);
             // CreateTaskResult = Result & Task with resultType:"task".
             var m = new LinkedHashMap<String, Object>();
             m.put(Mcp2026.RESULT_TYPE, Mcp2026.RESULT_TYPE_TASK);
@@ -273,7 +281,8 @@ final class StatelessDialect implements ProtocolDialect {
                     "Cannot cancel task: already in terminal status '"
                             + lookup.task().status().wireValue() + "'");
         }
-        var cancelled = core.taskManager().cancel(lookup.task().taskId(), "Cancelled by request");
+        var cancelled = core.taskManager().cancel(lookup.task().taskId(), lookup.owner(),
+                "Cancelled by request");
         var task = cancelled.orElse(lookup.task());
         var m = new LinkedHashMap<String, Object>();
         m.put(Mcp2026.RESULT_TYPE, Mcp2026.RESULT_TYPE_COMPLETE);
@@ -336,25 +345,30 @@ final class StatelessDialect implements ProtocolDialect {
         return cacheable(ctx, core.handleResourcesRead(ctx.id(), params));
     }
 
-    /** Result of resolving a {@code taskId} param: exactly one of task/error is set. */
-    private record TaskLookup(McpTask task, JsonRpc.Response error) {}
+    /**
+     * Result of resolving a {@code taskId} param: exactly one of task/error is
+     * set; {@code owner} is the requestor the task was found for.
+     */
+    private record TaskLookup(McpTask task, McpTaskManager.Owner owner, JsonRpc.Response error) {}
 
     private TaskLookup requireTask(McpRequestContext ctx) {
         if (!ctx.clientSupportsExtension(Mcp2026.EXT_TASKS)) {
-            return new TaskLookup(null, missingTasksCapability(ctx.id()));
+            return new TaskLookup(null, null, missingTasksCapability(ctx.id()));
         }
         var params = ctx.params();
         if (params == null || !params.has(Mcp2026.TASK_ID) || !params.get(Mcp2026.TASK_ID).isString()) {
-            return new TaskLookup(null, JsonRpc.Response.error(ctx.id(),
+            return new TaskLookup(null, null, JsonRpc.Response.error(ctx.id(),
                     JsonRpc.INVALID_PARAMS, "Missing taskId"));
         }
         var taskId = params.get(Mcp2026.TASK_ID).stringValue();
-        var task = core.taskManager().get(taskId);
+        // A task created by another requestor answers exactly as an unknown id.
+        var owner = core.taskOwner(ctx.resource(), true);
+        var task = core.taskManager().get(taskId, owner);
         if (task.isEmpty()) {
-            return new TaskLookup(null, JsonRpc.Response.error(ctx.id(),
+            return new TaskLookup(null, null, JsonRpc.Response.error(ctx.id(),
                     JsonRpc.INVALID_PARAMS, "Unknown task: " + taskId));
         }
-        return new TaskLookup(task.get(), null);
+        return new TaskLookup(task.get(), owner, null);
     }
 
     /** Build the {@code Task} wire fields (SEP-2663), inlining result/error for terminal states. */

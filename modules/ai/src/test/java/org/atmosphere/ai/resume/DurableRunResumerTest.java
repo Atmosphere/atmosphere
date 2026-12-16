@@ -49,7 +49,7 @@ class DurableRunResumerTest {
     }
 
     private static DurableRunSpine spine(EffectJournal journal) {
-        return new DurableRunSpine(journal, new DurableRunConfig(true, TTL, true), "proc");
+        return new DurableRunSpine(journal, new DurableRunConfig(true, TTL, true), "proc", null, (tick, period) -> () -> { });
     }
 
     private static void recordSeed(EffectJournal journal, String userId) {

@@ -1055,7 +1055,15 @@ public class DefaultBroadcaster implements Broadcaster {
             bc.getBroadcasterCache().clearCache(getID(), r.uuid(), token.cache);
             try {
                 request.setAttribute(getID(), token.future);
-                request.setAttribute(MAX_INACTIVE, System.currentTimeMillis());
+                // The idle clock IdleResourceInterceptor sweeps. A WebSocket refreshes it
+                // with every frame it sends, heartbeats included, and a write into a
+                // half-open socket proves nothing: stamping it here would keep a dead
+                // member of a busy room alive. The other transports send their messages and
+                // heartbeats on separate requests, which leave the clock of the connection
+                // the server writes to untouched, so the write is their refresh.
+                if (r.transport() != AtmosphereResource.TRANSPORT.WEBSOCKET) {
+                    request.setAttribute(MAX_INACTIVE, System.currentTimeMillis());
+                }
                 request.setAttribute(usingTokenIdForAttribute, token);
 
                 if (willBeResumed && !r.atmosphereResourceEventListener().isEmpty()) {

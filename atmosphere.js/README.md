@@ -1243,6 +1243,68 @@ admitted)
 (`own` is `true` for this connection's own prompt); `useStreamingRN` takes the same
 `onPrompt` option.
 
+#### Questions the server asks a person
+
+When a `@Prompt` body asks through `HumanDesk`, or the model calls the built-in
+`ask_human` tool, the turn waits for a person's answer. The server sends a
+`human-input-required` frame. `onHumanInput` reports it typed, and `onAiEvent`
+still fires for it. Answer with `handle.answer(requestId, value)` or decline
+with `handle.decline(requestId, reason?)`:
+
+```typescript
+const handle = await subscribeStreaming(atmosphere, { url: '/ai/publisher', transport: 'websocket' }, {
+  onStreamingText: (text) => process.stdout.write(text),
+  onHumanInput: ({ requestId, prompt, jsonSchema, context, expiresIn }) => {
+    // jsonSchema is the answer's schema, parsed: {"type":"string"}, an object schema, ...
+    showCard(prompt, jsonSchema, context, expiresIn, {
+      onAnswer: (value) => handle.answer(requestId, value),   // sent as JSON
+      onDecline: (why) => handle.decline(requestId, why),
+    });
+  },
+  onHumanInputError: ({ requestId, code, message, retry, ended }) => {
+    // ALREADY_ANSWERED (ended): the question ended elsewhere, its card goes.
+    // BUSY (retry): nothing was recorded, the same answer can be sent again.
+    // REFUSED | MALFORMED | TOO_LARGE: the question still waits for another answer.
+    if (ended) dropCard(requestId);
+    else showCardError(requestId, retry ? `${message} (try again)` : message);
+  },
+  onRunParked: ({ requestId, expiresAt }) => {
+    // The run parked on the question: stop the "generating" state, keep the card.
+    showWaitingForAnswer(requestId, expiresAt);
+  },
+});
+```
+
+- **Control frames.** `answer` sends `/__approval/<requestId>/respond <JSON>` and
+  `decline` sends `/__approval/<requestId>/deny [reason]`. They do not start a
+  new turn: the handle keeps following the turn that asked, and the rest of its
+  reply streams in as usual.
+- **Request ids.** Both throw for a request id that is not `hin_` followed by
+  letters or digits, and send nothing.
+- **Refused answers.** The server answers an answer it did not record with an
+  `error` frame of its own (`code`, `requestId`, `recoverable: true`).
+  `onHumanInputError` reports it, and it never ends the turn or fires `onError`.
+  `BUSY` (`retry: true`) comes from a run parked on the question that could not
+  record the answer now: send the same answer again. `ALREADY_ANSWERED`
+  (`ended: true`) means another answer, the question's expiry or a cancel was
+  recorded first: the question no longer waits.
+- **Parked runs.** A durable run whose question outlives its turn parks: the
+  server sends the question, then an `ai.run.parked` metadata frame
+  (`{"requestId":"hin_…","expiresAt":"<ISO-8601>"}`), and the turn's stream stops
+  with no terminal frame. `onRunParked` reports it (`onMetadata` still fires) and
+  `handle.parked` holds it until the run streams on or ends, the question ends
+  elsewhere, or `send` starts another turn. Once the question is answered the
+  run wakes and its frames, written under the run id and numbered by the run's
+  own events (so a reconnect in the middle of the wake drops what it already
+  received), reach the same handlers, ending with its terminal frame; a subscription that reattaches with the run id
+  (`request.runId`, or the id the tab kept after a reload) gets the question back
+  and follows the wake the same way. After a `send` while a run is parked, the
+  handle follows the new turn and does not report the parked run's frames.
+- **Hooks.** The React, Vue, Svelte and React Native streaming hooks do not
+  expose `onHumanInput`, `onRunParked`, `answer` or `decline`, and their
+  `isStreaming` stays `true` while a run is parked; use `subscribeStreaming` for
+  a surface that answers questions.
+
 For framework-specific wrappers, see `useStreaming` (React/Vue) and `createStreamingStore` (Svelte) in the [Framework Hooks](#framework-hooks) section above.
 
 ### Lifecycle hooks (resilience)

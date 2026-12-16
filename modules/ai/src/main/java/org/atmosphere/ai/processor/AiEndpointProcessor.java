@@ -318,6 +318,13 @@ public class AiEndpointProcessor implements Processor<Object> {
             // to call its agents in-process.
             agentDirectory(framework).ifPresent(directory ->
                     injectables.put(org.atmosphere.ai.invoke.AgentDirectory.class, directory));
+            // A @Prompt method may declare a HumanDesk to ask a human a typed
+            // question; it receives the desk of its turn, asking through this
+            // application's pending questions.
+            if (framework.getAtmosphereConfig() != null) {
+                injectables.put(org.atmosphere.ai.human.HumanDesk.class,
+                        org.atmosphere.ai.human.HumanDesk.of(framework.getAtmosphereConfig()));
+            }
             // Harness PLANNING / FILESYSTEM: attach the plan store + file
             // provider and register the built-in tool floors (or defer to a
             // native runtime surface) before the handler snapshots the
@@ -515,7 +522,7 @@ public class AiEndpointProcessor implements Processor<Object> {
             return;
         }
         var name = openAiServingName(path);
-        var pipeline = servingPipeline(runtime, systemPrompt, model, memory, toolRegistry,
+        var pipeline = surfacePipeline(runtime, systemPrompt, model, memory, toolRegistry,
                 guardrails, policies, contextProviders, metrics, responseType, injectables,
                 cachePolicy, intentRouting);
         if (org.atmosphere.ai.openai.OpenAiServingRegistrar.registerAgent(
@@ -544,7 +551,7 @@ public class AiEndpointProcessor implements Processor<Object> {
             return;
         }
         var name = openAiServingName(path);
-        var pipeline = servingPipeline(runtime, systemPrompt, model, memory, toolRegistry,
+        var pipeline = surfacePipeline(runtime, systemPrompt, model, memory, toolRegistry,
                 guardrails, policies, contextProviders, metrics, responseType, injectables,
                 cachePolicy, intentRouting);
         if (org.atmosphere.ai.batch.BatchServingRegistrar.registerAgent(
@@ -631,6 +638,28 @@ public class AiEndpointProcessor implements Processor<Object> {
         // escalates at once instead of parking the request for confirmTimeout.
         pipeline.setIntentConfirmationAvailable(false);
         return pipeline;
+    }
+
+    /**
+     * The pipeline behind an endpoint's OpenAI-compatible and batch surfaces:
+     * {@link #servingPipeline} without the application's {@code HumanDesk}
+     * among its tool injectables. No answer to a question reaches these
+     * surfaces, so with no desk the {@code ask_human} tool answers at once
+     * that nobody can be asked, rather than waiting out its timeout for an
+     * answer that cannot come. The in-process surface builds its pipeline with
+     * {@link #servingPipeline} and keeps the desk: its caller answers through
+     * the turn's cursor. Package-private for {@code AskHumanEndpointTest}.
+     */
+    static org.atmosphere.ai.AiPipeline surfacePipeline(AgentRuntime runtime, String systemPrompt,
+            String model, AiConversationMemory memory, ToolRegistry toolRegistry,
+            List<AiGuardrail> guardrails, List<GovernancePolicy> policies,
+            List<ContextProvider> contextProviders, AiMetrics metrics,
+            Class<?> responseType, java.util.Map<Class<?>, Object> injectables,
+            org.atmosphere.ai.llm.CacheHint.CachePolicy cachePolicy,
+            org.atmosphere.ai.intent.IntentRouting intentRouting) {
+        return servingPipeline(runtime, systemPrompt, model, memory, toolRegistry, guardrails, policies,
+                contextProviders, metrics, responseType, org.atmosphere.ai.human.AskHumanTool.withoutDesk(injectables),
+                cachePolicy, intentRouting);
     }
 
     /** Derive the serving name from an endpoint path: its last non-blank segment. */
@@ -731,11 +760,17 @@ public class AiEndpointProcessor implements Processor<Object> {
         return inline;
     }
 
+    /**
+     * {@code (String, StreamingSession)}, then optionally an
+     * {@code AtmosphereResource} and a {@code HumanDesk} (the desk of the turn),
+     * in either order, each at most once.
+     */
     private void validatePromptSignature(Method method) {
         var params = method.getParameterTypes();
-        if (params.length < 2 || params.length > 3) {
+        if (params.length < 2 || params.length > 4) {
             throw new IllegalArgumentException(
-                    "@Prompt method must have 2 or 3 parameters: (String, StreamingSession[, AtmosphereResource]). Found " + params.length);
+                    "@Prompt method must have 2 to 4 parameters: (String, StreamingSession[, AtmosphereResource]"
+                            + "[, HumanDesk]). Found " + params.length);
         }
         if (params[0] != String.class) {
             throw new IllegalArgumentException(
@@ -745,9 +780,17 @@ public class AiEndpointProcessor implements Processor<Object> {
             throw new IllegalArgumentException(
                     "@Prompt method second parameter must be StreamingSession. Found " + params[1].getName());
         }
-        if (params.length == 3 && !org.atmosphere.cpr.AtmosphereResource.class.isAssignableFrom(params[2])) {
-            throw new IllegalArgumentException(
-                    "@Prompt method third parameter must be AtmosphereResource. Found " + params[2].getName());
+        var resource = false;
+        var desk = false;
+        for (var i = 2; i < params.length; i++) {
+            if (!resource && org.atmosphere.cpr.AtmosphereResource.class.isAssignableFrom(params[i])) {
+                resource = true;
+            } else if (!desk && params[i] == org.atmosphere.ai.human.HumanDesk.class) {
+                desk = true;
+            } else {
+                throw new IllegalArgumentException("@Prompt method parameter " + (i + 1)
+                        + " must be AtmosphereResource or HumanDesk, each at most once. Found " + params[i].getName());
+            }
         }
     }
 
@@ -867,6 +910,20 @@ public class AiEndpointProcessor implements Processor<Object> {
             logger.info("Web search enabled ({}): registered '{}' tool",
                     webSearch.engineName(),
                     org.atmosphere.ai.websearch.WebSearchTool.TOOL_NAME);
+        }
+        // Offer 'ask_human' when the endpoint declares humanInput and the
+        // application has a desk to ask through (Correctness Invariant #5).
+        if (annotation.humanInput()) {
+            if (framework.getAtmosphereConfig() != null) {
+                if (org.atmosphere.ai.human.AskHumanTool.register(registry, "@AiEndpoint " + annotation.path())) {
+                    logger.info("Human input enabled: registered '{}' tool",
+                            org.atmosphere.ai.human.AskHumanTool.TOOL_NAME);
+                }
+            } else {
+                logger.warn("@AiEndpoint {} declares humanInput, but its framework has no configuration to ask "
+                        + "through; '{}' is not registered", annotation.path(),
+                        org.atmosphere.ai.human.AskHumanTool.TOOL_NAME);
+            }
         }
         return registry;
     }

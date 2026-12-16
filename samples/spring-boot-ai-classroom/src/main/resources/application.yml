@@ -17,10 +17,11 @@ atmosphere:
     # A student that goes silent without closing (a laptop lid, a network that
     # drops packets) leaves its room: a connection with no traffic for two
     # minutes is closed and the room counts the student out. A message the room
-    # delivers to the connection counts as traffic too, so in a busy room a
-    # silent member stays until a write to it fails. The handshake asks every
-    # client for a heartbeat every 30 s, which atmosphere.js sends on its own,
-    # so a quiet but live tab is never closed.
+    # delivers to a WebSocket does not count as traffic, so a silent member
+    # leaves even a busy room (over SSE or long-polling, whose heartbeat travels
+    # on separate requests, it does count). The handshake asks every client for
+    # a heartbeat every 30 s, which atmosphere.js sends on its own, so a quiet
+    # but live tab is never closed.
     "[org.atmosphere.cpr.CometSupport.maxInactiveActivity]": 120000
     "[org.atmosphere.interceptor.HeartbeatInterceptor.clientHeartbeatFrequencyInSeconds]": 30
 

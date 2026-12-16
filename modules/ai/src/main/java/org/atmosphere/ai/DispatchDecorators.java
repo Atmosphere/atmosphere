@@ -24,6 +24,7 @@ import org.atmosphere.ai.identity.AgentFingerprint;
 import org.atmosphere.ai.lineage.LineageCapturingSession;
 import org.atmosphere.ai.lineage.LineageRecorder;
 import org.atmosphere.ai.lineage.LineageRecorderHolder;
+import org.atmosphere.ai.resume.ModelTurnMemo;
 import org.atmosphere.ai.tool.ToolDefinition;
 
 import java.util.ArrayList;
@@ -148,6 +149,11 @@ final class DispatchDecorators {
      *                           applied; over an {@link AiStreamingSession} the
      *                           caller MUST hand it the turn's tool events
      *                           ({@link LineageCapturingSession#observeToolEvent})
+     * @param memory             the memory layer, or {@code null} when none was
+     *                           applied; on a durable run the caller MUST bind
+     *                           it the turn's {@link ModelTurnMemo} once taken
+     *                           ({@link #bindTurn}), so a resume does not write
+     *                           the turn to the memory a second time
      */
     record Composed(
             StreamingSession target,
@@ -155,7 +161,19 @@ final class DispatchDecorators {
             String structuredSchemaText,
             String confidenceCueText,
             List<String> layers,
-            LineageCapturingSession lineage) {
+            LineageCapturingSession lineage,
+            MemoryCapturingSession memory) {
+
+        /**
+         * Bind the durable model turn this chain dispatches to its memory
+         * layer; nothing to do off the durable path ({@code memo} null) or
+         * without a memory layer.
+         */
+        void bindTurn(ModelTurnMemo memo) {
+            if (memory != null && memo != null) {
+                memory.bindTurn(memo);
+            }
+        }
     }
 
     /**
@@ -179,9 +197,11 @@ final class DispatchDecorators {
         var target = base;
         var layers = new ArrayList<String>(10);
 
+        MemoryCapturingSession memory = null;
         if (spec.memory() != null) {
-            target = new MemoryCapturingSession(target, spec.memory(),
+            memory = new MemoryCapturingSession(target, spec.memory(),
                     spec.memoryClientId(), spec.message());
+            target = memory;
             layers.add("memory");
         }
 
@@ -260,6 +280,6 @@ final class DispatchDecorators {
         }
 
         return new Composed(target, budgetSession, structuredSchemaText,
-                confidenceCueText, List.copyOf(layers), lineage);
+                confidenceCueText, List.copyOf(layers), lineage, memory);
     }
 }

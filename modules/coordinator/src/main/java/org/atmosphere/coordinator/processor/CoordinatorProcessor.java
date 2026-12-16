@@ -251,6 +251,11 @@ public class CoordinatorProcessor implements Processor<Object> {
             var runtime = resolveRuntime(aiEnvironment, settings);
             var memory = resolveMemory(DEFAULT_MAX_HISTORY, framework);
             var toolRegistry = registerTools(instance);
+            // humanInput: the built-in ask_human tool, asking through the
+            // HumanDesk this coordinator's turns receive (published below).
+            if (annotation.humanInput()) {
+                org.atmosphere.ai.human.AskHumanTool.register(toolRegistry, "@Coordinator " + coordinatorName);
+            }
 
             // MCP.md: connect the coordinator's outbound MCP servers and
             // register their remote tools (mode parity with AgentProcessor).
@@ -348,6 +353,10 @@ public class CoordinatorProcessor implements Processor<Object> {
             // AgentDirectory to call its other agents in-process.
             injectables.put(org.atmosphere.ai.invoke.AgentDirectory.class,
                     org.atmosphere.ai.invoke.AgentDirectory.of(framework.getAtmosphereConfig()));
+            // A @Prompt method may declare a HumanDesk to ask a human a typed
+            // question, through this application's pending questions.
+            injectables.put(org.atmosphere.ai.human.HumanDesk.class,
+                    org.atmosphere.ai.human.HumanDesk.of(framework.getAtmosphereConfig()));
             if (responseType != null) {
                 injectables.put(Class.class, responseType);
             }
@@ -466,8 +475,17 @@ public class CoordinatorProcessor implements Processor<Object> {
             registerAgUi(framework, promptTarget, promptMethod, path,
                     pipeline, typedSurfaces.contains(ProtocolSurface.AG_UI) ? responseType : null,
                     promptInjectables, protocols);
+            // No answer to a question reaches a channel: the channel bridge runs
+            // on a pipeline whose tool scope has no HumanDesk, so ask_human
+            // answers there at once that nobody can be asked (Mode Parity #7).
+            AiPipeline channelPipeline = pipeline;
+            if (pipeline != null && annotation.humanInput()) {
+                channelPipeline = answerlessPipeline(pipeline, buildPipeline(framework, annotatedClass, skillFile,
+                        path, runtime, systemPrompt, model, memory, toolRegistry, metrics));
+                channelPipeline.setLineageAgentId(coordinatorName);
+            }
             wireChannelBridge(coordinatorName, commandRouter, instance, systemPrompt,
-                    pipeline, channels, protocols);
+                    channelPipeline, channels, protocols);
 
             // In-process calls: Java code in the same JVM reaches this coordinator
             // by name through its application's AgentDirectory, running its
@@ -490,6 +508,17 @@ public class CoordinatorProcessor implements Processor<Object> {
             throw new RuntimeException(
                     "Failed to register Coordinator from " + annotatedClass.getName(), e);
         }
+    }
+
+    /**
+     * {@code answerless}, a pipeline built as {@code pipeline} was, given
+     * {@code pipeline}'s tool injectables without the {@code HumanDesk}: the
+     * pipeline of a surface no answer to a question reaches (a channel), where {@code ask_human} answers at once that nobody
+     * can be asked. Package-private for {@code CoordinatorAskHumanToolTest}.
+     */
+    static AiPipeline answerlessPipeline(AiPipeline pipeline, AiPipeline answerless) {
+        answerless.setToolInjectables(org.atmosphere.ai.human.AskHumanTool.withoutDesk(pipeline.toolInjectables()));
+        return answerless;
     }
 
     /**
@@ -1559,9 +1588,11 @@ public class CoordinatorProcessor implements Processor<Object> {
             // a previous @RequiresApproval tool call resumes. Without this, every
             // approval-shaped message on A2A would be dispatched as a new prompt
             // and the waiting VT would time out.
-            if (pipeline != null
-                    && org.atmosphere.ai.approval.ApprovalRegistry.isApprovalMessage(message)
-                    && pipeline.tryResolveApproval(message)) {
+            // A human-input answer (/__approval/hin_...) is never a prompt,
+            // whatever becomes of it.
+            if (org.atmosphere.ai.approval.ApprovalRegistry.isApprovalMessage(message)
+                    && ((pipeline != null && pipeline.tryResolveApproval(message))
+                            || org.atmosphere.ai.human.HumanInputs.isHumanInputMessage(message))) {
                 taskCtx.complete("");
                 return;
             }

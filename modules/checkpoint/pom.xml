@@ -3,7 +3,7 @@
     <parent>
         <groupId>org.atmosphere</groupId>
         <artifactId>atmosphere-project</artifactId>
-        <version>4.0.79-SNAPSHOT</version>
+        <version>4.0.81-SNAPSHOT</version>
         <relativePath>../../pom.xml</relativePath>
     </parent>
 
@@ -87,6 +87,15 @@
             <groupId>ch.qos.logback</groupId>
             <artifactId>logback-classic</artifactId>
             <version>${logback-version}</version>
+            <scope>test</scope>
+        </dependency>
+
+        <!-- The park tests drive an @AiEndpoint over this module's SQLite journal and timers;
+             the endpoint handler needs the Servlet API, which atmosphere-ai declares provided. -->
+        <dependency>
+            <groupId>jakarta.servlet</groupId>
+            <artifactId>jakarta.servlet-api</artifactId>
+            <version>${jakarta-servlet-api.version}</version>
             <scope>test</scope>
         </dependency>
     </dependencies>

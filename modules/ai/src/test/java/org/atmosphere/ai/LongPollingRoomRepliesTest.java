@@ -194,6 +194,44 @@ class LongPollingRoomRepliesTest {
         assertEquals(List.of("streaming-text:one. ", "streaming-text:two.", "complete"), nextPoll(member));
     }
 
+    /**
+     * A question to a human stops the room run until it is answered: the
+     * long-polling member's waiting poll is handed the reply so far at the
+     * question, as at a tool approval, rather than at the run's end.
+     */
+    @Test
+    void aQuestionToAHumanHandsTheRoomReplySoFarToTheMembersWaitingPoll() {
+        LongPollingRoomReplies.install(room);
+        var member = subscriber(AtmosphereResource.TRANSPORT.LONG_POLLING);
+        room.removeAtmosphereResource(member);
+        var socket = subscriber(AtmosphereResource.TRANSPORT.WEBSOCKET);
+        var resumed = new CopyOnWriteArrayList<String>();
+        var poll = suspendedPoll(member.uuid(), null, new StringWriter(), resumed);
+        var resources = mock(org.atmosphere.cpr.AtmosphereResourceFactory.class);
+        when(resources.findResource(member.uuid())).thenReturn(java.util.Optional.of(poll));
+        doAnswer(invocation -> resources).when(config).resourcesFactory();
+
+        var session = StreamingSessions.startRoomBroadcast(socket);
+        session.send("Checking.");
+        awaitFrames(socket, 1);
+        assertTrue(resumed.isEmpty(), "plain text waits for the rest of the reply");
+
+        session.emit(new AiEvent.HumanInputRequired("hin_" + "b".repeat(24), "ship", "Ship?",
+                "{\"type\":\"boolean\"}", Map.of(), 60));
+        awaitFrames(socket, 2);
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (resumed.isEmpty() && System.nanoTime() < deadline) {
+            pause();
+        }
+        assertEquals(List.of("resume"), resumed, "the question hands the reply so far over");
+        var handed = nextPoll(member);
+        assertEquals("streaming-text:Checking.", handed.get(0));
+        assertTrue(handed.get(1).contains("human-input-required"), handed.toString());
+
+        session.complete();
+        awaitComplete(socket);
+    }
+
     @Test
     void theRoomFiltersRunOnceAndTheirDeferredEndReachesTheLongPollingMember() throws Exception {
         var pii = new PiiRedactionFilter();

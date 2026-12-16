@@ -8,6 +8,7 @@ import ChatMessage from './ChatMessage.vue'
 import ChatInput from './ChatInput.vue'
 import ConnectionStatus from './ConnectionStatus.vue'
 import ToolCard from './ToolCard.vue'
+import HumanInputCard from './HumanInputCard.vue'
 
 const props = defineProps<{
   endpoint?: string
@@ -33,7 +34,7 @@ const props = defineProps<{
   room?: string
 }>()
 
-const { messages, toolCalls, isConnected, isStreaming, connectionState, connectionStatus, send, clearMessages, respondToApproval, stats, routing, governanceFeedback, agentSteps, presenceCount, offlineSize, canQueueOffline } = useAtmosphereChat(props.endpoint, props.mode, props.transport, props.webTransport, props.room)
+const { messages, toolCalls, isConnected, isStreaming, connectionState, connectionStatus, send, clearMessages, respondToApproval, humanInputs, answerHumanInput, declineHumanInput, waitingForAnswer, stats, routing, governanceFeedback, agentSteps, presenceCount, offlineSize, canQueueOffline } = useAtmosphereChat(props.endpoint, props.mode, props.transport, props.webTransport, props.room)
 const messagesContainer = ref<HTMLElement | null>(null)
 
 // "Agent Collaboration" only when agents of a fleet report steps this turn
@@ -164,6 +165,17 @@ function handleSend(text: string) {
           />
         </div>
       </template>
+      <!-- Questions the server waits for a person to answer (human-input-required):
+           a card each, gone once answered, declined or ended with its turn. -->
+      <div v-if="humanInputs.length > 0" class="tool-section" data-testid="human-input-section">
+        <HumanInputCard
+          v-for="q in humanInputs"
+          :key="q.requestId"
+          :question="q"
+          @answer="(id, text) => answerHumanInput(id, text)"
+          @decline="(id, why) => declineHumanInput(id, why)"
+        />
+      </div>
       <!-- Live per-agent activity from agent-step events during coordinations -->
       <div v-if="Object.keys(agentSteps).length > 0" class="agent-activity-strip" data-testid="agent-activity">
         <span v-for="(step, agent) in agentSteps" :key="agent" class="agent-activity"
@@ -174,6 +186,10 @@ function handleSend(text: string) {
       </div>
       <div v-if="isStreaming" class="streaming-indicator">
         <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+      </div>
+      <!-- A run parked on a question: not streaming, waiting for the answer on its card. -->
+      <div v-else-if="waitingForAnswer" class="waiting-for-answer" data-testid="waiting-for-answer" role="status">
+        Waiting for your answer
       </div>
       <div v-if="stats && !isStreaming" class="session-stats" data-testid="session-stats">
         <span>{{ stats.totalStreamingTexts }} chunks</span>
@@ -347,6 +363,12 @@ function handleSend(text: string) {
   display: flex;
   gap: 4px;
   padding: 0.5rem 1rem;
+}
+
+.waiting-for-answer {
+  padding: 0.5rem 1rem;
+  font-size: 0.75rem;
+  color: #f59e0b;
 }
 
 .fleet-roster {

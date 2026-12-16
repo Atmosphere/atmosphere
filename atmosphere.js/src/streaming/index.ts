@@ -15,7 +15,10 @@
  */
 
 import type { AtmosphereRequest, Subscription } from '../types';
-import type { StreamingHandlers, StreamingHandle, StreamingMessage, SessionStats, RoutingInfo, SendOptions, PolicyDenial } from './types';
+import type { StreamingHandlers, StreamingHandle, StreamingMessage, SessionStats, RoutingInfo, SendOptions, PolicyDenial, RunParked } from './types';
+import {
+  humanInputAnswer, humanInputDecline, parseHumanInputError, parseHumanInputQuestion, parseRunParked, RUN_PARKED_KEY,
+} from './human-input';
 import { parseStreamingMessage } from './decoder';
 import { parsePolicyDenial } from './policy-denial';
 import { parseToolPart } from './tool-part';
@@ -23,6 +26,7 @@ import { Atmosphere } from '../core/atmosphere';
 import { ConnectionStatus } from '../resilience';
 import { isSendError } from '../utils/send-error';
 import { roomMemberId } from '../utils/room-member-id';
+import { loadRunId } from '../utils/run-id-store';
 
 /**
  * Creates a streaming subscription to an Atmosphere endpoint that speaks the
@@ -66,6 +70,23 @@ export async function subscribeStreaming(
   const runOfSession = new Map<string, string>();
   const sessionOfRun = new Map<string, string>();
   const promptedTurns = new Map<string, true>();
+  // Questions of the followed session reported and not yet answered, by
+  // request id: the run's replay after a reconnect writes a question again,
+  // and it is not reported twice. A question the session asks again on its
+  // own (a resumed run re-asking under the same id) is always reported.
+  const shownQuestions = new Map<string, true>();
+  // The question the run of the followed session is parked on, and that
+  // session: once its run parked, the run's later frames (its wake, under the
+  // run id and numbered by the run, from lastRunSeq) are the turn's.
+  let parked: RunParked | null = null;
+  let parkedTurn: string | null = null;
+  let lastRunSeq = -1;
+  // Turns a send() left while their run was parked, and their run ids: their
+  // later frames are not taken for the new turn's reply.
+  const leftParked = new Map<string, true>();
+  // The run this handle reattaches to (a reload): the replay of a run does
+  // not name it, so the first session followed is taken as its session.
+  let reattachRun: string | null = request.runId ?? loadRunId(request.url);
 
   // Session stats tracking (reset between sends)
   let streamingTextCount = 0;
@@ -112,10 +133,32 @@ export async function subscribeStreaming(
       if (!msg) return;
 
       if (msg.type === 'metadata' && msg.key === RUN_ID_KEY && typeof msg.value === 'string') {
+        if (msg.sessionId === msg.value) {
+          // The server naming the run this connection reattaches to, under the
+          // run id (a reconnect, a prompt sent again, an answer that follows
+          // the woken run): no session of the run, nor a turn of its own. The
+          // run's session is the one this handle follows, or, before it
+          // follows any, the next one it follows (the run's replay).
+          if (sessionId === null && !sessionOfRun.has(msg.value)) reattachRun = msg.value;
+          return;
+        }
         // The run a session streams: its replay, after a reconnect, writes
         // frames under the run id instead.
         remember(runOfSession, msg.sessionId, msg.value);
         remember(sessionOfRun, msg.value, msg.sessionId);
+      }
+
+      // A refused answer to a question (its own session, numbered 1): told to
+      // the person who answered, never taken as the end of the turn that asked.
+      const humanInputError = parseHumanInputError(msg);
+      if (humanInputError) {
+        if (humanInputError.ended) {
+          // The question ended elsewhere: a replay showing it again reports it.
+          shownQuestions.delete(humanInputError.requestId);
+          if (parked?.requestId === humanInputError.requestId) parked = null;
+        }
+        handlers.onHumanInputError?.(humanInputError);
+        return;
       }
 
       if (msg.type === 'prompt') {
@@ -137,9 +180,26 @@ export async function subscribeStreaming(
       // frame ends the turn, when the session's own did not reach this handle.
       const replayOf = sessionOfRun.get(msg.sessionId);
       if (replayOf !== undefined && replayOf === sessionId) {
+        if (!sessionDone && parkedTurn === replayOf) {
+          // The run parked and woke (or is being replayed to a reattached
+          // connection past its park): its frames come under the run id, in
+          // the run's own numbering, and continue the turn.
+          if (msg.seq <= lastRunSeq) return;
+          lastRunSeq = msg.seq;
+          if (isTerminal(msg)) {
+            sessionDone = true;
+            remember(finishedSessions, replayOf, true);
+          }
+          dispatchFrame(msg);
+          return;
+        }
         if (!sessionDone && isTerminal(msg)) {
           sessionDone = true;
           remember(finishedSessions, replayOf, true);
+          dispatchFrame(msg);
+        } else if (!sessionDone && isUnshownQuestion(msg)) {
+          // A question the turn asked while the connection was down: it
+          // still waits for an answer, so it is reported (once).
           dispatchFrame(msg);
         }
         return;
@@ -152,6 +212,8 @@ export async function subscribeStreaming(
       // again (a cache replaying frames already received), nor the replay of
       // its run; while the followed session goes on, other sessions are ignored.
       if (sessionId === null || (sessionDone && msg.sessionId !== sessionId)) {
+        // A turn left while its run was parked is not the reply to a send.
+        if (leftParked.has(msg.sessionId) || (replayOf !== undefined && leftParked.has(replayOf))) return;
         if (!(sessionId === null && awaitingReply)) {
           if (finishedSessions.has(msg.sessionId)) return;
           if (replayOf !== undefined && finishedSessions.has(replayOf)) return;
@@ -185,12 +247,46 @@ export async function subscribeStreaming(
     lastSeq = -1;
     sessionDone = false;
     awaitingReply = false;
+    shownQuestions.clear();
+    parked = null;
+    parkedTurn = null;
+    lastRunSeq = -1;
+    if (reattachRun !== null && id !== reattachRun && !sessionOfRun.has(reattachRun)) {
+      // A reattach's replay writes the run's frames under its session, and
+      // what the session numbered none of (a parked run's wake) under the run
+      // id, without naming the run: the first session followed is its.
+      remember(runOfSession, id, reattachRun);
+      remember(sessionOfRun, reattachRun, id);
+    }
+    reattachRun = null;
     streamingTextCount = 0;
     startTime = null;
     routing = {};
   }
 
+  function isUnshownQuestion(msg: StreamingMessage): boolean {
+    const question = questionId(msg);
+    return question !== null && !shownQuestions.has(question);
+  }
+
   function dispatchFrame(msg: StreamingMessage) {
+    const question = questionId(msg);
+    if (question !== null) {
+      remember(shownQuestions, question, true);
+    }
+    if (msg.type === 'metadata' && msg.key === RUN_PARKED_KEY) {
+      const run = parseRunParked(msg.value);
+      if (run !== null) {
+        parked = run;
+        parkedTurn = sessionId;
+      }
+    } else if (parked !== null && question === null && msg.type !== 'metadata') {
+      // The run streams on: it woke.
+      parked = null;
+    }
+    if (isTerminal(msg)) {
+      parked = null;
+    }
     // Durable crash-resume run-id capture happens universally in the transport
     // layer (BaseTransport.captureRunId), so it covers direct subscribe()
     // callers — the Atmosphere Console — as well as this helper.
@@ -202,6 +298,16 @@ export async function subscribeStreaming(
   }
 
   const resetSession = () => {
+    if (parkedTurn !== null && !sessionDone) {
+      // A new turn while the run is parked: the parked run's frames are not its.
+      remember(leftParked, parkedTurn, true);
+      const run = runOfSession.get(parkedTurn);
+      if (run !== undefined) remember(leftParked, run, true);
+    }
+    parked = null;
+    parkedTurn = null;
+    lastRunSeq = -1;
+    reattachRun = null;
     sessionId = null;
     lastSeq = -1;
     sessionDone = false;
@@ -218,6 +324,9 @@ export async function subscribeStreaming(
     get resumePoint() {
       return sub.resumePoint;
     },
+    get parked() {
+      return parked;
+    },
     connectionStatus,
     send(message: string | object, options?: SendOptions) {
       // Reset tracking state for new session
@@ -231,6 +340,15 @@ export async function subscribeStreaming(
       return null;
     },
     resetSession,
+    answer(requestId: string, value: unknown) {
+      // A control frame: no new turn, so the followed session is kept.
+      sub.push(humanInputAnswer(requestId, value));
+      shownQuestions.delete(requestId);
+    },
+    decline(requestId: string, reason?: string) {
+      sub.push(humanInputDecline(requestId, reason));
+      shownQuestions.delete(requestId);
+    },
     suspend() {
       sub.suspend();
     },
@@ -279,6 +397,15 @@ function remember<V>(map: Map<string, V>, key: string, value: V): void {
 }
 
 /** Whether `msg` ends its session: complete, error or cancelled, in either wire format. */
+/** The request id of a `human-input-required` frame, or `null` for any other frame. */
+function questionId(msg: StreamingMessage): string | null {
+  if (msg.event !== 'human-input-required') return null;
+  const data = msg.data as unknown;
+  return typeof data === 'object' && data !== null
+    && typeof (data as Record<string, unknown>).requestId === 'string'
+    ? (data as Record<string, unknown>).requestId as string : null;
+}
+
 function isTerminal(msg: StreamingMessage): boolean {
   if (msg.event) {
     return msg.event === 'complete' || msg.event === 'error';
@@ -389,6 +516,14 @@ function dispatch(
         handlers.onSessionComplete?.(stats, { ...state.routing });
         break;
       }
+      case 'human-input-required': {
+        const question = parseHumanInputQuestion(data);
+        if (question) {
+          handlers.onHumanInput?.(question);
+        }
+        handlers.onAiEvent?.(msg.event, data);
+        break;
+      }
       default: {
         // Typed tool-part lifecycle for tool-start/tool-result/tool-error;
         // null for any other event type (agent-step, entities, ...).
@@ -462,6 +597,10 @@ function dispatch(
       if (msg.key !== undefined) {
         extractRouting(msg.key, msg.value, state.routing);
         updateState(state.streamingTextCount, state.startTime, state.routing);
+        if (msg.key === RUN_PARKED_KEY) {
+          const parked = parseRunParked(msg.value);
+          if (parked) handlers.onRunParked?.(parked);
+        }
         handlers.onMetadata?.(msg.key, msg.value);
       }
       break;

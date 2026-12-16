@@ -79,6 +79,8 @@ public class AiPipeline {
      * the resource-free dispatch paths — see {@link #setToolInjectables}.
      */
     private volatile java.util.Map<Class<?>, Object> toolInjectables = java.util.Map.of();
+    /** Where this pipeline's human-input answers go ({@link #setHumanInputs}). */
+    private volatile org.atmosphere.ai.human.HumanInputs humanInputs;
     /**
      * Default pipeline-level caching policy. When non-null and non-NONE,
      * every {@link #execute(String, String, StreamingSession)} call seeds a
@@ -225,14 +227,71 @@ public class AiPipeline {
      * <p>Only returns {@code true} when the registry actually matched and
      * resolved a pending approval. {@link ApprovalRegistry.ResolveResult#UNKNOWN_ID}
      * (stale, expired, or owned by another registry) and
-     * {@link ApprovalRegistry.ResolveResult#NOT_AN_APPROVAL} both fall through so
+     * {@link ApprovalRegistry.ResolveResult#NOT_APPROVAL_MESSAGE} both fall through so
      * the message propagates to the rest of the pipeline as normal input.
      *
      * @param message the incoming approval-protocol message
      * @return {@code true} if the message resolved a pending approval in this pipeline
      */
     public boolean tryResolveApproval(String message) {
+        return tryResolveApproval(message, null);
+    }
+
+    /**
+     * {@link #tryResolveApproval(String)} for an answer whose sender the
+     * dispatching code knows. A human-input answer
+     * ({@code /__approval/hin_…}, {@link org.atmosphere.ai.human.HumanInputs})
+     * goes to the questions of this pipeline's application
+     * ({@link #setHumanInputs}), answered by {@code caller}'s user as the code
+     * that built it asserts it (anonymous when unknown) with no roles; it is
+     * never a tool approval. A surface that receives one must not run it as a
+     * prompt, whatever this returns
+     * ({@link org.atmosphere.ai.human.HumanInputs#isHumanInputMessage}).
+     *
+     * @param message the incoming approval-protocol message
+     * @param caller  who sent it, or {@code null} when unknown
+     * @return {@code true} if the message resolved a pending approval, or a
+     *         pending human-input question accepted it
+     */
+    public boolean tryResolveApproval(String message, PipelineCaller caller) {
+        if (org.atmosphere.ai.human.HumanInputs.isHumanInputMessage(message)) {
+            var inputs = humanInputs();
+            if (inputs == null) {
+                logger.warn("Human input answer reached a pipeline with no human input registry; ignored");
+                return false;
+            }
+            var answerer = org.atmosphere.ai.human.HumanInputs.Answerer.pipeline(
+                    caller != null ? caller.userId() : null);
+            return inputs.answer(message, answerer)
+                    == org.atmosphere.ai.human.HumanInputs.AnswerOutcome.ACCEPTED;
+        }
         return approvalRegistry.resolve(message) == ApprovalRegistry.ResolveResult.RESOLVED;
+    }
+
+    /**
+     * The human-input questions of this pipeline's application: the registry set
+     * by {@link #setHumanInputs}, else the one of the {@code HumanDesk} among
+     * its {@linkplain #setToolInjectables tool injectables} (the desk its
+     * {@code @Prompt} bodies receive); {@code null} when it has neither.
+     */
+    public org.atmosphere.ai.human.HumanInputs humanInputs() {
+        var own = humanInputs;
+        if (own != null) {
+            return own;
+        }
+        return toolInjectables.get(org.atmosphere.ai.human.HumanDesk.class)
+                instanceof org.atmosphere.ai.human.HumanDesk desk
+                ? org.atmosphere.ai.human.HumanInputs.forDesk(desk).orElse(null) : null;
+    }
+
+    /**
+     * Set where this pipeline's human-input answers go: the questions of its
+     * application ({@link org.atmosphere.ai.human.HumanInputs#of}).
+     *
+     * @param inputs the registry, or {@code null} to use the desk's
+     */
+    public void setHumanInputs(org.atmosphere.ai.human.HumanInputs inputs) {
+        this.humanInputs = inputs;
     }
 
     /**
@@ -981,6 +1040,16 @@ public class AiPipeline {
             tape.recordInput(request.systemPrompt(), history, request.message());
         }
 
+        // Durable model-turn memo (Mode Parity with AiStreamingSession): the
+        // turn takes its ordinal in the run here, before the response cache
+        // answers it or not, so the same turns count on a first drive and on a
+        // resume. Null off the durable path (the session carries no scope).
+        var modelTurn = org.atmosphere.ai.resume.ModelTurnMemo.begin(session,
+                request.model() != null ? request.model() : model, request.message());
+        // The memory layer writes the turn's exchange once per run, so a
+        // resume that drives the turn again does not write it a second time.
+        composed.bindTurn(modelTurn);
+
         // Pipeline-level response cache: when the request opts in via
         // CacheHint and a ResponseCache is installed, check for a prior
         // identical response first. On hit, replay through the session
@@ -1055,6 +1124,9 @@ public class AiPipeline {
                     throw e;
                 } finally {
                     cacheTurn.commit();
+                    if (modelTurn != null) {
+                        modelTurn.settle(false);
+                    }
                 }
                 return;
             }
@@ -1101,6 +1173,12 @@ public class AiPipeline {
                 scoped.putIfAbsent(org.atmosphere.ai.tool.ToolScopes.ConversationScope.class,
                         new org.atmosphere.ai.tool.ToolScopes.ConversationScope(clientId));
             }
+            // Who the turn is for: the principal a question the built-in
+            // ask_human tool asks belongs to, the one tryResolveApproval
+            // authorizes its answer against.
+            if (caller != null) {
+                scoped.putIfAbsent(PipelineCaller.class, caller);
+            }
             effectiveTarget = new ToolInjectablesSession(effectiveTarget, scoped);
         }
 
@@ -1111,6 +1189,24 @@ public class AiPipeline {
         InputAssemblyTelemetry.emit(metrics, request.model(),
                 baseSystemPrompt, structuredSchemaText, confidenceCueText,
                 tools, history, request.message());
+
+        // A model turn the run committed before a crash is written on the
+        // turn's decorated session from the journal, as the response-cache hit
+        // is: the guardrails and output decorators see the recorded raw text,
+        // and the runtime is not called.
+        var recordedTurn = modelTurn != null
+                ? modelTurn.replay() : java.util.Optional.<org.atmosphere.ai.resume.ModelTurnFrames.Turn>empty();
+        if (recordedTurn.isPresent()) {
+            replayModelTurn(modelTurn, recordedTurn.get(), context, target, clientId, request.model());
+            return;
+        }
+        // The session the cache commit below inspects is the one before the
+        // durable recorder wraps it.
+        var cacheCommitTarget = effectiveTarget;
+        if (modelTurn != null) {
+            effectiveTarget = modelTurn.record(effectiveTarget);
+        }
+        var turnClean = false;
 
         var turnEvent = newTurnEvent(clientId, request.model(), false);
         turnEvent.begin();
@@ -1191,11 +1287,15 @@ public class AiPipeline {
             // signal because the captured text is guaranteed partial. The
             // cache captor no longer auto-persists on complete() — the
             // pipeline decides here, post-execute, when to persist.
-            if (effectiveTarget instanceof org.atmosphere.ai.cache.CachingStreamingSession captor
+            if (cacheCommitTarget instanceof org.atmosphere.ai.cache.CachingStreamingSession captor
                     && !effectiveTarget.hasErrored()) {
                 captor.commit();
             }
             turnEvent.status = effectiveTarget.hasErrored() ? "error" : "success";
+            // The durable record of the turn, like the cache entry, is kept only
+            // for a turn that ended cleanly: not errored, not cancelled (a
+            // cancelled turn's session reports itself errored).
+            turnClean = !effectiveTarget.hasErrored();
         } catch (Exception e) {
             turnEvent.status = "error";
             turnEvent.errorType = e.getClass().getSimpleName();
@@ -1203,6 +1303,37 @@ public class AiPipeline {
             throw e;
         } finally {
             turnEvent.commit();
+            if (modelTurn != null) {
+                modelTurn.settle(turnClean);
+            }
+        }
+    }
+
+    /**
+     * Write a model turn the run committed on the turn's decorated session,
+     * with the lifecycle a live turn reports, and no runtime call. A decorator
+     * failing the replay fails the turn as a runtime failure would.
+     */
+    private void replayModelTurn(org.atmosphere.ai.resume.ModelTurnMemo memo,
+                                 org.atmosphere.ai.resume.ModelTurnFrames.Turn turn,
+                                 AgentExecutionContext context, StreamingSession target,
+                                 String clientId, String requestModel) {
+        var turnEvent = newTurnEvent(clientId, requestModel, false);
+        turnEvent.begin();
+        AbstractAgentRuntime.fireStart(context);
+        try {
+            org.atmosphere.ai.resume.ModelTurnFrames.replay(turn, target);
+            AbstractAgentRuntime.fireCompletion(context);
+            turnEvent.status = target.hasErrored() ? "error" : "success";
+        } catch (RuntimeException e) {
+            turnEvent.status = "error";
+            turnEvent.errorType = e.getClass().getSimpleName();
+            metrics.recordError(model != null ? model : "unknown", "stream_error");
+            AbstractAgentRuntime.fireError(context, e);
+            throw e;
+        } finally {
+            turnEvent.commit();
+            memo.settle(true);
         }
     }
 
