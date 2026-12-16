@@ -187,11 +187,13 @@ class GatherTest {
                 gathered.accepted().stream().map(AgentResult::agentName).toList());
         assertTrue(gathered.superseded().contains("slow"), "the branch still running is cut short");
         assertFalse(gathered.superseded().contains("expert"), "the accepted result is never superseded");
-        // "draft" returns at once, but whether the fleet recorded its result
-        // before "expert" decided the rule is a race: it is either settled or
-        // superseded, never both and never neither.
-        assertTrue(gathered.settled().containsKey("draft") != gathered.superseded().contains("draft"),
-                () -> "draft is settled or superseded: settled=" + gathered.settled().keySet()
+        // "draft" returns at once, but whether its call had finished before
+        // "expert" decided the rule is a race. Every branch is in settled():
+        // draft keeps its own successful result, or, when the cancel reached
+        // it first, is superseded and settles as a failure.
+        var draft = gathered.settled().get("draft");
+        assertTrue(draft.success() != gathered.superseded().contains("draft"),
+                () -> "draft keeps its result or is superseded: draft=" + draft
                         + " superseded=" + gathered.superseded());
         transport.awaitInterrupts(1);
     }
