@@ -1237,7 +1237,7 @@ class FleetPlanExecutionTest {
         var steps = stepEvents(journal, "ceo");
         assertPaired(steps, "step-2", 2);
         assertPaired(steps, "step-2/then/report", 2);
-        assertPaired(steps, "step-2/then/step-3", 1);
+        assertPaired(steps, "step-2/then/step-4", 1);
         assertEquals(2, agents.sends("writer"));
     }
 
