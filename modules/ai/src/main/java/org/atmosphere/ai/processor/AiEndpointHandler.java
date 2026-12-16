@@ -189,6 +189,12 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      */
     private volatile java.util.concurrent.Executor webSocketReattach = Thread::startVirtualThread;
     /**
+     * Run between an accepted answer to a parked run's question and the
+     * answering connection following the woken run; a test that has the woken
+     * run end first sets it. Nothing by default.
+     */
+    private volatile java.util.function.Consumer<String> beforeFollowingWokenRun = runId -> { };
+    /**
      * Tracking id of a lost connection -> the release of its conversation memory
      * and tape state, waiting for the runs its loss detached to end. Bounded by
      * those runs: an entry is removed when the last of them ends.
@@ -966,6 +972,14 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     }
 
     /**
+     * Run {@code hook} with the woken run's id once an answer to the question
+     * it parked on is accepted, before the answering connection follows it.
+     */
+    void beforeFollowingWokenRun(java.util.function.Consumer<String> hook) {
+        this.beforeFollowingWokenRun = java.util.Objects.requireNonNull(hook, "hook");
+    }
+
+    /**
      * Crash-resume consumer: when a client reconnects with a run id that is no
      * longer live, re-drive that run from the durable journal to the reconnected
      * client. The spine refuses a resume for a principal other than the run's
@@ -1385,6 +1399,9 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         var requestId = org.atmosphere.ai.human.HumanInputs.requestIdOf(message).orElse(null);
         // The run parked on the question, read before the answer ends it.
         var parkedRun = inputs.parkedRunOf(requestId);
+        // Whether the connection follows that run already, read before the
+        // answer wakes it: a woken run may end before the answer returns.
+        var followedBefore = parkedRun.isPresent() && followsRun(resource, parkedRun.get());
         var outcome = inputs.answer(message, answerer);
         var reason = switch (outcome) {
             case REFUSED -> "Human input answer refused: not authorized to answer this question";
@@ -1398,7 +1415,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         if (reason == null) {
             logger.debug("Human input answer on {}: {}", resource.uuid(), outcome);
             if (outcome == org.atmosphere.ai.human.HumanInputs.AnswerOutcome.ACCEPTED && parkedRun.isPresent()) {
-                followWokenRun(resource, parkedRun.get());
+                beforeFollowingWokenRun.accept(parkedRun.get());
+                followWokenRun(resource, parkedRun.get(), followedBefore);
             }
             return true;
         }
@@ -1415,14 +1433,35 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * the connection follows the run as it is woken, as a reattach by its id
      * does. A reviewer who answered is not attached: the right to answer is
      * not the right to read the run ({@code reattachPrompt} checks the owner).
+     * A connection that followed the run before it answered keeps its
+     * subscriber and is replayed nothing ({@code keepFollowing}): the woken run
+     * may have ended already, and replaying it would write it twice.
      */
-    private void followWokenRun(AtmosphereResource resource, String runId) {
+    private void followWokenRun(AtmosphereResource resource, String runId, boolean followedBefore) {
         try {
             var registry = runRegistry(resource);
-            registry.lookupReplayable(runId).ifPresent(run -> org.atmosphere.ai.resume.RunReattachSupport
-                    .reattachPrompt(org.atmosphere.ai.RunScopedResource.connection(resource), registry, run));
+            var connection = org.atmosphere.ai.RunScopedResource.connection(resource);
+            registry.lookupReplayable(runId).ifPresent(run -> {
+                if (followedBefore) {
+                    org.atmosphere.ai.resume.RunReattachSupport.keepFollowing(connection, run);
+                } else {
+                    org.atmosphere.ai.resume.RunReattachSupport.reattachPrompt(connection, registry, run);
+                }
+            });
         } catch (RuntimeException e) {
             logger.debug("Connection {} could not follow woken run {}", resource.uuid(), runId, e);
+        }
+    }
+
+    /** Whether {@code resource}'s connection follows the run {@code runId} now. */
+    private boolean followsRun(AtmosphereResource resource, String runId) {
+        try {
+            return runRegistry(resource).lookupReplayable(runId)
+                    .map(run -> run.replayBuffer().follows(org.atmosphere.ai.RunScopedResource.connection(resource)))
+                    .orElse(false);
+        } catch (RuntimeException e) {
+            logger.debug("Connection {}: could not tell whether it follows run {}", resource.uuid(), runId, e);
+            return false;
         }
     }
 
