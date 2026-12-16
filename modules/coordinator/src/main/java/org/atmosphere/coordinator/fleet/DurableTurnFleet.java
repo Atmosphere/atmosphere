@@ -311,6 +311,43 @@ final class DurableTurnFleet implements AgentFleet {
         return GatherRun.gather(this, decided, dispatched -> dispatch(decided, dispatched), calls);
     }
 
+    /**
+     * {@link #parallel(Gather, AgentCall...)} for a drive whose run is
+     * cancelled, which runs nothing live: each branch whose step is committed
+     * replays, every other one is a failed result that is neither dispatched
+     * nor recorded, and the rule decides over those results. The plan of a
+     * cancelled turn uses it to replay a fan-out an earlier drive committed.
+     */
+    Gathered replayCommitted(Gather rule, AgentCall... calls) {
+        var decided = rule instanceof Gather.FirstWhere where
+                ? new Gather.FirstWhere(once(where.condition()), where.deadline()) : rule;
+        return GatherRun.gather(this, () -> false, decided, this::replayOnly, calls);
+    }
+
+    private Map<String, AgentExecution> replayOnly(AgentCall... calls) {
+        var keys = resultKeys(calls);
+        var result = new LinkedHashMap<String, AgentExecution>();
+        for (int i = 0; i < calls.length; i++) {
+            var call = calls[i];
+            // Every ordinal is taken, in call order, as a live gather takes them.
+            var replayed = lookup(call.agentName(), call.skill(), call.args()).replayed();
+            result.put(keys.get(i), new AgentExecution.Done(call.agentName(), replayed != null ? replayed
+                    : AgentResult.failure(call.agentName(), call.skill(), "the run was cancelled", Duration.ZERO)));
+        }
+        return result;
+    }
+
+    /** The keys {@link AgentFleet#parallel(AgentCall...)} gives these calls, in call order. */
+    private static List<String> resultKeys(AgentCall... calls) {
+        var keys = new ArrayList<String>(calls.length);
+        var nameCount = new HashMap<String, Integer>();
+        for (var call : calls) {
+            var count = nameCount.merge(call.agentName(), 1, Integer::sum);
+            keys.add(count == 1 ? call.agentName() : call.agentName() + "#" + count);
+        }
+        return keys;
+    }
+
     /** {@code condition}, evaluated at most once per result (a throw included) for one gather. */
     private static Predicate<AgentResult> once(Predicate<AgentResult> condition) {
         var verdicts = new IdentityHashMap<AgentResult, Object>();
@@ -335,12 +372,7 @@ final class DurableTurnFleet implements AgentFleet {
     }
 
     private Map<String, AgentExecution> dispatch(Gather rule, AgentCall... calls) {
-        var keys = new ArrayList<String>(calls.length);
-        var nameCount = new HashMap<String, Integer>();
-        for (var call : calls) {
-            var count = nameCount.merge(call.agentName(), 1, Integer::sum);
-            keys.add(count == 1 ? call.agentName() : call.agentName() + "#" + count);
-        }
+        var keys = resultKeys(calls);
         // Every ordinal is taken here, on the calling thread, in call order.
         var steps = new ArrayList<Step>(calls.length);
         var replayed = new ArrayList<AgentResult>();

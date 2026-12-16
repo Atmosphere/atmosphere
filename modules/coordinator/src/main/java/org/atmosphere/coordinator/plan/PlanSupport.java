@@ -76,16 +76,20 @@ public final class PlanSupport {
     private final Policy applicationPolicy;
     private final HumanDesk applicationDesk;
     private final HumanDesk turnDesk;
+    /** Whether this support is bound to a turn, with or without a desk. */
+    private final boolean turnBound;
     private final Supplier<List<PlanVerifier>> verifiers;
     /** The plans the fleet runs by name, by name. */
     private final Map<String, NamedPlan> plans;
 
     private PlanSupport(String coordinationId, Policy applicationPolicy, HumanDesk applicationDesk,
-                        HumanDesk turnDesk, Supplier<List<PlanVerifier>> verifiers, Map<String, NamedPlan> plans) {
+                        HumanDesk turnDesk, boolean turnBound, Supplier<List<PlanVerifier>> verifiers,
+                        Map<String, NamedPlan> plans) {
         this.coordinationId = coordinationId;
         this.applicationPolicy = applicationPolicy;
         this.applicationDesk = applicationDesk;
         this.turnDesk = turnDesk;
+        this.turnBound = turnBound;
         this.verifiers = verifiers;
         this.plans = plans;
     }
@@ -97,7 +101,7 @@ public final class PlanSupport {
      * module's built-in chain when it finds none.
      */
     public static PlanSupport none() {
-        return new PlanSupport(null, null, null, null, PlanSupport::discoverVerifiers, Map.of());
+        return new PlanSupport(null, null, null, null, false, PlanSupport::discoverVerifiers, Map.of());
     }
 
     /**
@@ -112,7 +116,7 @@ public final class PlanSupport {
      * @return the support; its verifier chain is discovered once, on first use
      */
     public static PlanSupport of(String coordinationId, Policy applicationPolicy, HumanDesk applicationDesk) {
-        return new PlanSupport(coordinationId, applicationPolicy, applicationDesk, null,
+        return new PlanSupport(coordinationId, applicationPolicy, applicationDesk, null, false,
                 memoized(PlanSupport::discoverVerifiers), Map.of());
     }
 
@@ -122,39 +126,75 @@ public final class PlanSupport {
      */
     public PlanSupport withVerifiers(List<PlanVerifier> verifiers) {
         var sorted = sortByPriority(verifiers);
-        return new PlanSupport(coordinationId, applicationPolicy, applicationDesk, turnDesk, () -> sorted, plans);
+        return new PlanSupport(coordinationId, applicationPolicy, applicationDesk, turnDesk, turnBound,
+                () -> sorted, plans);
     }
 
     /**
      * This support asking its gates through {@code desk}, a desk already
      * bound to the turn (the {@code HumanDesk} a {@code @Prompt} method
-     * received), or through none when {@code null}.
+     * received), or through none when {@code null}. A non-null desk binds
+     * this support to the turn ({@link #boundToTurn()}).
      */
     public PlanSupport withTurnDesk(HumanDesk desk) {
-        return desk == turnDesk ? this
-                : new PlanSupport(coordinationId, applicationPolicy, applicationDesk, desk, verifiers, plans);
-    }
-
-    /** This support with the application's desk bound to the turn of {@code session}; it never parks the turn. */
-    public PlanSupport forTurn(StreamingSession session) {
-        return applicationDesk == null || session == null ? this
-                : withTurnDesk(applicationDesk.forTurn(session));
+        var bound = turnBound || desk != null;
+        return desk == turnDesk && bound == turnBound ? this
+                : new PlanSupport(coordinationId, applicationPolicy, applicationDesk, desk, bound, verifiers, plans);
     }
 
     /**
-     * This support with the application's desk bound to the turn of
-     * {@code session} on the calling thread, the turn's {@code @Prompt}
-     * thread: a gate asked on it may park the turn's durable run.
+     * This support bound to the turn of {@code session}, with the
+     * application's desk bound to it when there is one; that desk never
+     * parks the turn.
+     */
+    public PlanSupport forTurn(StreamingSession session) {
+        if (session == null) {
+            return this;
+        }
+        return applicationDesk == null ? boundWithoutDesk() : withTurnDesk(applicationDesk.forTurn(session));
+    }
+
+    /**
+     * This support bound to the turn of {@code session} on the calling
+     * thread, the turn's {@code @Prompt} thread, with the application's desk
+     * bound to it when there is one: a gate asked on it may park the turn's
+     * durable run.
      */
     public PlanSupport forPromptTurn(StreamingSession session) {
-        return applicationDesk == null || session == null ? this
+        if (session == null) {
+            return this;
+        }
+        return applicationDesk == null ? boundWithoutDesk()
                 : withTurnDesk(applicationDesk.forPromptTurn(session));
+    }
+
+    private PlanSupport boundWithoutDesk() {
+        return turnBound ? this
+                : new PlanSupport(coordinationId, applicationPolicy, applicationDesk, turnDesk, true, verifiers, plans);
+    }
+
+    /**
+     * Whether this support is bound to a turn ({@link #forTurn},
+     * {@link #forPromptTurn}, or a desk given to {@link #withTurnDesk}),
+     * so a fleet carrying it runs its plans on that turn.
+     */
+    public boolean boundToTurn() {
+        return turnBound;
+    }
+
+    /**
+     * Whether the plans of a fleet carrying this support can ask a human:
+     * the application gave a desk, or one is bound to the turn.
+     */
+    public boolean hasDesk() {
+        return applicationDesk != null || turnDesk != null;
     }
 
     /** This support journaling the plan's step events under {@code coordinationId}. */
     public PlanSupport withCoordinationId(String coordinationId) {
         return Objects.equals(coordinationId, this.coordinationId) ? this
-                : new PlanSupport(coordinationId, applicationPolicy, applicationDesk, turnDesk, verifiers, plans);
+                : new PlanSupport(coordinationId, applicationPolicy, applicationDesk, turnDesk, turnBound,
+                verifiers, plans);
     }
 
     /**
@@ -171,7 +211,7 @@ public final class PlanSupport {
                 throw new IllegalArgumentException("two plans are named '" + plan.name() + "'");
             }
         }
-        return new PlanSupport(coordinationId, applicationPolicy, applicationDesk, turnDesk, verifiers,
+        return new PlanSupport(coordinationId, applicationPolicy, applicationDesk, turnDesk, turnBound, verifiers,
                 Collections.unmodifiableMap(byName));
     }
 
@@ -187,29 +227,27 @@ public final class PlanSupport {
 
     /**
      * The policy a plan run on a fleet whose agents are {@code roster} is
-     * verified against when its caller names none: {@code agent.*} for each
-     * agent of the roster, merged with the application's policy when it
-     * published one (the allowed tools are the union of both; the taint
-     * rules, automata, capabilities, numeric invariants and control-flow mode
-     * are the application's). With no application policy the control flow is
+     * verified against when its caller names none. With no application
+     * policy: {@code agent.*} for each agent of the roster, in
      * {@link org.atmosphere.verifier.policy.ControlFlowMode#LINEAR_ONLY}.
+     * With one, the application's policy as it is: its allowlist narrows the
+     * roster, so a delegate is allowed only when the application allows
+     * {@code agent.skill} or {@code agent.*}, and {@link #refusals} still
+     * refuses an agent outside the roster; an application policy that
+     * allows no skill of an agent admits no plan that delegates to it.
      *
      * @param roster the names of the fleet's agents, optional ones included
      * @return the policy
      */
     public Policy policyFor(Set<String> roster) {
+        if (applicationPolicy != null) {
+            return applicationPolicy;
+        }
         var allowed = new LinkedHashSet<String>();
         for (var name : roster) {
             allowed.add(name + ".*");
         }
-        if (applicationPolicy == null) {
-            return new Policy("fleet-roster", allowed, List.of(), List.of());
-        }
-        allowed.addAll(applicationPolicy.allowedTools());
-        return new Policy(applicationPolicy.name(), allowed, applicationPolicy.taintRules(),
-                applicationPolicy.automata(), applicationPolicy.grantedCapabilities(),
-                applicationPolicy.toolCapabilityRequirements(), applicationPolicy.numericInvariants(),
-                applicationPolicy.controlFlow());
+        return new Policy("fleet-roster", allowed, List.of(), List.of());
     }
 
     /**

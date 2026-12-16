@@ -30,6 +30,7 @@ import org.atmosphere.cpr.AtmosphereFrameworkListenerAdapter;
 import org.atmosphere.verifier.ast.FanOutNode;
 import org.atmosphere.verifier.ast.Workflow;
 import org.atmosphere.verifier.policy.ControlFlowMode;
+import org.atmosphere.verifier.policy.Policy;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -295,6 +296,32 @@ class CoordinatorOrchestrationTest {
         assertInstanceOf(IllegalArgumentException.class, failure.getCause());
         assertTrue(failure.getMessage().contains(Throwing.class.getName() + ".broken()"), failure.getMessage());
         assertNothingRegistered("throwing");
+    }
+
+    @Coordinator(name = "narrowed")
+    @Fleet(@AgentRef(type = Worker.class))
+    @AgentScope(unrestricted = true, justification = "Test coordinator")
+    public static class Narrowed {
+        @Prompt
+        public void onPrompt(String message, StreamingSession session, AgentFleet fleet) {
+            session.complete();
+        }
+
+        @Orchestration
+        Workflow purge() {
+            return Workflow.of("Purge").delegate("orchestrated-worker", "delete", Map.of(), "gone").build();
+        }
+    }
+
+    @Test
+    void theApplicationPolicyNarrowsWhatAnOrchestrationMayDelegate() {
+        framework.getAtmosphereConfig().properties().put(CoordinatorProcessor.PLAN_POLICY_PROPERTY,
+                Policy.allowlist("application", "orchestrated-worker.search"));
+
+        var failure = assertThrows(IllegalStateException.class, () -> register(Narrowed.class));
+
+        assertTrue(failure.getMessage().contains("orchestrated-worker.delete"), failure.getMessage());
+        assertNothingRegistered("narrowed");
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"}) // Processor.handle takes Class<Object>

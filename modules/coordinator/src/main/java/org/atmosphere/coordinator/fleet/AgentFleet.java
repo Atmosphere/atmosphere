@@ -541,12 +541,13 @@ public interface AgentFleet extends org.atmosphere.ai.TurnScoped {
      * Verify {@code plan} and run it on this fleet, with this fleet's
      * application policy: {@link #execute(org.atmosphere.verifier.ast.Workflow, Map,
      * org.atmosphere.ai.StreamingSession, org.atmosphere.verifier.policy.Policy)}
-     * with a policy that allows every agent of this fleet ({@code agent.*}
-     * for each name of {@link #agents()}, an optional agent that is absent
-     * included) merged with the policy the application published, if any:
-     * the allowed tools are the union of both, and its taint rules,
-     * automata, capabilities, numeric invariants and control-flow mode are
-     * the application's. With no application policy the control flow is
+     * with the policy the application published, if any, whose allowlist
+     * narrows this fleet's agents: a delegate is allowed only when that
+     * policy allows {@code agent.skill} or {@code agent.*} and the agent is
+     * one of {@link #agents()}. With no application policy, every agent of
+     * this fleet is allowed ({@code agent.*} for each name of
+     * {@link #agents()}, an optional agent that is absent included) and the
+     * control flow is
      * {@link org.atmosphere.verifier.policy.ControlFlowMode#LINEAR_ONLY}, so a
      * plan with a conditional is refused; pass a policy to admit one.
      *
@@ -602,7 +603,9 @@ public interface AgentFleet extends org.atmosphere.ai.TurnScoped {
      *       {@link org.atmosphere.verifier.ast.SymRef} arguments resolved
      *       against the bindings so far; it binds the result text, and a
      *       failed result stops the plan. An agent that is not available
-     *       stops the plan without being called ({@code agent x unavailable});</li>
+     *       stops the plan without being called ({@code agent x unavailable}),
+     *       unless the call is a step an earlier drive of the durable run
+     *       committed, which replays;</li>
      *   <li>a fan-out is {@link #parallel(Gather, AgentCall...)} with the
      *       matching rule; a {@code firstWhere} condition reads
      *       {@code success}, {@code text}, {@code agent}, {@code skill} and,
@@ -611,7 +614,10 @@ public interface AgentFleet extends org.atmosphere.ai.TurnScoped {
      *       accepted branch's binding to its text, in branch order; an
      *       unsatisfied gather stops the plan. The branch of an agent that is
      *       not available is not dispatched and counts as failed: the others
-     *       run unless it already leaves the rule unsatisfiable;</li>
+     *       run unless it already leaves the rule unsatisfiable. In a durable
+     *       run every branch is gathered on every drive, so a committed
+     *       branch replays even when its agent is no longer available, and
+     *       only a branch that would be dispatched live fails for it;</li>
      *   <li>a conditional evaluates its predicate over the bindings and runs
      *       one arm;</li>
      *   <li>a human gate asks the desk bound to the turn a yes/no question
@@ -630,21 +636,29 @@ public interface AgentFleet extends org.atmosphere.ai.TurnScoped {
      *
      * <p>Each step records {@code StepEntered} when it starts and
      * {@code StepSettled} when it ends in {@link #journal()}. In a durable run,
-     * each step is also marked in the run's effect journal
-     * ({@link org.atmosphere.ai.resume.EffectKind#PLAN_STEP}), so a drive of
-     * the run that runs the step again journals only what no earlier drive
-     * did: nothing for a step an earlier drive settled, only the
-     * {@code StepSettled} of a step an earlier drive entered and never settled
-     * (a gate that parked the run, a crash), both events again for a step an
-     * earlier drive settled failed. A step whose marker cannot be written
-     * (the run's lease lost, a full journal) is journaled as if the run were
-     * not durable.</p>
+     * each attempt at a step is also marked in the run's effect journal
+     * ({@link org.atmosphere.ai.resume.EffectKind#PLAN_STEP}), pending once
+     * its {@code StepEntered} is journaled, so a drive of the run that runs
+     * the step again journals only what no earlier drive did: nothing for a
+     * step an earlier drive settled, only the {@code StepSettled} of an
+     * attempt an earlier drive entered and never settled (a gate that parked
+     * the run), and a new attempt, with both events, for a step an earlier
+     * drive settled failed or that a crash stopped before its marker was
+     * written. A step whose marker cannot be written (the run's lease lost, a
+     * full journal) is journaled as if the run were not durable.</p>
+     *
+     * <p>A run whose turn is cancelled runs no step live: a step an earlier
+     * drive of the durable run committed still replays, and the first step
+     * that would run live stops the plan ({@code the run was cancelled}).</p>
      *
      * @param plan    the plan
      * @param input   the caller's input, the plan's {@code input} binding
-     * @param session the turn's session, or {@code null}: the plan runs with
-     *                the turn binding this fleet carries ({@link #forTurn},
-     *                {@link #forPromptTurn}), which this method does not change
+     * @param session the turn's session, or {@code null}: a fleet already
+     *                bound to a turn ({@link #forTurn}, {@link #forPromptTurn})
+     *                runs the plan on that turn; one bound to none is bound to
+     *                this session's turn with {@link #forTurn} (its
+     *                cancellation, its durable run, the desk bound to it, which
+     *                never parks the turn) before the plan runs
      * @param policy  the policy the plan is verified against
      * @return how the plan ended; never throws for a step that fails
      */
@@ -658,10 +672,17 @@ public interface AgentFleet extends org.atmosphere.ai.TurnScoped {
      * The fleet a durable turn receives ({@link #forTurn}) records each call
      * it delegates as an {@link org.atmosphere.ai.resume.EffectKind#AGENT_CALL}
      * step, and each step of a plan it {@link #execute executes} as an
-     * {@link org.atmosphere.ai.resume.EffectKind#PLAN_STEP} marker.
+     * {@link org.atmosphere.ai.resume.EffectKind#PLAN_STEP} marker; when its
+     * {@link #planSupport()} has a desk, the answer to each human gate of a
+     * plan is a {@link org.atmosphere.ai.resume.EffectKind#HUMAN_INPUT} step.
      */
     @Override
     default java.util.Set<org.atmosphere.ai.resume.EffectKind> durableSteps() {
+        if (planSupport().hasDesk()) {
+            return java.util.Set.of(org.atmosphere.ai.resume.EffectKind.AGENT_CALL,
+                    org.atmosphere.ai.resume.EffectKind.PLAN_STEP,
+                    org.atmosphere.ai.resume.EffectKind.HUMAN_INPUT);
+        }
         return java.util.Set.of(org.atmosphere.ai.resume.EffectKind.AGENT_CALL,
                 org.atmosphere.ai.resume.EffectKind.PLAN_STEP);
     }

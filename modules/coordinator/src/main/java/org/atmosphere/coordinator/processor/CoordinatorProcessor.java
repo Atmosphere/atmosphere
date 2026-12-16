@@ -995,8 +995,9 @@ public class CoordinatorProcessor implements Processor<Object> {
 
     /**
      * Calls each {@code @Orchestration} method once on {@code instance} and
-     * verifies its plan as the fleet will run it: against the roster merged
-     * with the application's policy ({@link PlanSupport#policyFor}), in the
+     * verifies its plan as the fleet will run it: against the application's
+     * policy narrowing the roster, or the roster alone when there is none
+     * ({@link PlanSupport#policyFor}), in the
      * method's control-flow mode, by the verifier chain of {@code support}.
      *
      * @return the verified plans

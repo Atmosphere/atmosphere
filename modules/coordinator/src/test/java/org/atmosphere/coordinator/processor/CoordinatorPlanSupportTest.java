@@ -69,7 +69,8 @@ class CoordinatorPlanSupportTest {
         var framework = new AtmosphereFramework();
         framework.init();
         try {
-            var policy = Policy.allowlist("application").withControlFlow(ControlFlowMode.BRANCHING);
+            var policy = Policy.allowlist("application", "maybe-worker.help")
+                    .withControlFlow(ControlFlowMode.BRANCHING);
             framework.getAtmosphereConfig().properties().put(CoordinatorProcessor.PLAN_POLICY_PROPERTY, policy);
             new CoordinatorProcessor().handle(framework, (Class) PlanCoordinator.class);
             var fleets = assertInstanceOf(Map.class,
@@ -90,7 +91,7 @@ class CoordinatorPlanSupportTest {
             var outcome = fleet.execute(conditional, Map.of("go", "yes"), null);
             assertFalse(outcome.completed());
             assertEquals("step-1/then/helped", outcome.failedStep(),
-                    "the branching policy and the optional agent on the roster admit the plan");
+                    "the branching policy allowing the skill and the optional agent on the roster admit the plan");
             assertEquals("agent maybe-worker unavailable", outcome.reason());
 
             var offRoster = Workflow.of("Ghost").delegate("ghost", "haunt", Map.of(), "boo").build();

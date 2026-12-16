@@ -25,10 +25,14 @@ import org.atmosphere.ai.human.HumanDesk;
 import org.atmosphere.ai.human.HumanInputParked;
 import org.atmosphere.ai.human.HumanQuestion;
 import org.atmosphere.ai.resume.DurableRunContext;
+import org.atmosphere.ai.resume.EffectKind;
 import org.atmosphere.ai.resume.InMemoryEffectJournal;
 import org.atmosphere.coordinator.fleet.GatherFixtures.ScriptedTransport;
 import org.atmosphere.coordinator.journal.CoordinationEvent;
+import org.atmosphere.coordinator.journal.CoordinationJournal;
+import org.atmosphere.coordinator.journal.CoordinationJournalInspector;
 import org.atmosphere.coordinator.journal.CoordinationProjection;
+import org.atmosphere.coordinator.journal.CoordinationQuery;
 import org.atmosphere.coordinator.journal.InMemoryCoordinationJournal;
 import org.atmosphere.coordinator.journal.JournalFormat;
 import org.atmosphere.coordinator.journal.JournalingAgentFleet;
@@ -49,6 +53,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -170,16 +175,19 @@ class FleetPlanExecutionTest {
     private static final class ScriptedDesk implements HumanDesk {
         final List<Function<HumanQuestion<?>, HumanAnswer<?>>> script;
         final List<HumanQuestion<?>> asked;
+        /** The binding of the desk that asked each question, in order. */
+        final List<String> askedBy;
         final String binding;
 
         ScriptedDesk(List<Function<HumanQuestion<?>, HumanAnswer<?>>> script) {
-            this(script, new CopyOnWriteArrayList<>(), "unbound");
+            this(script, new CopyOnWriteArrayList<>(), new CopyOnWriteArrayList<>(), "unbound");
         }
 
         private ScriptedDesk(List<Function<HumanQuestion<?>, HumanAnswer<?>>> script,
-                             List<HumanQuestion<?>> asked, String binding) {
+                             List<HumanQuestion<?>> asked, List<String> askedBy, String binding) {
             this.script = script;
             this.asked = asked;
+            this.askedBy = askedBy;
             this.binding = binding;
         }
 
@@ -190,17 +198,18 @@ class FleetPlanExecutionTest {
                 throw new IllegalStateException("not bound to a turn");
             }
             asked.add(question);
+            askedBy.add(binding);
             return (HumanAnswer<T>) script.remove(0).apply(question);
         }
 
         @Override
         public HumanDesk forTurn(StreamingSession session) {
-            return new ScriptedDesk(script, asked, "turn");
+            return new ScriptedDesk(script, asked, askedBy, "turn");
         }
 
         @Override
         public HumanDesk forPromptTurn(StreamingSession session) {
-            return new ScriptedDesk(script, asked, "prompt");
+            return new ScriptedDesk(script, asked, askedBy, "prompt");
         }
     }
 
@@ -251,7 +260,8 @@ class FleetPlanExecutionTest {
     record Research(int score, String name) {
     }
 
-    private static List<CoordinationEvent> stepEvents(InMemoryCoordinationJournal journal, String coordinationId) {
+    private static List<CoordinationEvent> stepEvents(CoordinationJournal journal,
+                                                      String coordinationId) {
         return journal.retrieve(coordinationId).stream()
                 .filter(e -> e instanceof CoordinationEvent.StepEntered || e instanceof CoordinationEvent.StepSettled)
                 .toList();
@@ -362,13 +372,14 @@ class FleetPlanExecutionTest {
     void theApplicationPolicyAdmitsConditionalsForTheThreeArgumentExecute() {
         var agents = new PlanAgents().answer("research", "{\"score\": 91, \"name\": \"ACME\"}");
         var fleet = fleetOf(agents, "research", "approve", "reject")
-                .withPlanSupport(PlanSupport.of("app", Policy.allowlist("app-policy")
+                .withPlanSupport(PlanSupport.of("app", Policy.allowlist("app-policy",
+                                "research.*", "approve.file", "reject.file")
                         .withControlFlow(ControlFlowMode.BRANCHING), null));
 
         var outcome = fleet.execute(scoreGate(), Map.of("company", "ACME"), null);
 
         assertTrue(outcome.completed(), outcome::reason);
-        assertEquals(1, agents.sends("approve"), "the roster's agents stay allowed beside the application's tools");
+        assertEquals(1, agents.sends("approve"));
     }
 
     // --- Verification ---
@@ -979,5 +990,346 @@ class FleetPlanExecutionTest {
         assertTrue(outcome.binding("map", Integer.class).isEmpty());
         assertEquals(JSON.readTree("{\"score\": 3, \"name\": \"n\"}"),
                 JSON.valueToTree(outcome.binding("json", Map.class).orElseThrow()));
+    }
+
+    // --- Replay before availability and cancellation ---
+
+    private static final Function<HumanQuestion<?>, HumanAnswer<?>> PARK = question -> {
+        throw HumanInputParked.signal();
+    };
+
+    /** A fleet whose agents named in {@code gone} answer through {@code nowhere}, which is unavailable. */
+    private static DefaultAgentFleet fleetWith(PlanAgents agents, PlanAgents nowhere, List<String> gone,
+                                               String... names) {
+        var proxies = new LinkedHashMap<String, AgentProxy>();
+        for (var name : names) {
+            proxies.put(name, new DefaultAgentProxy(name, "1.0.0", 1, true, gone.contains(name) ? nowhere : agents));
+        }
+        return new DefaultAgentFleet(proxies);
+    }
+
+    private StreamingSession cancelledDurableSession(DurableRunContext context) {
+        var session = durableSession(context);
+        when(session.isTurnCancelled()).thenReturn(true);
+        return session;
+    }
+
+    @Test
+    void aCommittedDelegateReplaysWhenItsAgentIsNoLongerAvailable() {
+        var agents = researchAgents();
+        var nowhere = new PlanAgents(false);
+        var desk = new ScriptedDesk(new ArrayList<>(List.of(PARK, answering(new HumanAnswer.Given<>(true, "bob")))));
+        var support = PlanSupport.of("ceo", null, desk);
+
+        var parking = fleetWith(agents, nowhere, List.of(), "research", "writer").withPlanSupport(support)
+                .forPromptTurn(durableSession(firstDrive()));
+        assertThrows(HumanInputParked.class, () -> parking.execute(gated(), Map.of("company", "ACME"), null));
+        assertEquals(1, agents.sends("research"));
+
+        // The research agent is down when the run is driven again: its step is committed, so it replays.
+        var resumed = fleetWith(agents, nowhere, List.of("research"), "research", "writer").withPlanSupport(support)
+                .forPromptTurn(durableSession(resume()));
+        var outcome = resumed.execute(gated(), Map.of("company", "ACME"), null);
+
+        assertTrue(outcome.completed(), outcome::reason);
+        assertEquals(1, agents.sends("research"));
+        assertEquals(0, nowhere.totalSends(), "no live call reaches the unavailable agent");
+        assertEquals("Report on ACME scored 85", outcome.binding("report", String.class).orElseThrow());
+    }
+
+    @Test
+    void aCommittedFanOutReplaysEveryBranchWhenOneAgentIsNoLongerAvailable() {
+        var agents = new PlanAgents().answer("a", "A").answer("b", "B");
+        var nowhere = new PlanAgents(false);
+        var desk = new ScriptedDesk(new ArrayList<>(List.of(PARK, answering(new HumanAnswer.Given<>(true, "bob")))));
+        var support = PlanSupport.of("ceo", null, desk);
+        var plan = Workflow.of("Both then ask")
+                .fanOut("both", FanOutNode.Rule.all(),
+                        Workflow.branch("a", "go", Map.of(), "va"),
+                        Workflow.branch("b", "go", Map.of(), "vb"))
+                .approve("Go on?", null)
+                .build();
+
+        assertThrows(HumanInputParked.class, () -> fleetWith(agents, nowhere, List.of(), "a", "b")
+                .withPlanSupport(support).forPromptTurn(durableSession(firstDrive())).execute(plan, Map.of(), null));
+        var outcome = fleetWith(agents, nowhere, List.of("b"), "a", "b").withPlanSupport(support)
+                .forPromptTurn(durableSession(resume())).execute(plan, Map.of(), null);
+
+        assertTrue(outcome.completed(), outcome::reason);
+        assertEquals(Map.of("va", "A", "vb", "B"), outcome.binding("both", Map.class).orElseThrow(),
+                "the branch set is the plan's on every drive");
+        assertEquals(1, agents.sends("a"));
+        assertEquals(1, agents.sends("b"));
+        assertEquals(0, nowhere.totalSends());
+    }
+
+    @Test
+    void anUnavailableAgentsLiveBranchFailsInADurableRunWithoutReachingIt() {
+        var agents = new PlanAgents().answer("a", "A");
+        var nowhere = new PlanAgents(false);
+        var plan = Workflow.of("Both")
+                .fanOut("both", FanOutNode.Rule.all(),
+                        Workflow.branch("a", "go", Map.of(), "va"),
+                        Workflow.branch("b", "go", Map.of(), "vb"))
+                .build();
+
+        var outcome = fleetWith(agents, nowhere, List.of("b"), "a", "b")
+                .forTurn(durableSession(firstDrive())).execute(plan, Map.of(), null);
+
+        assertFalse(outcome.completed());
+        assertEquals("both", outcome.failedStep());
+        assertTrue(outcome.reason().contains("unavailable"), outcome.reason());
+        assertEquals(0, nowhere.totalSends());
+    }
+
+    @Test
+    void aCancelledRedriveStillReplaysTheStepsAlreadyCommitted() {
+        var agents = new PlanAgents().answer("a", "A").answer("b", "B").answer("research", "{\"score\": 1}");
+        var desk = new ScriptedDesk(new ArrayList<>(List.of(PARK)));
+        var support = PlanSupport.of("ceo", null, desk);
+        var plan = Workflow.of("Commit then ask")
+                .delegate("research", "analyze", Map.of(), "research")
+                .fanOut("both", FanOutNode.Rule.all(),
+                        Workflow.branch("a", "go", Map.of(), "va"),
+                        Workflow.branch("b", "go", Map.of(), "vb"))
+                .approve("Go on?", null)
+                .build();
+        var base = fleetOf(agents, "research", "a", "b").withPlanSupport(support);
+        assertThrows(HumanInputParked.class,
+                () -> base.forPromptTurn(durableSession(firstDrive())).execute(plan, Map.of(), null));
+
+        var outcome = base.forPromptTurn(cancelledDurableSession(resume())).execute(plan, Map.of(), null);
+
+        assertFalse(outcome.completed());
+        assertEquals("step-3", outcome.failedStep(), "the committed steps replay; the gate is where it stops");
+        assertEquals("the run was cancelled", outcome.reason());
+        assertEquals("{\"score\": 1}", outcome.binding("research", String.class).orElseThrow());
+        assertEquals(Map.of("va", "A", "vb", "B"), outcome.binding("both", Map.class).orElseThrow());
+        assertEquals(3, agents.totalSends(), "nothing runs live on the cancelled drive");
+    }
+
+    // --- Step events stay paired ---
+
+    /** Thrown by a journal standing in for a process that dies between two writes. */
+    private static final class Crash extends Error {
+        private static final long serialVersionUID = 1L;
+    }
+
+    /** A journal that dies the first time it is asked to record {@code StepEntered} of {@code path}. */
+    private static final class CrashingJournal implements CoordinationJournal {
+        private final InMemoryCoordinationJournal delegate = new InMemoryCoordinationJournal();
+        private final String path;
+        private boolean crashed;
+
+        CrashingJournal(String path) {
+            this.path = path;
+        }
+
+        @Override
+        public void start() {
+            delegate.start();
+        }
+
+        @Override
+        public void stop() {
+            delegate.stop();
+        }
+
+        @Override
+        public void record(CoordinationEvent event) {
+            if (!crashed && event instanceof CoordinationEvent.StepEntered entered && entered.stepPath().equals(path)) {
+                crashed = true;
+                throw new Crash();
+            }
+            delegate.record(event);
+        }
+
+        @Override
+        public List<CoordinationEvent> retrieve(String coordinationId) {
+            return delegate.retrieve(coordinationId);
+        }
+
+        @Override
+        public List<CoordinationEvent> query(CoordinationQuery query) {
+            return delegate.query(query);
+        }
+
+        @Override
+        public CoordinationJournal inspector(
+                CoordinationJournalInspector inspector) {
+            delegate.inspector(inspector);
+            return this;
+        }
+    }
+
+    private static void assertPaired(List<CoordinationEvent> steps, String path, long times) {
+        assertEquals(times, count(steps, CoordinationEvent.StepEntered.class, path), path + " entered");
+        assertEquals(times, count(steps, CoordinationEvent.StepSettled.class, path), path + " settled");
+    }
+
+    @Test
+    void aCrashBeforeAStepIsEnteredLeavesNoMarkerSoTheNextDriveEntersIt() {
+        var journal = new CrashingJournal("report");
+        var agents = researchAgents();
+        var base = new JournalingAgentFleet(fleetOf(agents, "research", "writer")
+                .withPlanSupport(PlanSupport.of("ceo", null, null)), journal, "ceo");
+
+        assertThrows(Crash.class, () -> base.forTurn(durableSession(firstDrive()))
+                .execute(researchThenWrite(), Map.of("company", "ACME"), null));
+        var outcome = base.forTurn(durableSession(resume())).execute(researchThenWrite(), Map.of("company", "ACME"), null);
+
+        assertTrue(outcome.completed(), outcome::reason);
+        var steps = stepEvents(journal, "ceo");
+        assertPaired(steps, "research", 1);
+        assertPaired(steps, "report", 1);
+    }
+
+    @Test
+    void aFailedStepRetriedOnADriveThatParksIsEnteredOnceForThatAttempt() {
+        var journal = new InMemoryCoordinationJournal();
+        var agents = researchAgents();
+        var desk = new ScriptedDesk(new ArrayList<>(List.of(
+                answering(new HumanAnswer.Declined<>("bob", "not yet")),
+                PARK,
+                answering(new HumanAnswer.Given<>(true, "bob")))));
+        var base = new JournalingAgentFleet(fleetOf(agents, "research", "writer")
+                .withPlanSupport(PlanSupport.of("ceo", null, desk)), journal, "ceo");
+
+        assertEquals("step-2", base.forPromptTurn(durableSession(firstDrive()))
+                .execute(gated(), Map.of("company", "ACME"), null).failedStep());
+        assertThrows(HumanInputParked.class, () -> base.forPromptTurn(durableSession(resume("node-a", "node-b")))
+                .execute(gated(), Map.of("company", "ACME"), null));
+        var third = base.forPromptTurn(durableSession(resume("node-b", "node-c")))
+                .execute(gated(), Map.of("company", "ACME"), null);
+
+        assertTrue(third.completed(), third::reason);
+        var steps = stepEvents(journal, "ceo");
+        assertPaired(steps, "step-2", 2);
+        assertPaired(steps, "research", 1);
+        assertPaired(steps, "report", 1);
+    }
+
+    @Test
+    void aConditionalThatFailedThenParksOnItsRetryIsEnteredOncePerAttempt() {
+        var journal = new InMemoryCoordinationJournal();
+        var agents = researchAgents();
+        agents.failing = "writer";
+        var desk = new ScriptedDesk(new ArrayList<>(List.of(PARK, answering(new HumanAnswer.Given<>(true, "bob")))));
+        var base = new JournalingAgentFleet(fleetOf(agents, "research", "writer")
+                .withPlanSupport(PlanSupport.of("ceo", null, desk)), journal, "ceo");
+        var plan = Workflow.of("Maybe file")
+                .delegate("research", "analyze", Map.of("company", Workflow.ref("input.company")), "research")
+                .when("research.score >= 80", then -> then
+                        .delegate("writer", "write", Map.of("name", Workflow.ref("research.name")), "report")
+                        .approve("File it?", null))
+                .build();
+
+        var first = base.forPromptTurn(durableSession(firstDrive()))
+                .execute(plan, Map.of("company", "ACME"), null, BRANCHING);
+        assertEquals("step-2/then/report", first.failedStep());
+        agents.failing = null;
+        assertThrows(HumanInputParked.class, () -> base.forPromptTurn(durableSession(resume("node-a", "node-b")))
+                .execute(plan, Map.of("company", "ACME"), null, BRANCHING));
+        var third = base.forPromptTurn(durableSession(resume("node-b", "node-c")))
+                .execute(plan, Map.of("company", "ACME"), null, BRANCHING);
+
+        assertTrue(third.completed(), third::reason);
+        var steps = stepEvents(journal, "ceo");
+        assertPaired(steps, "step-2", 2);
+        assertPaired(steps, "step-2/then/report", 2);
+        assertPaired(steps, "step-2/then/step-3", 1);
+        assertEquals(2, agents.sends("writer"));
+    }
+
+    // --- The application's policy narrows ---
+
+    @Test
+    void theApplicationPolicyNarrowsTheRosterToTheSkillsItAllows() {
+        var agents = researchAgents();
+        var fleet = fleetOf(agents, "research", "writer")
+                .withPlanSupport(PlanSupport.of("app", Policy.allowlist("app", "research.search"), null));
+        var delete = Workflow.of("Delete").delegate("research", "delete", Map.of(), "gone").build();
+
+        var refused = fleet.execute(delete, Map.of(), null);
+
+        assertFalse(refused.completed());
+        assertNull(refused.failedStep());
+        assertTrue(refused.reason().contains("research.delete"), refused.reason());
+        assertEquals(0, agents.totalSends());
+
+        var search = Workflow.of("Search").delegate("research", "search", Map.of(), "found").build();
+        assertTrue(fleet.execute(search, Map.of(), null).completed());
+        assertEquals(1, agents.sends("research"));
+
+        var offRoster = fleetOf(agents, "writer")
+                .withPlanSupport(PlanSupport.of("app", Policy.allowlist("app", "research.*"), null));
+        assertTrue(offRoster.execute(search, Map.of(), null).reason().contains("not an agent of this fleet"),
+                "an allowed skill of an agent outside the roster is still refused");
+    }
+
+    // --- The session given to execute ---
+
+    @Test
+    void aFleetBoundToNoTurnIsBoundToTheSessionItIsGiven() {
+        var agents = researchAgents();
+        var desk = new ScriptedDesk(new ArrayList<>(List.of(answering(new HumanAnswer.Given<>(true, "bob")))));
+        var fleet = fleetOf(agents, "research", "writer").withPlanSupport(PlanSupport.of("ceo", null, desk));
+
+        assertTrue(fleet.execute(gated(), Map.of("company", "ACME"), plainSession()).completed());
+        assertEquals(List.of("turn"), desk.askedBy, "bound with forTurn: the desk never parks the run");
+
+        var cancelled = plainSession();
+        when(cancelled.isTurnCancelled()).thenReturn(true);
+        var stopped = fleet.execute(gated(), Map.of("company", "ACME"), cancelled);
+        assertEquals("research", stopped.failedStep());
+        assertEquals("the run was cancelled", stopped.reason());
+        assertEquals(1, agents.sends("research"), "the cancelled turn dispatches nothing");
+    }
+
+    @Test
+    void aFleetAlreadyBoundKeepsItsTurn() {
+        var desk = new ScriptedDesk(new ArrayList<>(List.of(answering(new HumanAnswer.Given<>(true, "bob")))));
+        var bound = fleetOf(researchAgents(), "research", "writer")
+                .withPlanSupport(PlanSupport.of("ceo", null, desk)).forPromptTurn(plainSession());
+        var other = plainSession();
+        when(other.isTurnCancelled()).thenReturn(true);
+
+        assertTrue(bound.execute(gated(), Map.of("company", "ACME"), other).completed(),
+                "the turn the fleet is bound to decides, not the session given");
+        assertEquals(List.of("prompt"), desk.askedBy);
+    }
+
+    @Test
+    void aFleetWithADeskRecordsItsQuestionsAsDurableSteps() {
+        var desk = new ScriptedDesk(new ArrayList<>());
+        assertEquals(Set.of(EffectKind.AGENT_CALL,
+                        EffectKind.PLAN_STEP),
+                fleetOf(new PlanAgents(), "a").durableSteps());
+        assertTrue(fleetOf(new PlanAgents(), "a").withPlanSupport(PlanSupport.of("ceo", null, desk))
+                .durableSteps().contains(EffectKind.HUMAN_INPUT));
+    }
+
+    // --- Arguments ---
+
+    @Test
+    void aLiteralNullInsideAnArgumentStaysNull() {
+        var agents = new PlanAgents();
+        var nested = new LinkedHashMap<String, Object>();
+        nested.put("note", null);
+        nested.put("who", Workflow.ref("input.who"));
+        var list = new ArrayList<Object>();
+        list.add(null);
+        list.add("x");
+        var plan = Workflow.of("Nulls").delegate("a", "go", Map.of("nested", nested, "list", list), "out").build();
+
+        var outcome = fleetOf(agents, "a").execute(plan, Map.of("who", "alice"), null);
+
+        assertTrue(outcome.completed(), outcome::reason);
+        var sent = agents.args.get("a").getFirst();
+        var expectedNested = new LinkedHashMap<String, Object>();
+        expectedNested.put("note", null);
+        expectedNested.put("who", "alice");
+        assertEquals(expectedNested, sent.get("nested"));
+        assertEquals(list, sent.get("list"));
     }
 }

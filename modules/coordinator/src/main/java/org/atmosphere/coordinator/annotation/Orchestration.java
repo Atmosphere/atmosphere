@@ -40,9 +40,12 @@ import java.lang.annotation.Target;
  * }</pre>
  *
  * <p>When the coordinator registers, the method is called once on the
- * coordinator instance and the plan is verified against the coordinator's
- * roster ({@code agent.*} for every {@link AgentRef}, an optional agent
- * included) merged with the application's plan policy, in the mode
+ * coordinator instance and the plan is verified against the application's
+ * plan policy, whose allowlist narrows the coordinator's roster (a delegate
+ * needs the policy to allow {@code agent.skill} or {@code agent.*}, and the
+ * agent to be an {@link AgentRef}), or against the roster alone
+ * ({@code agent.*} for every {@link AgentRef}, an optional agent included)
+ * when the application published none, in the mode
  * {@link #controlFlow()} names. A method of another shape, a plan that is
  * refused, or two orchestrations of one name fail the registration. The
  * {@code @Prompt} method runs a verified plan by name with

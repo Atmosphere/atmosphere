@@ -53,6 +53,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
@@ -85,26 +86,32 @@ final class FleetPlanExecutor {
 
     /**
      * The policy {@link AgentFleet#execute(Workflow, Map, StreamingSession)}
-     * verifies against: every agent of {@code fleet} allowed ({@code agent.*}),
-     * merged with the application's policy when it published one
-     * ({@link PlanSupport#policyFor}).
+     * verifies against: the application's policy when it published one, whose
+     * allowlist narrows the roster, else every agent of {@code fleet}
+     * allowed ({@code agent.*}) ({@link PlanSupport#policyFor}).
      */
     static Policy defaultPolicy(AgentFleet fleet, PlanSupport support) {
         return support.policyFor(roster(fleet));
     }
 
+    /**
+     * Runs {@code plan} on {@code fleet}, bound first to the turn of
+     * {@code session} when it is bound to none ({@link AgentFleet#forTurn}).
+     */
     static PlanOutcome run(AgentFleet fleet, Workflow plan, Map<String, Object> input,
                            StreamingSession session, Policy policy) {
         Objects.requireNonNull(fleet, "fleet");
         Objects.requireNonNull(plan, "plan");
         Objects.requireNonNull(policy, "policy");
-        var support = fleet.planSupport();
-        var problems = support.refusals(plan, roster(fleet), policy);
+        var turn = session != null && !fleet.planSupport().boundToTurn() ? fleet.forTurn(session) : fleet;
+        var support = turn.planSupport();
+        var problems = support.refusals(plan, roster(turn), policy);
         if (!problems.isEmpty()) {
-            logger.debug("Plan '{}' refused: {}", plan.goal(), problems);
+            logger.info("Plan '{}' refused under policy '{}', nothing dispatched: {}",
+                    plan.goal(), policy.name(), problems);
             return PlanOutcome.failed(Map.of(), null, "plan refused: " + String.join("; ", problems));
         }
-        return new Run(fleet, support, input == null ? Map.of() : input).run(plan);
+        return new Run(turn, support, input == null ? Map.of() : input).run(plan);
     }
 
     /**
@@ -162,16 +169,39 @@ final class FleetPlanExecutor {
 
     /**
      * A step's marker in the run's effect journal: whether this drive journals
-     * the step's {@code StepEntered} and {@code StepSettled}, and the marker
-     * it settles when it does.
+     * the step's {@code StepEntered} and {@code StepSettled}, the marker it
+     * settles when it does, and whether that marker is a new attempt this
+     * drive writes once the step is entered.
      */
-    private record Marker(boolean enter, boolean settle, DurableRunContext durable, String key) {
+    private record Marker(boolean enter, boolean settle, DurableRunContext durable, String key, String path,
+                          boolean fresh) {
 
         /** Off the durable path, or unmarkable: both events are journaled. */
-        static final Marker UNRECORDED = new Marker(true, true, null, null);
+        static final Marker UNRECORDED = new Marker(true, true, null, null, null, false);
 
-        /** An earlier drive journaled both events. */
-        static final Marker ALREADY_SETTLED = new Marker(false, false, null, null);
+        /** An earlier drive committed the step: no event is journaled, its calls replay. */
+        static final Marker ALREADY_SETTLED = new Marker(false, false, null, null, null, false);
+
+        /**
+         * Writes the pending marker of a new attempt, called once its
+         * {@code StepEntered} is journaled, so a pending marker always means
+         * an earlier drive journaled the step's {@code StepEntered}. A marker
+         * that cannot be written leaves the step unrecorded.
+         */
+        Marker begin() {
+            if (!fresh) {
+                return this;
+            }
+            try {
+                durable.journal().appendPending(durable.runId(), EffectKind.PLAN_STEP, key,
+                        EffectKeys.sha256Hex("plan-step", path));
+                return this;
+            } catch (RuntimeException e) {
+                logger.warn("Durable run {}: plan step '{}' could not be marked ({}); it is journaled unmarked",
+                        durable.runId(), path, e.toString());
+                return UNRECORDED;
+            }
+        }
 
         void settled(boolean completed, String outcome) {
             if (key == null) {
@@ -190,11 +220,24 @@ final class FleetPlanExecutor {
         }
     }
 
+    /** No argument value: a reference that is not bound. */
+    private static final Object UNBOUND = new Object();
+
     /** One run of a plan. */
     private static final class Run {
 
         private final AgentFleet fleet;
+        /**
+         * {@link #fleet} refusing every live dispatch to an agent that is not
+         * available, or once the run is cancelled; a step an earlier drive
+         * committed still replays through it, beneath the durable layer.
+         */
+        private final AgentFleet dispatchFleet;
+        /** Why the last live dispatch to each agent was refused, by agent. */
+        private final Map<String, String> refusedLive = new ConcurrentHashMap<>();
         private final PlanSupport support;
+        /** The fleet of the turn's durable run, or {@code null} off the durable path. */
+        private final DurableTurnFleet durableFleet;
         /** The durable scope of the turn's run, or {@code null} off the durable path. */
         private final DurableRunContext durable;
         /** The status of each step marker earlier drives of the run left, by key; loaded once. */
@@ -210,6 +253,8 @@ final class FleetPlanExecutor {
             this.support = support;
             var context = fleet instanceof DurableTurnFleet d ? d.context() : null;
             this.durable = context != null && context.journal() != EffectJournal.NOOP ? context : null;
+            this.durableFleet = durable != null ? (DurableTurnFleet) fleet : null;
+            this.dispatchFleet = fleet.withInterceptor(this::admitLive);
             this.journal = fleet.journal();
             this.coordinationId = support.coordinationId() != null
                     ? support.coordinationId() : "plan-" + UUID.randomUUID();
@@ -251,9 +296,12 @@ final class FleetPlanExecutor {
             if (marker.enter()) {
                 record(new CoordinationEvent.StepEntered(coordinationId, path, kind, Instant.now()));
             }
+            marker = marker.begin();
             Failure failure;
             String outcome;
-            if (fleet.isCancelled()) {
+            // A cancelled run runs nothing live; a step an earlier drive committed replays.
+            var replayOnly = fleet.isCancelled();
+            if (replayOnly && marker != Marker.ALREADY_SETTLED) {
                 failure = new Failure(path, "the run was cancelled");
                 outcome = "failed: " + failure.reason();
             } else {
@@ -261,9 +309,9 @@ final class FleetPlanExecutor {
                 try {
                     failure = switch (node) {
                         case DelegateNode delegate -> delegate(delegate, path);
-                        case FanOutNode fanOut -> fanOut(fanOut, path);
+                        case FanOutNode fanOut -> fanOut(fanOut, path, replayOnly);
                         case ConditionalNode conditional -> conditional(conditional, path, arm);
-                        case HumanGateNode humanGate -> gate(humanGate, path);
+                        case HumanGateNode humanGate -> replayOnly ? null : gate(humanGate, path);
                         case ToolCallNode ignored -> throw new IllegalStateException("refused before the run");
                     };
                 } catch (RuntimeException e) {
@@ -287,10 +335,13 @@ final class FleetPlanExecutor {
         }
 
         /**
-         * The step's marker in the run's effect journal, entered here when no
-         * earlier drive entered the step (or it settled failed); a step off
-         * the durable path, or whose marker cannot be written, journals both
-         * events.
+         * The step's marker in the run's effect journal. Each attempt at the
+         * step has its own marker, so a step an earlier drive settled failed
+         * is a new attempt with a fresh marker, which is written once the
+         * attempt is entered ({@link Marker#begin}). The attempt an earlier
+         * drive entered and never settled (a gate that parked the run) is
+         * settled, not entered again. A step off the durable path, or whose
+         * marker cannot be written, journals both events.
          */
         private Marker marker(String path) {
             if (durable == null) {
@@ -298,25 +349,36 @@ final class FleetPlanExecutor {
             }
             var runId = durable.runId();
             var occurrence = durable.nextOccurrence(EffectKind.PLAN_STEP, path);
-            var key = EffectKeys.step(runId, EffectKind.PLAN_STEP, path, occurrence);
             try {
-                var earlier = marked().get(key);
-                if (earlier == EffectStatus.COMMITTED) {
-                    return Marker.ALREADY_SETTLED;
+                for (int attempt = 0; ; attempt++) {
+                    var key = attemptKey(runId, path, occurrence, attempt);
+                    var earlier = marked().get(key);
+                    if (earlier == EffectStatus.COMMITTED) {
+                        return Marker.ALREADY_SETTLED;
+                    }
+                    if (earlier == EffectStatus.FAILED) {
+                        continue;
+                    }
+                    if (!durable.renewLease(durable.leaseTtl())) {
+                        logger.warn("Durable run {}: its lease is held by another owner; plan step '{}' is "
+                                + "journaled unmarked", runId, path);
+                        return Marker.UNRECORDED;
+                    }
+                    // Pending: an earlier drive entered this attempt. Absent: a new attempt.
+                    var fresh = earlier == null;
+                    return new Marker(fresh, true, durable, key, path, fresh);
                 }
-                if (!durable.renewLease(durable.leaseTtl())) {
-                    logger.warn("Durable run {}: its lease is held by another owner; plan step '{}' is "
-                            + "journaled unmarked", runId, path);
-                    return Marker.UNRECORDED;
-                }
-                durable.journal().appendPending(runId, EffectKind.PLAN_STEP, key,
-                        EffectKeys.sha256Hex("plan-step", path));
-                return new Marker(earlier != EffectStatus.PENDING, true, durable, key);
             } catch (RuntimeException e) {
                 logger.warn("Durable run {}: plan step '{}' could not be marked ({}); it is journaled unmarked",
                         runId, path, e.toString());
                 return Marker.UNRECORDED;
             }
+        }
+
+        /** The marker key of one attempt at a step; the first attempt keys on the step alone. */
+        private static String attemptKey(String runId, String path, int occurrence, int attempt) {
+            var discriminator = attempt == 0 ? path : path + "\0attempt-" + attempt;
+            return EffectKeys.step(runId, EffectKind.PLAN_STEP, discriminator, occurrence);
         }
 
         /** The markers earlier drives left, read once per run of the plan. */
@@ -343,23 +405,45 @@ final class FleetPlanExecutor {
             }
         }
 
+        /**
+         * Why a live dispatch to {@code call}'s agent may not leave: the agent
+         * is not available, or the run is cancelled. Consulted beneath the
+         * durable layer, so only a call that is not replayed reaches it.
+         */
+        private FleetInterceptor.Decision admitLive(AgentCall call) {
+            String reason = null;
+            if (fleet.isCancelled()) {
+                reason = "the run was cancelled";
+            } else if (!fleet.agent(call.agentName()).isAvailable()) {
+                reason = "agent " + call.agentName() + " unavailable";
+            }
+            if (reason == null) {
+                return FleetInterceptor.Decision.proceed();
+            }
+            refusedLive.put(call.agentName(), reason);
+            return FleetInterceptor.Decision.deny(reason);
+        }
+
         private Failure delegate(DelegateNode node, String path) {
             var args = arguments(node.arguments(), path);
             if (args.failure() != null) {
                 return args.failure();
             }
-            var proxy = fleet.agent(node.agent());
-            if (!proxy.isAvailable()) {
+            var proxy = dispatchFleet.agent(node.agent());
+            if (durable == null && !proxy.isAvailable()) {
+                // Nothing replays off the durable path: refused before it is dispatched.
                 return new Failure(path, "agent " + node.agent() + " unavailable");
             }
             var bounded = reserve(1, path);
             if (bounded != null) {
                 return bounded;
             }
+            refusedLive.remove(node.agent());
             var result = proxy.call(node.skill(), args.values());
             if (!result.success()) {
-                return new Failure(path, "agent " + node.agent() + " skill " + node.skill()
-                        + " failed: " + result.text());
+                var refused = refusedLive.remove(node.agent());
+                return new Failure(path, refused != null ? refused : "agent " + node.agent() + " skill "
+                        + node.skill() + " failed: " + result.text());
             }
             if (node.hasResultBinding()) {
                 bind(node.resultBinding(), textOf(result));
@@ -367,12 +451,21 @@ final class FleetPlanExecutor {
             return null;
         }
 
-        private Failure fanOut(FanOutNode node, String path) {
-            var present = new ArrayList<DelegateNode>();
+        /**
+         * Off the durable path, the branches of agents that are not available
+         * are not dispatched, and the fan-out fails before dispatching any
+         * when they leave its rule unsatisfiable. On the durable path every
+         * branch is gathered on every drive, so a committed branch replays
+         * whatever its agent's availability; only a live dispatch to an agent
+         * that is not available fails its branch. A cancelled run replays the
+         * committed branches and dispatches none.
+         */
+        private Failure fanOut(FanOutNode node, String path, boolean replayOnly) {
+            var gathered = new ArrayList<DelegateNode>();
             var absent = new ArrayList<String>();
             for (var branch : node.branches()) {
-                if (fleet.agent(branch.agent()).isAvailable()) {
-                    present.add(branch);
+                if (durable != null || fleet.agent(branch.agent()).isAvailable()) {
+                    gathered.add(branch);
                 } else {
                     absent.add(branch.agent());
                 }
@@ -383,13 +476,13 @@ final class FleetPlanExecutor {
                 case FanOutNode.Rule.FirstWhere ignored -> 1;
                 case FanOutNode.Rule.AtLeast atLeast -> atLeast.n();
             };
-            if (present.size() < needed) {
+            if (gathered.size() < needed) {
                 // The absent branches count as failed: the rule cannot be met, nothing is dispatched.
                 return new Failure(path, "fan-out cannot be satisfied: agent(s) " + absent + " unavailable");
             }
-            var calls = new AgentCall[present.size()];
+            var calls = new AgentCall[gathered.size()];
             for (int i = 0; i < calls.length; i++) {
-                var branch = present.get(i);
+                var branch = gathered.get(i);
                 var args = arguments(branch.arguments(), path);
                 if (args.failure() != null) {
                     return args.failure();
@@ -400,10 +493,12 @@ final class FleetPlanExecutor {
             if (bounded != null) {
                 return bounded;
             }
-            var gathered = fleet.parallel(gather(node.rule()), calls);
-            if (!gathered.satisfied()) {
+            var outcome = replayOnly && durableFleet != null
+                    ? durableFleet.replayCommitted(gather(node.rule()), calls)
+                    : dispatchFleet.parallel(gather(node.rule()), calls);
+            if (!outcome.satisfied()) {
                 var failed = new ArrayList<String>();
-                for (var entry : gathered.settled().entrySet()) {
+                for (var entry : outcome.settled().entrySet()) {
                     if (!entry.getValue().success()) {
                         failed.add(entry.getKey() + ": " + entry.getValue().text());
                     }
@@ -414,13 +509,13 @@ final class FleetPlanExecutor {
                 return new Failure(path, "fan-out not satisfied" + (failed.isEmpty() ? "" : " " + failed));
             }
             var accepted = Collections.newSetFromMap(new IdentityHashMap<AgentResult, Boolean>());
-            accepted.addAll(gathered.accepted());
+            accepted.addAll(outcome.accepted());
             var keys = new HashMap<String, Integer>();
             var value = new LinkedHashMap<String, Object>();
-            for (var branch : present) {
+            for (var branch : gathered) {
                 var count = keys.merge(branch.agent(), 1, Integer::sum);
                 var key = count == 1 ? branch.agent() : branch.agent() + "#" + count;
-                var result = gathered.settled().get(key);
+                var result = outcome.settled().get(key);
                 if (result != null && accepted.contains(result)) {
                     value.put(branch.resultBinding(), textOf(result));
                 }
@@ -441,6 +536,11 @@ final class FleetPlanExecutor {
             return steps(taken ? node.thenSteps() : node.elseSteps(), path + "/" + arm[0]);
         }
 
+        /**
+         * Asks the desk. In a cancelled run a gate is reached only when an
+         * earlier drive committed it, which it does only on an approval, so
+         * it is not asked again there (see {@link #step}).
+         */
         private Failure gate(HumanGateNode node, String path) {
             var desk = support.desk();
             if (desk == null) {
@@ -496,30 +596,38 @@ final class FleetPlanExecutor {
         private Arguments arguments(Map<String, Object> arguments, String path) {
             var resolved = new LinkedHashMap<String, Object>(arguments.size());
             for (var entry : arguments.entrySet()) {
-                var value = resolve(entry.getValue());
-                if (value == null) {
-                    return new Arguments(Map.of(), new Failure(path, "argument '" + entry.getKey() + "' reads "
-                            + unresolved(entry.getValue()) + ", which is not bound"));
+                var unbound = new String[1];
+                var value = resolve(entry.getValue(), unbound);
+                if (value == UNBOUND) {
+                    return new Arguments(Map.of(), new Failure(path, "argument '" + entry.getKey() + "' reads @"
+                            + unbound[0] + ", which is not bound"));
                 }
                 resolved.put(entry.getKey(), value);
             }
             return new Arguments(resolved, null);
         }
 
-        /** The value with every reference resolved; {@code null} when a reference is not bound. */
-        private Object resolve(Object value) {
+        /**
+         * The value with every reference resolved, a literal {@code null}
+         * kept; {@link #UNBOUND} when a reference is not bound (or bound to
+         * {@code null}), its path put in {@code unbound[0]}.
+         */
+        private Object resolve(Object value, String[] unbound) {
             if (value instanceof SymRef ref) {
-                if (env.containsKey(ref.ref())) {
-                    return env.get(ref.ref());
+                Object bound = env.containsKey(ref.ref()) ? env.get(ref.ref())
+                        : SymRefPath.hasTail(ref.ref()) ? SymRefPath.resolve(env, ref.ref()).orElse(null) : null;
+                if (bound == null) {
+                    unbound[0] = ref.ref();
+                    return UNBOUND;
                 }
-                return SymRefPath.hasTail(ref.ref()) ? SymRefPath.resolve(env, ref.ref()).orElse(null) : null;
+                return bound;
             }
             if (value instanceof Map<?, ?> map) {
                 var out = new LinkedHashMap<String, Object>(map.size());
                 for (var e : map.entrySet()) {
-                    var resolved = resolve(e.getValue());
-                    if (resolved == null) {
-                        return null;
+                    var resolved = resolve(e.getValue(), unbound);
+                    if (resolved == UNBOUND) {
+                        return UNBOUND;
                     }
                     out.put(String.valueOf(e.getKey()), resolved);
                 }
@@ -528,22 +636,15 @@ final class FleetPlanExecutor {
             if (value instanceof List<?> list) {
                 var out = new ArrayList<Object>(list.size());
                 for (var element : list) {
-                    var resolved = resolve(element);
-                    if (resolved == null) {
-                        return null;
+                    var resolved = resolve(element, unbound);
+                    if (resolved == UNBOUND) {
+                        return UNBOUND;
                     }
                     out.add(resolved);
                 }
                 return out;
             }
             return value;
-        }
-
-        private static String unresolved(Object value) {
-            if (value instanceof SymRef ref) {
-                return "@" + ref.ref();
-            }
-            return "a reference";
         }
     }
 
