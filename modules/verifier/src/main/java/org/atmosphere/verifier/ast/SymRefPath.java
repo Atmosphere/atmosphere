@@ -129,7 +129,7 @@ public final class SymRefPath {
     private static Optional<List<Segment>> segments(String path) {
         Objects.requireNonNull(path, "path");
         String head = head(path);
-        if (head.isBlank()) {
+        if (head.isBlank() || head.indexOf(']') >= 0) {
             return Optional.empty();
         }
         var out = new ArrayList<Segment>();
@@ -142,7 +142,7 @@ public final class SymRefPath {
                     end++;
                 }
                 String name = path.substring(i + 1, end);
-                if (name.isBlank()) {
+                if (name.isBlank() || name.indexOf(']') >= 0) {
                     return Optional.empty();
                 }
                 out.add(new Segment.Name(name));
