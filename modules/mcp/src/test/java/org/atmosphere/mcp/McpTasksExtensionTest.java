@@ -26,7 +26,9 @@ import org.atmosphere.mcp.protocol.McpInputContext;
 import org.atmosphere.mcp.protocol.McpInputRequiredException;
 import org.atmosphere.mcp.registry.McpRegistry;
 import org.atmosphere.mcp.runtime.McpProtocolHandler;
+import org.atmosphere.mcp.runtime.McpTask;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.mockito.Mockito.mock;
@@ -195,6 +197,33 @@ public class McpTasksExtensionTest {
         var req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tasks/get\",\"params\":{"
                 + "\"taskId\":\"x\"," + metaNoExt() + "}}";
         assertEquals(-32003, call(req).get("error").get("code").asInt());
+    }
+
+    @Test
+    public void testTasksGetOfACompletedTaskCarriesItsResultEvenWhileItIsBeingSet() throws Exception {
+        // A task's status turns completed just before its result is set: a
+        // poll landing in between must still answer with the result.
+        var create = call("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{"
+                + "\"name\":\"confirm_job\"," + metaWithTasks() + "}}");
+        var taskId = create.get("result").get("taskId").stringValue();
+        pollUntilStatus(taskId, "input_required");
+        var task = handler.taskManager().get(taskId).orElseThrow();
+
+        assertTrue(task.transition(McpTask.Status.COMPLETED, "Tool completed"));
+        Thread.startVirtualThread(() -> {
+            try {
+                Thread.sleep(200);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            task.result().complete(Map.of("content", List.of(Map.of("type", "text", "text", "late"))));
+        });
+
+        var done = call("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tasks/get\",\"params\":{"
+                + "\"taskId\":\"" + taskId + "\"," + metaWithTasks() + "}}");
+        assertEquals("completed", done.get("result").get("status").stringValue());
+        assertNotNull(done.get("result").get("result"), "a completed task carries its result: " + done);
+        assertEquals("late", done.get("result").get("result").get("content").get(0).get("text").stringValue());
     }
 
     @Test

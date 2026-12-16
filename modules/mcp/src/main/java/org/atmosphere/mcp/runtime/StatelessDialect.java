@@ -29,6 +29,10 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 
 /**
@@ -63,6 +67,9 @@ import java.util.function.Consumer;
 final class StatelessDialect implements ProtocolDialect {
 
     private static final Logger logger = LoggerFactory.getLogger(StatelessDialect.class);
+
+    /** How long a poll waits for the result of a task whose status just turned completed. */
+    private static final long COMPLETED_RESULT_WAIT_MS = 5_000;
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final McpProtocolHandler core;
@@ -371,11 +378,31 @@ final class StatelessDialect implements ProtocolDialect {
         return new TaskLookup(task.get(), owner, null);
     }
 
+    /**
+     * The result of a task whose status is completed. {@link McpTask#complete}
+     * moves the status first and sets the result right after, so a poll can
+     * land in between: it waits for the result, briefly, rather than answer
+     * completed with none.
+     */
+    private static Object completedResult(McpTask task) {
+        try {
+            return task.result().get(COMPLETED_RESULT_WAIT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (ExecutionException | TimeoutException | CancellationException e) {
+            logger.debug("Task {} is completed but its result is not available", task.taskId(), e);
+            return null;
+        }
+    }
+
     /** Build the {@code Task} wire fields (SEP-2663), inlining result/error for terminal states. */
     private Map<String, Object> taskFields(McpTask task) {
         var m = new LinkedHashMap<String, Object>();
+        // One read: the fields below describe the status the caller is told.
+        var status = task.status();
         m.put(Mcp2026.TASK_ID, task.taskId());
-        m.put(Mcp2026.TASK_STATUS, task.status().wireValue());
+        m.put(Mcp2026.TASK_STATUS, status.wireValue());
         if (task.statusMessage() != null && !task.statusMessage().isEmpty()) {
             m.put(Mcp2026.TASK_STATUS_MESSAGE, task.statusMessage());
         }
@@ -383,9 +410,9 @@ final class StatelessDialect implements ProtocolDialect {
         if (task.pollIntervalMs() != null) {
             m.put(Mcp2026.TASK_POLL_INTERVAL_MS, task.pollIntervalMs());
         }
-        switch (task.status()) {
+        switch (status) {
             case COMPLETED -> {
-                if (task.result().getNow(null) instanceof Map<?, ?> rm) {
+                if (completedResult(task) instanceof Map<?, ?> rm) {
                     var resultObj = new LinkedHashMap<String, Object>();
                     resultObj.put(Mcp2026.RESULT_TYPE, Mcp2026.RESULT_TYPE_COMPLETE);
                     rm.forEach((k, v) -> resultObj.put(String.valueOf(k), v));
