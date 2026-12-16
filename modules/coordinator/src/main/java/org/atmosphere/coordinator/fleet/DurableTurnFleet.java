@@ -43,6 +43,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -672,17 +673,19 @@ final class DurableTurnFleet implements AgentFleet {
 
     /**
      * The handle the caller gets for a dispatched step: it completes with the
-     * dispatched call's outcome, and the step is committed only when it
-     * completed it with a successful result ({@code outer.complete(r) &&
-     * r.success()}), so a handle cancelled first (a superseded gather branch)
-     * is never committed. A cancel of the handle reaches the dispatched call.
+     * dispatched call's outcome, and the step is committed only when the call
+     * ended with a successful result before the handle was cancelled, so a
+     * handle cancelled first (a superseded gather branch) is never committed.
+     * A cancel of the handle reaches the dispatched call.
      *
-     * <p>The handle completes before the step is recorded, on the thread that
-     * ended the call, since whoever completes it first owns the step. Unlike
-     * {@link DurableAgentProxy#call}, which records first and then returns, a
-     * caller can see the result of {@code callAsync} or a fan-out branch while
-     * it is not yet committed: a body that ends right after joining it may end
-     * its drive first, and the step is then not recorded (logged at DEBUG).</p>
+     * <p>Whichever comes first owns the step: the call's end or a cancel of
+     * the handle. The call's end records the step, then completes the handle,
+     * on the thread that ended the call; a cancel arriving while it records is
+     * refused ({@code cancel} returns {@code false}) and the handle completes
+     * with the result, as {@link DurableAgentProxy#call} records first and then
+     * returns. A caller that saw the result of {@code callAsync} or a fan-out
+     * branch therefore finds its step recorded: a plan that parks or ends right
+     * after a fan-out replays every branch it saw on the next drive.</p>
      */
     AgentExecution settleOnEnd(Step step, AgentExecution execution) {
         return switch (execution) {
@@ -696,7 +699,14 @@ final class DurableTurnFleet implements AgentFleet {
     }
 
     CompletableFuture<AgentResult> settleOnEnd(Step step, CompletableFuture<AgentResult> inner) {
-        var outer = new CompletableFuture<AgentResult>();
+        var claimed = new AtomicBoolean();
+        var outer = new CompletableFuture<AgentResult>() {
+            @Override
+            public boolean cancel(boolean mayInterruptIfRunning) {
+                // A cancel owns the step only if the call's end has not claimed it.
+                return claimed.compareAndSet(false, true) && super.cancel(mayInterruptIfRunning);
+            }
+        };
         outer.whenComplete((r, t) -> {
             if (outer.isCancelled()) {
                 inner.cancel(true);
@@ -704,14 +714,16 @@ final class DurableTurnFleet implements AgentFleet {
         });
         inner.whenComplete((result, error) -> {
             if (error == null) {
-                // Whoever completes the handle first owns the step: the call's
+                // Whoever claims the handle first owns the step: the call's
                 // end, or a cancel of the handle (a gather's loser superseded).
-                var seen = outer.complete(result);
-                if (seen && result != null && result.success()) {
-                    settle(step, result);
-                } else if (seen) {
-                    // The failure its caller sees: marked failed, runs again on resume.
-                    settle(step, result);
+                if (claimed.compareAndSet(false, true) && !outer.isDone()) {
+                    // Recorded before its caller sees it: committed when
+                    // successful, marked failed (run again on resume) otherwise.
+                    try {
+                        settle(step, result);
+                    } finally {
+                        outer.complete(result);
+                    }
                 } else {
                     abandon(step, "Superseded: the handle was cancelled before the call ended");
                 }
