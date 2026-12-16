@@ -82,6 +82,7 @@ public final class VertxAtmosphereContainer {
         AtmosphereBootstrap.initFramework(framework, () -> {
             AtmosphereBootstrap.bridgeAiKnobs(framework);
             AtmosphereBootstrap.bridgeAiCostGuardrail(framework);
+            AtmosphereBootstrap.bridgePlanPolicy(framework);
             framework.init(config);
         });
 

@@ -100,6 +100,60 @@ public final class AtmosphereBootstrap {
         doBridgeAiCostGuardrail(container, framework);
     }
 
+    /** The framework property {@code CoordinatorProcessor} reads the application's plan policy from. */
+    static final String PLAN_POLICY_PROPERTY = "org.atmosphere.verifier.policy";
+
+    /** The CDI name of the plan policy bean bridged when there are several. */
+    static final String ORCHESTRATION_POLICY_BEAN = "orchestrationPolicy";
+
+    /**
+     * Puts the application's plan policy, an
+     * {@code org.atmosphere.verifier.policy.Policy} CDI bean, under the
+     * framework property the coordinators read it from
+     * ({@code CoordinatorProcessor.PLAN_POLICY_PROPERTY}) before the framework
+     * initializes, so the coordinators verify their {@code @Orchestration}
+     * plans, and every plan their fleets execute, against it: the Quarkus
+     * counterpart of the Spring Boot starters' bridge. The single resolvable
+     * bean, else the one {@code @Named("orchestrationPolicy")}; with several
+     * and none so named, nothing is bridged and a warning says so. A no-op
+     * when {@code atmosphere-verifier} (which comes with the optional
+     * {@code atmosphere-coordinator}) is absent or the Arc container is not
+     * running; no type from it is linked.
+     *
+     * @param framework the framework, created but not yet initialized
+     */
+    public static void bridgePlanPolicy(AtmosphereFramework framework) {
+        Class<?> policyType;
+        try {
+            policyType = Class.forName("org.atmosphere.verifier.policy.Policy", false,
+                    AtmosphereBootstrap.class.getClassLoader());
+        } catch (ClassNotFoundException e) {
+            return; // atmosphere-verifier absent: no plan policy to bridge
+        }
+        var container = io.quarkus.arc.Arc.container();
+        if (container == null || !container.isRunning()) {
+            return;
+        }
+        var beans = container.select(policyType);
+        Object policy = null;
+        if (beans.isResolvable()) {
+            policy = beans.get();
+        } else if (beans.isAmbiguous()) {
+            var named = container.select(policyType,
+                    jakarta.enterprise.inject.literal.NamedLiteral.of(ORCHESTRATION_POLICY_BEAN));
+            if (named.isResolvable()) {
+                policy = named.get();
+            } else {
+                logger.warn("Several Policy beans and none is named '{}': no plan policy is bridged, so "
+                        + "coordinators verify their plans against their roster alone", ORCHESTRATION_POLICY_BEAN);
+            }
+        }
+        if (policy != null) {
+            framework.getAtmosphereConfig().properties().put(PLAN_POLICY_PROPERTY, policy);
+            logger.info("Bridged the plan policy bean {} into the coordinators", policy);
+        }
+    }
+
     /**
      * Attaches the application's {@code AiEnvironment}, created from the
      * {@code atmosphere.ai.*} knobs of the Quarkus configuration, to the

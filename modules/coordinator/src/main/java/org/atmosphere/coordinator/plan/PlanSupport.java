@@ -17,13 +17,40 @@ package org.atmosphere.coordinator.plan;
 
 import org.atmosphere.ai.StreamingSession;
 import org.atmosphere.ai.human.HumanDesk;
+import org.atmosphere.ai.tool.DefaultToolRegistry;
+import org.atmosphere.verifier.ast.ConditionalNode;
+import org.atmosphere.verifier.ast.DelegateNode;
+import org.atmosphere.verifier.ast.FanOutNode;
+import org.atmosphere.verifier.ast.HumanGateNode;
+import org.atmosphere.verifier.ast.ToolCallNode;
+import org.atmosphere.verifier.ast.Workflow;
+import org.atmosphere.verifier.ast.WorkflowStep;
+import org.atmosphere.verifier.checks.AllowlistVerifier;
+import org.atmosphere.verifier.checks.AutomatonVerifier;
+import org.atmosphere.verifier.checks.CapabilityVerifier;
+import org.atmosphere.verifier.checks.SmtVerifier;
+import org.atmosphere.verifier.checks.StructureVerifier;
+import org.atmosphere.verifier.checks.TaintVerifier;
+import org.atmosphere.verifier.checks.WellFormednessVerifier;
 import org.atmosphere.verifier.policy.Policy;
 import org.atmosphere.verifier.spi.PlanVerifier;
+import org.atmosphere.verifier.spi.VerificationResult;
+import org.atmosphere.verifier.spi.Violation;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.ServiceLoader;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -31,7 +58,8 @@ import java.util.function.Supplier;
  * owns the fleet: the coordination id its step events are journaled under,
  * the application's plan {@link Policy} (if it published one), the
  * {@link PlanVerifier} chain, and the application's {@link HumanDesk} for the
- * plan's human gates.
+ * plan's human gates, and the plans its coordinator declared
+ * ({@code @Orchestration}), which the fleet runs by name.
  *
  * <p>The coordinator processor builds one per coordinator; a fleet built any
  * other way answers {@link #none()}. A fleet bound to a turn carries the
@@ -42,28 +70,34 @@ import java.util.function.Supplier;
  */
 public final class PlanSupport {
 
+    private static final Logger logger = LoggerFactory.getLogger(PlanSupport.class);
+
     private final String coordinationId;
     private final Policy applicationPolicy;
     private final HumanDesk applicationDesk;
     private final HumanDesk turnDesk;
     private final Supplier<List<PlanVerifier>> verifiers;
+    /** The plans the fleet runs by name, by name. */
+    private final Map<String, NamedPlan> plans;
 
     private PlanSupport(String coordinationId, Policy applicationPolicy, HumanDesk applicationDesk,
-                        HumanDesk turnDesk, Supplier<List<PlanVerifier>> verifiers) {
+                        HumanDesk turnDesk, Supplier<List<PlanVerifier>> verifiers, Map<String, NamedPlan> plans) {
         this.coordinationId = coordinationId;
         this.applicationPolicy = applicationPolicy;
         this.applicationDesk = applicationDesk;
         this.turnDesk = turnDesk;
         this.verifiers = verifiers;
+        this.plans = plans;
     }
 
     /**
      * No application: no coordination id, no application policy, no desk
      * (every human gate fails closed); the verifier chain is discovered
-     * through {@link ServiceLoader} when a plan is verified.
+     * through {@link ServiceLoader} when a plan is verified, the verifier
+     * module's built-in chain when it finds none.
      */
     public static PlanSupport none() {
-        return new PlanSupport(null, null, null, null, PlanSupport::discoverVerifiers);
+        return new PlanSupport(null, null, null, null, PlanSupport::discoverVerifiers, Map.of());
     }
 
     /**
@@ -79,7 +113,7 @@ public final class PlanSupport {
      */
     public static PlanSupport of(String coordinationId, Policy applicationPolicy, HumanDesk applicationDesk) {
         return new PlanSupport(coordinationId, applicationPolicy, applicationDesk, null,
-                memoized(PlanSupport::discoverVerifiers));
+                memoized(PlanSupport::discoverVerifiers), Map.of());
     }
 
     /**
@@ -88,7 +122,7 @@ public final class PlanSupport {
      */
     public PlanSupport withVerifiers(List<PlanVerifier> verifiers) {
         var sorted = sortByPriority(verifiers);
-        return new PlanSupport(coordinationId, applicationPolicy, applicationDesk, turnDesk, () -> sorted);
+        return new PlanSupport(coordinationId, applicationPolicy, applicationDesk, turnDesk, () -> sorted, plans);
     }
 
     /**
@@ -98,7 +132,7 @@ public final class PlanSupport {
      */
     public PlanSupport withTurnDesk(HumanDesk desk) {
         return desk == turnDesk ? this
-                : new PlanSupport(coordinationId, applicationPolicy, applicationDesk, desk, verifiers);
+                : new PlanSupport(coordinationId, applicationPolicy, applicationDesk, desk, verifiers, plans);
     }
 
     /** This support with the application's desk bound to the turn of {@code session}; it never parks the turn. */
@@ -119,8 +153,128 @@ public final class PlanSupport {
 
     /** This support journaling the plan's step events under {@code coordinationId}. */
     public PlanSupport withCoordinationId(String coordinationId) {
-        return java.util.Objects.equals(coordinationId, this.coordinationId) ? this
-                : new PlanSupport(coordinationId, applicationPolicy, applicationDesk, turnDesk, verifiers);
+        return Objects.equals(coordinationId, this.coordinationId) ? this
+                : new PlanSupport(coordinationId, applicationPolicy, applicationDesk, turnDesk, verifiers, plans);
+    }
+
+    /**
+     * This support with {@code plans} as the plans the fleet runs by name,
+     * in place of the ones it had.
+     *
+     * @throws IllegalArgumentException when two plans have one name
+     */
+    public PlanSupport withPlans(Collection<NamedPlan> plans) {
+        Objects.requireNonNull(plans, "plans");
+        var byName = new LinkedHashMap<String, NamedPlan>();
+        for (var plan : plans) {
+            if (byName.putIfAbsent(plan.name(), plan) != null) {
+                throw new IllegalArgumentException("two plans are named '" + plan.name() + "'");
+            }
+        }
+        return new PlanSupport(coordinationId, applicationPolicy, applicationDesk, turnDesk, verifiers,
+                Collections.unmodifiableMap(byName));
+    }
+
+    /** The plan the fleet runs under {@code name}, or empty. */
+    public Optional<NamedPlan> plan(String name) {
+        return name == null ? Optional.empty() : Optional.ofNullable(plans.get(name));
+    }
+
+    /** The names of the plans the fleet runs by name, in declaration order. */
+    public Set<String> planNames() {
+        return Collections.unmodifiableSet(new LinkedHashSet<>(plans.keySet()));
+    }
+
+    /**
+     * The policy a plan run on a fleet whose agents are {@code roster} is
+     * verified against when its caller names none: {@code agent.*} for each
+     * agent of the roster, merged with the application's policy when it
+     * published one (the allowed tools are the union of both; the taint
+     * rules, automata, capabilities, numeric invariants and control-flow mode
+     * are the application's). With no application policy the control flow is
+     * {@link org.atmosphere.verifier.policy.ControlFlowMode#LINEAR_ONLY}.
+     *
+     * @param roster the names of the fleet's agents, optional ones included
+     * @return the policy
+     */
+    public Policy policyFor(Set<String> roster) {
+        var allowed = new LinkedHashSet<String>();
+        for (var name : roster) {
+            allowed.add(name + ".*");
+        }
+        if (applicationPolicy == null) {
+            return new Policy("fleet-roster", allowed, List.of(), List.of());
+        }
+        allowed.addAll(applicationPolicy.allowedTools());
+        return new Policy(applicationPolicy.name(), allowed, applicationPolicy.taintRules(),
+                applicationPolicy.automata(), applicationPolicy.grantedCapabilities(),
+                applicationPolicy.toolCapabilityRequirements(), applicationPolicy.numericInvariants(),
+                applicationPolicy.controlFlow());
+    }
+
+    /**
+     * Why a fleet whose agents are {@code roster} refuses to run
+     * {@code plan} under {@code policy}: a delegate naming an agent that is
+     * not in the roster, a tool call (which {@code WorkflowExecutor} runs,
+     * not a fleet), an empty verifier chain, and every violation the
+     * verifier chain reports.
+     *
+     * @return the reasons, empty when the plan may run
+     */
+    public List<String> refusals(Workflow plan, Set<String> roster, Policy policy) {
+        Objects.requireNonNull(plan, "plan");
+        Objects.requireNonNull(roster, "roster");
+        Objects.requireNonNull(policy, "policy");
+        var problems = new ArrayList<String>();
+        preflight(plan.steps(), "", roster, problems);
+        var chain = verifiers();
+        if (chain.isEmpty()) {
+            problems.add("the verifier chain is empty: no PlanVerifier is on the class path, so no plan is run");
+            return problems;
+        }
+        var registry = new DefaultToolRegistry();
+        var result = VerificationResult.ok();
+        for (var verifier : chain) {
+            result = result.merge(verifier.verify(plan, policy, registry));
+        }
+        for (Violation violation : result.violations()) {
+            problems.add(violation.category() + ": " + violation.message()
+                    + (violation.astPath() != null ? " (" + violation.astPath() + ")" : ""));
+        }
+        return problems;
+    }
+
+    private static void preflight(List<WorkflowStep> steps, String prefix, Set<String> roster,
+                                  List<String> problems) {
+        for (var step : steps) {
+            var path = prefix.isEmpty() ? step.label() : prefix + "/" + step.label();
+            switch (step.node()) {
+                case ToolCallNode call -> problems.add("step '" + path + "' calls the tool '"
+                        + call.toolName() + "': a fleet runs delegates, fan-outs, conditionals and "
+                        + "human gates, WorkflowExecutor runs tool calls");
+                case DelegateNode delegate -> requireAgent(delegate, path, roster, problems);
+                case FanOutNode fanOut -> {
+                    for (var branch : fanOut.branches()) {
+                        requireAgent(branch, path, roster, problems);
+                    }
+                }
+                case ConditionalNode conditional -> {
+                    preflight(conditional.thenSteps(), path + "/then", roster, problems);
+                    preflight(conditional.elseSteps(), path + "/else", roster, problems);
+                }
+                case HumanGateNode gate -> {
+                    // Asked through the turn's desk.
+                }
+            }
+        }
+    }
+
+    private static void requireAgent(DelegateNode delegate, String path, Set<String> roster,
+                                     List<String> problems) {
+        if (!roster.contains(delegate.agent())) {
+            problems.add("step '" + path + "' delegates to '" + delegate.agent()
+                    + "', which is not an agent of this fleet " + roster);
+        }
     }
 
     /** The id the plan's step events are journaled under, or {@code null}. */
@@ -151,7 +305,41 @@ public final class PlanSupport {
         for (PlanVerifier verifier : ServiceLoader.load(PlanVerifier.class)) {
             found.add(verifier);
         }
-        return sortByPriority(found);
+        return withBuiltInFallback(found, PlanSupport::builtInVerifiers);
+    }
+
+    /**
+     * {@code loaded}, the verifiers {@link ServiceLoader} found, in priority
+     * order; when it found none (a native image built without the verifier
+     * module's service file, for instance), the verifier module's built-in
+     * chain instead, so a plan is never run, nor refused, for want of a
+     * service file. Empty only when even the built-ins cannot be built.
+     */
+    static List<PlanVerifier> withBuiltInFallback(List<PlanVerifier> loaded,
+                                                  Supplier<List<PlanVerifier>> builtIns) {
+        if (!loaded.isEmpty()) {
+            return sortByPriority(loaded);
+        }
+        List<PlanVerifier> fallback;
+        try {
+            fallback = builtIns.get();
+        } catch (RuntimeException | LinkageError e) {
+            logger.warn("No PlanVerifier found through ServiceLoader and the built-in verifiers cannot be "
+                    + "built; the verifier chain is empty, so every plan is refused", e);
+            return List.of();
+        }
+        logger.info("No PlanVerifier found through ServiceLoader; using the {} built-in verifiers of "
+                + "atmosphere-verifier", fallback.size());
+        return sortByPriority(fallback);
+    }
+
+    /**
+     * The verifiers {@code atmosphere-verifier} registers in its service
+     * file, built directly.
+     */
+    static List<PlanVerifier> builtInVerifiers() {
+        return List.of(new StructureVerifier(), new AllowlistVerifier(), new WellFormednessVerifier(),
+                new CapabilityVerifier(), new TaintVerifier(), new AutomatonVerifier(), new SmtVerifier());
     }
 
     private static List<PlanVerifier> sortByPriority(List<PlanVerifier> verifiers) {

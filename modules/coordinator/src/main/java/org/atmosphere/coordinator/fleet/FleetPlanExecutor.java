@@ -23,7 +23,6 @@ import org.atmosphere.ai.resume.EffectJournal;
 import org.atmosphere.ai.resume.EffectKeys;
 import org.atmosphere.ai.resume.EffectKind;
 import org.atmosphere.ai.resume.EffectStatus;
-import org.atmosphere.ai.tool.DefaultToolRegistry;
 import org.atmosphere.coordinator.journal.CoordinationEvent;
 import org.atmosphere.coordinator.journal.CoordinationJournal;
 import org.atmosphere.coordinator.plan.PlanOutcome;
@@ -39,9 +38,6 @@ import org.atmosphere.verifier.ast.Workflow;
 import org.atmosphere.verifier.ast.WorkflowStep;
 import org.atmosphere.verifier.policy.Condition;
 import org.atmosphere.verifier.policy.Policy;
-import org.atmosphere.verifier.spi.PlanVerifier;
-import org.atmosphere.verifier.spi.VerificationResult;
-import org.atmosphere.verifier.spi.Violation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -90,21 +86,11 @@ final class FleetPlanExecutor {
     /**
      * The policy {@link AgentFleet#execute(Workflow, Map, StreamingSession)}
      * verifies against: every agent of {@code fleet} allowed ({@code agent.*}),
-     * merged with the application's policy when it published one.
+     * merged with the application's policy when it published one
+     * ({@link PlanSupport#policyFor}).
      */
     static Policy defaultPolicy(AgentFleet fleet, PlanSupport support) {
-        var allowed = new LinkedHashSet<String>();
-        for (var name : roster(fleet)) {
-            allowed.add(name + ".*");
-        }
-        var application = support.applicationPolicy();
-        if (application == null) {
-            return new Policy("fleet-roster", allowed, List.of(), List.of());
-        }
-        allowed.addAll(application.allowedTools());
-        return new Policy(application.name(), allowed, application.taintRules(), application.automata(),
-                application.grantedCapabilities(), application.toolCapabilityRequirements(),
-                application.numericInvariants(), application.controlFlow());
+        return support.policyFor(roster(fleet));
     }
 
     static PlanOutcome run(AgentFleet fleet, Workflow plan, Map<String, Object> input,
@@ -113,9 +99,7 @@ final class FleetPlanExecutor {
         Objects.requireNonNull(plan, "plan");
         Objects.requireNonNull(policy, "policy");
         var support = fleet.planSupport();
-        var problems = new ArrayList<String>();
-        preflight(plan.steps(), "", roster(fleet), problems);
-        problems.addAll(verify(plan, policy, support.verifiers()));
+        var problems = support.refusals(plan, roster(fleet), policy);
         if (!problems.isEmpty()) {
             logger.debug("Plan '{}' refused: {}", plan.goal(), problems);
             return PlanOutcome.failed(Map.of(), null, "plan refused: " + String.join("; ", problems));
@@ -123,67 +107,30 @@ final class FleetPlanExecutor {
         return new Run(fleet, support, input == null ? Map.of() : input).run(plan);
     }
 
-    private static Set<String> roster(AgentFleet fleet) {
+    /**
+     * {@link AgentFleet#execute(String, Map, StreamingSession)}: the plan the
+     * fleet runs under {@code name}, verified and run in its control-flow
+     * mode, or a refusal that dispatches nothing.
+     */
+    static PlanOutcome runNamed(AgentFleet fleet, String name, Map<String, Object> input,
+                                StreamingSession session) {
+        var support = fleet.planSupport();
+        var named = support.plan(name);
+        if (named.isEmpty()) {
+            return PlanOutcome.failed(Map.of(), null, "no plan named '" + name + "' on this fleet; its plans: "
+                    + support.planNames());
+        }
+        var plan = named.get();
+        return fleet.execute(plan.plan(), input, session,
+                defaultPolicy(fleet, support).withControlFlow(plan.controlFlow()));
+    }
+
+    static Set<String> roster(AgentFleet fleet) {
         var names = new LinkedHashSet<String>();
         for (var proxy : fleet.agents()) {
             names.add(proxy.name());
         }
         return names;
-    }
-
-    /**
-     * What no verifier checks but a fleet needs: every delegate names an
-     * agent of the fleet, and the plan holds no tool call.
-     */
-    private static void preflight(List<WorkflowStep> steps, String prefix, Set<String> roster,
-                                  List<String> problems) {
-        for (var step : steps) {
-            var path = path(prefix, step.label());
-            switch (step.node()) {
-                case ToolCallNode call -> problems.add("step '" + path + "' calls the tool '"
-                        + call.toolName() + "': a fleet runs delegates, fan-outs, conditionals and "
-                        + "human gates, WorkflowExecutor runs tool calls");
-                case DelegateNode delegate -> requireAgent(delegate, path, roster, problems);
-                case FanOutNode fanOut -> {
-                    for (var branch : fanOut.branches()) {
-                        requireAgent(branch, path, roster, problems);
-                    }
-                }
-                case ConditionalNode conditional -> {
-                    preflight(conditional.thenSteps(), path + "/then", roster, problems);
-                    preflight(conditional.elseSteps(), path + "/else", roster, problems);
-                }
-                case HumanGateNode gate -> {
-                    // Asked through the turn's desk.
-                }
-            }
-        }
-    }
-
-    private static void requireAgent(DelegateNode delegate, String path, Set<String> roster,
-                                     List<String> problems) {
-        if (!roster.contains(delegate.agent())) {
-            problems.add("step '" + path + "' delegates to '" + delegate.agent()
-                    + "', which is not an agent of this fleet " + roster);
-        }
-    }
-
-    private static List<String> verify(Workflow plan, Policy policy, List<PlanVerifier> verifiers) {
-        if (verifiers.isEmpty()) {
-            return List.of("the verifier chain is empty: no PlanVerifier is on the class path, "
-                    + "so no plan is run");
-        }
-        var registry = new DefaultToolRegistry();
-        var result = VerificationResult.ok();
-        for (var verifier : verifiers) {
-            result = result.merge(verifier.verify(plan, policy, registry));
-        }
-        var problems = new ArrayList<String>();
-        for (Violation violation : result.violations()) {
-            problems.add(violation.category() + ": " + violation.message()
-                    + (violation.astPath() != null ? " (" + violation.astPath() + ")" : ""));
-        }
-        return problems;
     }
 
     static String path(String prefix, String label) {

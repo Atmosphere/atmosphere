@@ -562,6 +562,26 @@ public interface AgentFleet extends org.atmosphere.ai.TurnScoped {
     }
 
     /**
+     * Run the plan this fleet's coordinator declared under {@code name} (an
+     * {@code @Orchestration} method, verified when the coordinator
+     * registered): {@link #execute(org.atmosphere.verifier.ast.Workflow, Map,
+     * org.atmosphere.ai.StreamingSession, org.atmosphere.verifier.policy.Policy)}
+     * with this fleet's default policy in the plan's control-flow mode. The
+     * plan is verified again before anything is dispatched. A name this fleet
+     * has no plan for dispatches nothing and ends not completed, with
+     * {@code failedStep == null}.
+     *
+     * @param name    the plan's name
+     * @param input   the caller's input, the plan's {@code input} binding
+     * @param session the turn's session, or {@code null}
+     * @return how the plan ended
+     */
+    default org.atmosphere.coordinator.plan.PlanOutcome execute(
+            String name, Map<String, Object> input, org.atmosphere.ai.StreamingSession session) {
+        return FleetPlanExecutor.runNamed(this, name, input, session);
+    }
+
+    /**
      * Verify {@code plan} against {@code policy} and run it on this fleet.
      *
      * <p>The plan is verified before anything is dispatched, on every call,

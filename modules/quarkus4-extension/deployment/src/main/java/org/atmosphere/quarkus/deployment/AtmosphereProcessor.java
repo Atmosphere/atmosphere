@@ -81,6 +81,8 @@ class AtmosphereProcessor {
     private static final String FEATURE = "atmosphere";
     private static final String AI_ENVIRONMENT = "org.atmosphere.ai.AiEnvironment";
 
+    private static final String PLAN_POLICY = "org.atmosphere.verifier.policy.Policy";
+
     // Source of truth: AtmosphereAnnotations.coreAnnotationNames(), augmented with
     // optional annotations resolved by string so the extension keeps no hard
     // dependency on the modules that declare them. If a module is absent the
@@ -994,6 +996,21 @@ class AtmosphereProcessor {
         beans.produce(AdditionalBeanBuildItem.unremovableOf(
                 "org.atmosphere.quarkus.runtime.AtmosphereAiEnvironmentProducer"));
         unremovable.produce(UnremovableBeanBuildItem.beanTypes(DotName.createSimple(AI_ENVIRONMENT)));
+    }
+
+    /**
+     * Keeps the application's plan policy bean (an
+     * {@code org.atmosphere.verifier.policy.Policy}) when
+     * {@code atmosphere-verifier} is on the classpath: no bean injects it,
+     * the framework looks it up before it initializes
+     * ({@code AtmosphereBootstrap.bridgePlanPolicy}).
+     */
+    @BuildStep
+    void keepPlanPolicyBean(BuildProducer<UnremovableBeanBuildItem> unremovable) {
+        if (!isClassPresent(PLAN_POLICY)) {
+            return;
+        }
+        unremovable.produce(UnremovableBeanBuildItem.beanTypes(DotName.createSimple(PLAN_POLICY)));
     }
 
     /**

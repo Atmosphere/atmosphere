@@ -181,6 +181,14 @@
             <optional>true</optional>
         </dependency>
 
+        <!-- Plan-and-verify: optional. A Policy bean is bridged into the
+             coordinators as their plan policy. -->
+        <dependency>
+            <groupId>org.atmosphere</groupId>
+            <artifactId>atmosphere-verifier</artifactId>
+            <optional>true</optional>
+        </dependency>
+
         <dependency>
             <groupId>org.atmosphere</groupId>
             <artifactId>atmosphere-admin</artifactId>
