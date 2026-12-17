@@ -16,6 +16,7 @@
 package org.atmosphere.admin.workflow;
 
 import org.atmosphere.ai.human.HumanQuestion;
+import org.atmosphere.coordinator.plan.PlanSupport;
 import org.atmosphere.verifier.ast.ConditionalNode;
 import org.atmosphere.verifier.ast.DelegateNode;
 import org.atmosphere.verifier.ast.FanOutNode;
@@ -79,7 +80,10 @@ import java.util.regex.Pattern;
  * hands the next step the gathered map, not the joined text). The plan IR
  * names also bound what translates: a node whose output is bound must have an
  * id starting with a letter or {@code _} other than {@code input}, and an
- * agent or skill name must hold no {@code .}.
+ * agent or skill name must hold no {@code .}. So does the run's size: a plan
+ * whose agent nodes and fan-out branches add up to more than
+ * {@link PlanSupport#MAX_DISPATCHES} calls is refused, as a fleet would stop
+ * it at the call over that bound, after the calls before it ran.
  *
  * <p>A join's {@code separator} only shapes the reported text: the plan IR
  * has no field for it, so {@link #toManifest} writes joins without one.</p>
@@ -199,6 +203,39 @@ public final class ManifestCodec {
         return new ManifestCodecException(node, reason);
     }
 
+    /** Refuses an id the plan IR cannot bind a node's output under. */
+    private static void requireBinding(String id) {
+        if (Workflow.INPUT_BINDING.equals(id)) {
+            throw refuse(id, "the id '" + Workflow.INPUT_BINDING + "' is the plan IR's binding for the "
+                    + "run's input");
+        }
+        if (!BINDING_NAME.matcher(id).matches()) {
+            throw refuse(id, "the plan IR binds this node's output under its id, which must start with a "
+                    + "letter or '_'");
+        }
+    }
+
+    /**
+     * Refuses a plan that dispatches more than {@link PlanSupport#MAX_DISPATCHES}
+     * calls, naming the step that goes over: a fleet would run the steps
+     * before it and stop there.
+     */
+    private static void requireDispatchBound(List<WorkflowStep> steps) {
+        int dispatches = 0;
+        for (var step : steps) {
+            dispatches += switch (step.node()) {
+                case DelegateNode ignored -> 1;
+                case FanOutNode fanOut -> fanOut.branches().size();
+                default -> 0;
+            };
+            if (dispatches > PlanSupport.MAX_DISPATCHES) {
+                throw refuse(step.label(), "the plan dispatches " + dispatches + " calls by this step, over the "
+                        + PlanSupport.MAX_DISPATCHES + " a plan run dispatches: a fleet would stop the run here, "
+                        + "after the steps before it ran");
+            }
+        }
+    }
+
     /** Manifest to plan. */
     private static final class Compiler {
 
@@ -257,6 +294,7 @@ public final class ManifestCodec {
                         + "'): the plan IR runs one sequence of steps from a single entry node");
             }
             walk(entries.get(0));
+            requireDispatchBound(steps);
             return new Compiled(new Workflow(goal, steps), List.copyOf(slots));
         }
 
@@ -483,17 +521,6 @@ public final class ManifestCodec {
             return edges.isEmpty() ? null : byId.get(edges.get(0).to());
         }
 
-        private static void requireBinding(String id) {
-            if (Workflow.INPUT_BINDING.equals(id)) {
-                throw refuse(id, "the id '" + Workflow.INPUT_BINDING + "' is the plan IR's binding for the "
-                        + "run's input");
-            }
-            if (!BINDING_NAME.matcher(id).matches()) {
-                throw refuse(id, "the plan IR binds this node's output under its id, which must start with a "
-                        + "letter or '_'");
-            }
-        }
-
         private static String ref(Source source) {
             return switch (source) {
                 case Source.RunInput ignored -> RUN_INPUT_REF;
@@ -512,6 +539,8 @@ public final class ManifestCodec {
         private final Set<String> ids = new HashSet<>();
 
         WorkflowManifest decompile(String id, String name, Workflow plan, String createdBy) {
+            // What toPlan refuses, a manifest made here never states.
+            requireDispatchBound(plan.steps());
             String previous = null;
             String source = RUN_INPUT_REF;
             String gather = null;
@@ -543,6 +572,7 @@ public final class ManifestCodec {
                             link(split, branch.resultBinding());
                         }
                         requireNewId(join);
+                        requireBinding(join);
                         nodes.add(new WorkflowManifest.Node(join, WorkflowManifest.NodeType.JOIN, join, Map.of()));
                         for (var branch : fanOut.branches()) {
                             link(branch.resultBinding(), join);
@@ -588,6 +618,7 @@ public final class ManifestCodec {
 
         private WorkflowManifest.Node agentNode(String nodeId, DelegateNode delegate, String source) {
             requireNewId(nodeId);
+            requireBinding(nodeId);
             if (!nodeId.equals(delegate.resultBinding())) {
                 throw refuse(nodeId, "binds its result as '" + delegate.resultBinding() + "', not under its "
                         + "label: a manifest agent node's text is known by its node id");

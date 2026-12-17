@@ -15,14 +15,17 @@
  */
 package org.atmosphere.admin.workflow;
 
+import org.atmosphere.coordinator.plan.PlanSupport;
 import org.atmosphere.verifier.ast.DelegateNode;
 import org.atmosphere.verifier.ast.FanOutNode;
 import org.atmosphere.verifier.ast.HumanGateNode;
 import org.atmosphere.verifier.ast.SymRef;
 import org.atmosphere.verifier.ast.Workflow;
+import org.atmosphere.verifier.ast.WorkflowStep;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -315,5 +318,108 @@ class ManifestCodecTest {
 
         assertEquals("b", refusal.nodeId());
         assertTrue(refusal.reason().contains("is not @a"), refusal.reason());
+    }
+
+    /** A chain of {@code count} agent nodes {@code a1 .. a<count>}, appended to {@code nodes} and {@code edges}. */
+    private static void agentChain(int count, List<WorkflowManifest.Node> nodes, List<WorkflowManifest.Edge> edges) {
+        for (int i = 1; i <= count; i++) {
+            nodes.add(node("a" + i, WorkflowManifest.NodeType.AGENT, Map.of()));
+            if (i > 1) {
+                edges.add(edge("a" + (i - 1), "a" + i));
+            }
+        }
+    }
+
+    @Test
+    void aChainOfAsManyAgentsAsAPlanRunDispatchesTranslates() {
+        var nodes = new ArrayList<WorkflowManifest.Node>();
+        var edges = new ArrayList<WorkflowManifest.Edge>();
+        agentChain(PlanSupport.MAX_DISPATCHES, nodes, edges);
+
+        assertEquals(PlanSupport.MAX_DISPATCHES, ManifestCodec.toPlan(manifest(nodes, edges)).steps().size());
+    }
+
+    @Test
+    void aChainOfMoreAgentsThanAPlanRunDispatchesIsRefusedAtTheAgentOverTheBound() {
+        var nodes = new ArrayList<WorkflowManifest.Node>();
+        var edges = new ArrayList<WorkflowManifest.Edge>();
+        agentChain(PlanSupport.MAX_DISPATCHES + 1, nodes, edges);
+
+        var refusal = refused(manifest(nodes, edges));
+
+        assertEquals("a" + (PlanSupport.MAX_DISPATCHES + 1), refusal.nodeId());
+        assertTrue(refusal.reason().contains("over the " + PlanSupport.MAX_DISPATCHES), refusal.reason());
+    }
+
+    @Test
+    void fanOutBranchesCountTowardsTheDispatchBound() {
+        var nodes = new ArrayList<WorkflowManifest.Node>();
+        var edges = new ArrayList<WorkflowManifest.Edge>();
+        // One agent short of the bound, then a fan-out of two branches: one call over it.
+        var chain = PlanSupport.MAX_DISPATCHES - 1;
+        agentChain(chain, nodes, edges);
+        nodes.add(node("split", WorkflowManifest.NodeType.FAN_OUT, Map.of()));
+        nodes.add(node("en", WorkflowManifest.NodeType.AGENT, Map.of()));
+        nodes.add(node("fr", WorkflowManifest.NodeType.AGENT, Map.of()));
+        nodes.add(node("merged", WorkflowManifest.NodeType.JOIN, Map.of()));
+        edges.add(edge("a" + chain, "split"));
+        edges.add(edge("split", "en"));
+        edges.add(edge("split", "fr"));
+        edges.add(edge("en", "merged"));
+        edges.add(edge("fr", "merged"));
+
+        var refusal = refused(manifest(nodes, edges));
+
+        assertEquals("split", refusal.nodeId());
+        assertTrue(refusal.reason().contains("dispatches " + (PlanSupport.MAX_DISPATCHES + 1) + " calls"),
+                refusal.reason());
+    }
+
+    @Test
+    void aPlanOverTheDispatchBoundHasNoManifest() {
+        var steps = new ArrayList<WorkflowStep>();
+        var source = ManifestCodec.RUN_INPUT_REF;
+        for (int i = 1; i <= PlanSupport.MAX_DISPATCHES + 1; i++) {
+            var label = "s" + i;
+            steps.add(new WorkflowStep(label, new DelegateNode(label, "run",
+                    Map.<String, Object>of("input", Workflow.ref(source)), label)));
+            source = label;
+        }
+        var plan = new Workflow("a long chain", steps);
+
+        var refusal = assertThrows(ManifestCodecException.class,
+                () -> ManifestCodec.toManifest("long", "long", plan, null));
+
+        assertEquals("s" + (PlanSupport.MAX_DISPATCHES + 1), refusal.nodeId());
+    }
+
+    @Test
+    void aPlanBindingTheManifestCannotRunHasNoManifest() {
+        for (var binding : List.of("input", "1st")) {
+            var plan = new Workflow("bind", List.of(new WorkflowStep(binding,
+                    new DelegateNode("writer", "run",
+                            Map.<String, Object>of("input", Workflow.ref(ManifestCodec.RUN_INPUT_REF)),
+                            binding))));
+
+            var refusal = assertThrows(ManifestCodecException.class,
+                    () -> ManifestCodec.toManifest("b", "bind", plan, null), binding);
+
+            assertEquals(binding, refusal.nodeId());
+        }
+    }
+
+    @Test
+    void aFanOutGatheredUnderABindingTheManifestCannotRunHasNoManifest() {
+        var input = Map.<String, Object>of("input", Workflow.ref(ManifestCodec.RUN_INPUT_REF));
+        var plan = new Workflow("split", List.of(new WorkflowStep("split", new FanOutNode(List.of(
+                new DelegateNode("en", "run", input, "en"),
+                new DelegateNode("fr", "run", input, "fr")),
+                FanOutNode.Rule.all(), "1merged"))));
+
+        var refusal = assertThrows(ManifestCodecException.class,
+                () -> ManifestCodec.toManifest("s", "split", plan, null));
+
+        assertEquals("1merged", refusal.nodeId());
+        assertTrue(refusal.reason().contains("must start with a letter or '_'"), refusal.reason());
     }
 }

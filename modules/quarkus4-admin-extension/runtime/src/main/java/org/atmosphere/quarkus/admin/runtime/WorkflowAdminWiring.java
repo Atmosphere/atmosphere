@@ -49,12 +49,25 @@ final class WorkflowAdminWiring {
         install(admin, framework, configuredEngine());
     }
 
+    /**
+     * Checks {@code atmosphere.admin.workflow.engine} without building an engine.
+     *
+     * @throws IllegalArgumentException when it names no engine
+     */
+    static void checkConfiguredEngine() {
+        WorkflowEngines.select(configuredEngine());
+    }
+
     static void install(AtmosphereAdmin admin, AtmosphereFramework framework, String configuredEngine) {
         // The engine dispatches saved manifests against the same live
         // fleet roster the coordinator controller reports.
         var engine = WorkflowEngines.create(configuredEngine, CoordinatorAdminWiring.fleetsSupplier(framework));
         // Created here, closed with the application: gates still waiting fail closed.
         framework.getAtmosphereConfig().shutdownHook(engine::close);
+        if (framework.isDestroyed()) {
+            // Registered while or after the framework was destroyed: the hook may never run.
+            engine.close();
+        }
         admin.setWorkflowController(new WorkflowController(
                 new InMemoryWorkflowStore(), admin.authorizer(), admin.auditLog(), engine));
         logger.debug("Atmosphere Admin: Workflow controller wired (execution enabled, engine={})", engine.name());

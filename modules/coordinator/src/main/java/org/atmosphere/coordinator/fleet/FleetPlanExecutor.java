@@ -71,7 +71,7 @@ final class FleetPlanExecutor {
      * Most calls one run of a plan dispatches, each fan-out branch counting
      * as one: bounds the work an (LLM-written) plan can start.
      */
-    static final int MAX_DISPATCHES = 256;
+    static final int MAX_DISPATCHES = PlanSupport.MAX_DISPATCHES;
 
     static final String DELEGATE = "delegate";
     static final String FAN_OUT = "fan-out";

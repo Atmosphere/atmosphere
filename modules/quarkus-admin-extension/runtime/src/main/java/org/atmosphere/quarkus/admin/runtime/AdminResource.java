@@ -523,9 +523,12 @@ public class AdminResource {
     @Path("/workflow")
     public Response saveWorkflow(@Context SecurityContext sec,
                                  org.atmosphere.admin.workflow.WorkflowManifest manifest) {
-        var denied = guardWrite(sec, "workflow.write", manifest.id());
+        var denied = guardWrite(sec, "workflow.write", manifest != null ? manifest.id() : null);
         if (denied != null) {
             return denied;
+        }
+        if (manifest == null) {
+            return Response.status(400).entity(Map.of("error", "a workflow manifest body is required")).build();
         }
         var controller = workflowController();
         if (controller == null) {
@@ -695,9 +698,12 @@ public class AdminResource {
     public Response verifyWorkflow(@Context SecurityContext sec,
                                    @QueryParam("coordinator") String coordinator,
                                    org.atmosphere.admin.workflow.WorkflowManifest manifest) {
-        var denied = guardWrite(sec, "workflow.write", manifest.id());
+        var denied = guardWrite(sec, "workflow.write", manifest != null ? manifest.id() : null);
         if (denied != null) {
             return denied;
+        }
+        if (manifest == null) {
+            return Response.status(400).entity(Map.of("error", "a workflow manifest body is required")).build();
         }
         var controller = workflowController();
         if (controller == null) {

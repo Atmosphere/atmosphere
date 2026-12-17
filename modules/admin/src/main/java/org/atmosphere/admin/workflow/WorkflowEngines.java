@@ -43,18 +43,32 @@ public final class WorkflowEngines {
      *         and the accepted values
      */
     public static WorkflowEngine create(String configured, Supplier<Map<String, AgentFleet>> fleetsSupplier) {
-        return switch (normalize(configured)) {
+        return switch (select(configured)) {
             case WorkflowEngine.PLAN -> new PlanWorkflowEngine(fleetsSupplier);
             case WorkflowEngine.GRAPH -> new WorkflowRunner(fleetsSupplier);
-            default -> throw new IllegalArgumentException(unknown(configured));
+            default -> throw new IllegalStateException("unhandled engine " + configured);
         };
     }
 
-    private static String normalize(String configured) {
+    /**
+     * The name of the engine {@code configured} names, building nothing: a
+     * host that wires the engine later checks the value when it starts.
+     *
+     * @param configured the value of {@value WorkflowEngine#PROPERTY}, or
+     *                   {@code null} when unset
+     * @return {@value WorkflowEngine#PLAN} or {@value WorkflowEngine#GRAPH}
+     * @throws IllegalArgumentException for any other value, naming the property
+     *         and the accepted values
+     */
+    public static String select(String configured) {
         if (configured == null || configured.isBlank()) {
             return WorkflowEngine.PLAN;
         }
-        return configured.strip().toLowerCase(Locale.ROOT);
+        var name = configured.strip().toLowerCase(Locale.ROOT);
+        return switch (name) {
+            case WorkflowEngine.PLAN, WorkflowEngine.GRAPH -> name;
+            default -> throw new IllegalArgumentException(unknown(configured));
+        };
     }
 
     private static String unknown(String configured) {

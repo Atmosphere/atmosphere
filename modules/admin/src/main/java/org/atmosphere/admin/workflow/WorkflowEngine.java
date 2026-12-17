@@ -109,7 +109,9 @@ public sealed interface WorkflowEngine extends AutoCloseable permits WorkflowRun
      *                        registered one
      * @return the findings; a manifest the plan IR cannot express is one
      *         finding naming the node
-     * @throws IllegalArgumentException when the coordinator cannot be resolved
+     * @throws IllegalArgumentException when the coordinator cannot be resolved,
+     *         or for a manifest of more than {@link WorkflowRunner#MAX_NODES}
+     *         nodes, which is not verified
      */
     PlanVerification verify(WorkflowManifest manifest, String coordinatorName);
 

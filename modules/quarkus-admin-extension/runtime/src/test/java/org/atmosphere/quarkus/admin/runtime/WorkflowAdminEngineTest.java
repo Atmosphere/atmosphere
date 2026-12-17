@@ -24,7 +24,9 @@ import org.atmosphere.admin.workflow.PlanVerification;
 import org.atmosphere.admin.workflow.PlanWorkflowEngine;
 import org.atmosphere.admin.workflow.WorkflowEngine;
 import org.atmosphere.admin.workflow.WorkflowManifest;
+import org.atmosphere.admin.workflow.WorkflowRun;
 import org.atmosphere.admin.workflow.WorkflowRunner;
+import org.atmosphere.coordinator.fleet.AgentFleet;
 import org.atmosphere.coordinator.fleet.AgentProxy;
 import org.atmosphere.coordinator.fleet.AgentResult;
 import org.atmosphere.coordinator.fleet.DefaultAgentFleet;
@@ -53,6 +55,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -66,6 +69,7 @@ class WorkflowAdminEngineTest {
 
     private AtmosphereFramework framework;
     private AtmosphereAdmin admin;
+    private AgentFleet fleet;
     private final List<String> dispatched = new CopyOnWriteArrayList<>();
 
     @BeforeEach
@@ -96,7 +100,7 @@ class WorkflowAdminEngineTest {
         var plan = Workflow.of("triage a ticket")
                 .delegate("classifier", "classify", Map.of("input", Workflow.ref("input.input")), "label")
                 .build();
-        var fleet = new DefaultAgentFleet(proxies).withPlanSupport(PlanSupport.none()
+        fleet = new DefaultAgentFleet(proxies).withPlanSupport(PlanSupport.none()
                 .withPlans(List.of(new NamedPlan("triage", plan, ControlFlowMode.LINEAR_ONLY))));
         // What CoordinatorProcessor publishes at endpoint registration.
         framework.getAtmosphereConfig().properties()
@@ -129,6 +133,26 @@ class WorkflowAdminEngineTest {
                 () -> WorkflowAdminWiring.install(admin, framework, "dag"));
 
         assertTrue(refused.getMessage().contains(WorkflowEngine.PROPERTY + "=dag"), refused.getMessage());
+    }
+
+    @Test
+    void anEngineWiredOnceTheFrameworkIsDestroyedIsClosedAtOnce() {
+        framework.destroy();
+        // Destroying the framework clears its properties: the roster is put back for the run below.
+        framework.getAtmosphereConfig().properties().put(CoordinatorController.FLEETS_PROPERTY, Map.of("ops", fleet));
+
+        WorkflowAdminWiring.install(admin, framework, "graph");
+        var engine = admin.workflowController().engine();
+        var gated = WorkflowManifest.create("gated", "Gated", null,
+                List.of(new WorkflowManifest.Node("gate", "approval", "Gate", Map.of("timeoutSeconds", 3600)),
+                        new WorkflowManifest.Node("classifier", "agent", "Classify", Map.of())),
+                List.of(new WorkflowManifest.Edge("gate", "classifier", null)), "alice");
+
+        // The shutdown hook never runs; an engine left open would park this gate for an hour.
+        var run = assertTimeoutPreemptively(Duration.ofSeconds(30), () -> engine.run(gated, "ops", Map.of()));
+
+        assertEquals(WorkflowRun.Status.FAILED, run.status());
+        assertTrue(dispatched.isEmpty(), "nothing behind the denied gate runs");
     }
 
     // ── HTTP ──
@@ -203,6 +227,17 @@ class WorkflowAdminEngineTest {
         assertFalse(report.verified());
         assertTrue(report.findings().get(0).startsWith("node 'gate': "), report.findings().toString());
         assertTrue(dispatched.isEmpty(), "verification dispatches nothing");
+    }
+
+    @Test
+    void aMissingManifestBodyAnswers400() {
+        admin.setAuthorizer(ControlAuthorizer.REQUIRE_PRINCIPAL);
+        var resource = resource(true);
+
+        assertEquals(400, resource.saveWorkflow(securityContextFor("alice"), null).getStatus());
+        assertEquals(400, resource.verifyWorkflow(securityContextFor("alice"), "ops", null).getStatus());
+        assertEquals(401, resource.saveWorkflow(null, null).getStatus(),
+                "an anonymous caller is refused before the body is read");
     }
 
     @Test

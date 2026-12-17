@@ -114,7 +114,18 @@ final class PlanCatalog {
         return listed;
     }
 
+    /**
+     * The plan verifier's findings on {@code manifest}'s plan.
+     *
+     * @throws IllegalArgumentException for a manifest of more than
+     *         {@link WorkflowRunner#MAX_NODES} nodes (it is not translated nor
+     *         verified), or a coordinator that cannot be resolved
+     */
     PlanVerification verify(WorkflowManifest manifest, String coordinatorName) {
+        if (manifest.nodes().size() > WorkflowRunner.MAX_NODES) {
+            throw new IllegalArgumentException("workflow manifest has " + manifest.nodes().size()
+                    + " nodes, limit is " + WorkflowRunner.MAX_NODES);
+        }
         var coordinator = coordinatorName != null && !coordinatorName.isBlank()
                 ? coordinatorName : defaultCoordinator();
         if (coordinator == null) {

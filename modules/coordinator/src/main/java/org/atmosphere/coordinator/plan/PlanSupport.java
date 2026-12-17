@@ -72,6 +72,15 @@ public final class PlanSupport {
 
     private static final Logger logger = LoggerFactory.getLogger(PlanSupport.class);
 
+    /**
+     * Most calls one run of a plan dispatches through {@code AgentFleet.execute},
+     * each delegate step and each fan-out branch counting as one: bounds the
+     * work an (LLM-written) plan can start. A run that would go over it stops
+     * at the step that crosses it, after the earlier steps ran, so a caller
+     * that builds plans refuses a larger one before running it.
+     */
+    public static final int MAX_DISPATCHES = 256;
+
     private final String coordinationId;
     private final Policy applicationPolicy;
     private final HumanDesk applicationDesk;

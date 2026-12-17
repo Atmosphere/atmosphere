@@ -251,7 +251,9 @@ public final class WorkflowController {
      *         finding naming the node
      * @throws SecurityException        if the principal lacks {@code workflow.write}
      * @throws IllegalStateException    if no engine is wired
-     * @throws IllegalArgumentException if the coordinator cannot be resolved
+     * @throws IllegalArgumentException if the coordinator cannot be resolved,
+     *         or for a manifest of more than {@link WorkflowRunner#MAX_NODES}
+     *         nodes, which is not verified
      */
     public PlanVerification verify(WorkflowManifest manifest, String coordinatorName, String principal) {
         if (!authorizer.authorize("workflow.write", manifest.id(), principal)) {

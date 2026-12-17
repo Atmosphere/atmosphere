@@ -54,4 +54,12 @@ class WorkflowEnginesTest {
         assertTrue(refused.getMessage().contains("'plan'"), refused.getMessage());
         assertTrue(refused.getMessage().contains("'graph'"), refused.getMessage());
     }
+
+    @Test
+    void selectingChecksTheValueWithoutBuildingAnEngine() {
+        assertEquals(WorkflowEngine.PLAN, WorkflowEngines.select(null));
+        assertEquals(WorkflowEngine.GRAPH, WorkflowEngines.select(" Graph "));
+        var refused = assertThrows(IllegalArgumentException.class, () -> WorkflowEngines.select("dag"));
+        assertTrue(refused.getMessage().contains("atmosphere.admin.workflow.engine=dag"), refused.getMessage());
+    }
 }

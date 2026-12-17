@@ -103,6 +103,8 @@ public final class WorkflowRunner implements WorkflowEngine {
     private final PlanCatalog catalog;
     private final ApprovalRegistry approvals = new ApprovalRegistry();
     private final Map<String, PendingApproval> awaiting = new ConcurrentHashMap<>();
+    /** Set by {@link #close} before it drains: a gate that registers after it is denied at once. */
+    private volatile boolean closed;
 
     /**
      * @param fleetsSupplier live view of the registered coordinator fleets,
@@ -141,9 +143,13 @@ public final class WorkflowRunner implements WorkflowEngine {
         return catalog.verifyPlan(coordinatorName, planName);
     }
 
-    /** Denies every approval gate still parked: each fails closed. Idempotent. */
+    /**
+     * Denies every approval gate still parked, and every gate a run reaches
+     * afterwards: each fails closed. Idempotent.
+     */
     @Override
     public void close() {
+        closed = true;
         for (var pending : List.copyOf(awaiting.values())) {
             resolveApproval(pending.approvalId(), false);
         }
@@ -464,6 +470,11 @@ public final class WorkflowRunner implements WorkflowEngine {
                     Instant.now().plusSeconds(timeoutSeconds));
             var future = approvals.register(pending);
             awaiting.put(pending.approvalId(), pending);
+            if (closed) {
+                // Registered during or after close(), which may not have seen it: denied now
+                // rather than parked until its timeout.
+                resolveApproval(pending.approvalId(), false);
+            }
             boolean approved;
             try {
                 approved = approvals.awaitApproval(pending, future);

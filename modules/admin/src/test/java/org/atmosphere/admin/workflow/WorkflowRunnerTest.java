@@ -31,11 +31,13 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -353,5 +355,50 @@ class WorkflowRunnerTest {
         assertEquals(3, run.nodeResults().size());
         assertNotNull(run.startedAt());
         assertNotNull(run.completedAt());
+    }
+
+    @Test
+    void aGateReachedAfterCloseIsDeniedAtOnce() {
+        var fleet = new FakeFleet();
+        fleet.respond("deploy", input -> "deployed");
+        var runner = new WorkflowRunner(() -> Map.of("ops", fleet));
+        runner.close();
+
+        // An hour-long gate: parked until its timeout unless the closed runner denies it.
+        var run = assertTimeoutPreemptively(Duration.ofSeconds(30), () -> runner.run(manifest(
+                List.of(node("gate", WorkflowManifest.NodeType.APPROVAL, Map.of("timeoutSeconds", 3600)),
+                        node("deploy", WorkflowManifest.NodeType.AGENT, Map.of())),
+                List.of(new WorkflowManifest.Edge("gate", "deploy", null))),
+                "ops", Map.of()));
+
+        assertEquals(WorkflowRun.Status.FAILED, run.status());
+        assertEquals(WorkflowRun.NodeStatus.FAILED, resultOf(run, "gate").status());
+        assertEquals(WorkflowRun.NodeStatus.SKIPPED, resultOf(run, "deploy").status());
+        assertTrue(fleet.dispatched.isEmpty(), "nothing behind a denied gate runs");
+        assertTrue(runner.pendingApprovals().isEmpty(), "the denied gate does not linger");
+    }
+
+    @Test
+    void verifyingAManifestOverTheNodeLimitIsRefusedBeforeTheVerifiersRun() {
+        var nodes = new ArrayList<WorkflowManifest.Node>();
+        var edges = new ArrayList<WorkflowManifest.Edge>();
+        // Gates, not agents: the plan translation's dispatch bound does not refuse them.
+        for (int i = 1; i <= WorkflowRunner.MAX_NODES + 1; i++) {
+            nodes.add(node("g" + i, WorkflowManifest.NodeType.APPROVAL, Map.of()));
+            if (i > 1) {
+                edges.add(new WorkflowManifest.Edge("g" + (i - 1), "g" + i, null));
+            }
+        }
+        var oversized = manifest(nodes, edges);
+        Supplier<Map<String, AgentFleet>> fleets = () -> Map.of("ops", new FakeFleet());
+
+        for (WorkflowEngine engine : List.of(new WorkflowRunner(fleets), new PlanWorkflowEngine(fleets))) {
+            try (engine) {
+                var refused = assertThrows(IllegalArgumentException.class, () -> engine.verify(oversized, "ops"),
+                        engine.name());
+                assertTrue(refused.getMessage().contains("limit is " + WorkflowRunner.MAX_NODES),
+                        refused.getMessage());
+            }
+        }
     }
 }
