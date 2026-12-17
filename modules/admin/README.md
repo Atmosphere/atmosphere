@@ -309,9 +309,12 @@ curl -X POST http://localhost:8080/api/admin/workflow/approvals/{approvalId} \
      -H 'Content-Type: application/json' -d '{"approve":true}'  # answer one
 ```
 
-`POST` and `DELETE` route through `ControlAuthorizer` (`workflow.write`,
-`workflow.delete`, `workflow.run`, `workflow.approve`) and emit a
-`ControlAuditLog` entry. The caller-supplied `version` field implements
+Save, delete, run and answering an approval route through
+`ControlAuthorizer` (`workflow.write`, `workflow.delete`, `workflow.run`,
+`workflow.approve`) and each one that succeeds records a `ControlAuditLog`
+entry. `POST /api/admin/workflow/verify` (below) is authorized as
+`workflow.write` but only reads, so it records no entry when it succeeds;
+a call the HTTP write guard denies is recorded, verify included. The caller-supplied `version` field implements
 optimistic concurrency — the server returns `409` when it does not equal
 `existing.version + 1`.
 
@@ -323,14 +326,18 @@ picks it up via `ObjectProvider<WorkflowStore>`).
 #### Workflow engine
 
 `atmosphere.admin.workflow.engine` selects the engine that runs a manifest
-(Spring Boot `application.properties`, Quarkus `application.properties`):
+(Spring Boot `application.properties`, Quarkus `application.properties`).
+It is read only when `atmosphere-coordinator` is on the classpath (which
+brings `atmosphere-ai`): without it no engine is wired, workflows are
+authoring only, and both hosts ignore the property.
 
 | Value | Engine |
 |-------|--------|
 | `plan` (default, also when unset) | `PlanWorkflowEngine`: `ManifestCodec.toPlan` translates the manifest into the plan IR (`org.atmosphere.verifier.ast.Workflow`) and `AgentFleet.execute` verifies it against the fleet's roster and plan policy, then runs it |
 | `graph` | `WorkflowRunner`: the graph interpreter, which also runs condition nodes, edge conditions, diamonds and multi-node fan-out branches (it refuses a cycle) |
 
-Any other value fails startup with
+Any other value fails startup (on Quarkus too, although the admin facade
+is built on first use) with
 `atmosphere.admin.workflow.engine=<value> names no admin workflow engine: use 'plan' (the default) or 'graph'`.
 
 The plan engine runs what the plan IR expresses: a chain of `agent` nodes
@@ -345,7 +352,10 @@ incoming edge other than the join of a fan-out, a fan-out branch of more
 than one node, an `agent` or `fan-out` node after a `join` (the plan
 IR hands the next step the fan-out's results as a map, not the joined
 text), more than one entry node, an unknown
-node type, or a cycle. Saving such a manifest (`POST /api/admin/workflow`)
+node type, a cycle, or more agent calls (each `agent` node and each fan-out
+branch counting one) than the 256 one plan run dispatches
+(`PlanSupport.MAX_DISPATCHES`; a fleet would stop the run at the call over
+it, after the calls before it ran). Saving such a manifest (`POST /api/admin/workflow`)
 and running it (`POST /api/admin/workflow/{id}/run`) answer `400`:
 
 ```
@@ -387,7 +397,8 @@ over one of them (`404` when the coordinator declared no such plan).
 `POST /workflow/verify` translates a posted manifest into the plan IR and
 runs the verifier over it against the named coordinator's fleet (the
 only one registered when `coordinator` is omitted); a manifest the IR
-cannot express is reported as a finding. Neither runs nor stores
+cannot express is reported as a finding, and a manifest of more than 500
+nodes (`WorkflowRunner.MAX_NODES`) answers `400` without being verified. Neither runs nor stores
 anything: the answer is `{"verified", "coordinator", "subject",
 "findings"}`. Both `GET`s are reads under the admin read gate; the `POST`
 reads caller-supplied content and requires `workflow.write`. These
