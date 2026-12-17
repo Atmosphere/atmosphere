@@ -48,15 +48,18 @@ public final class NativeImageMetadata {
 
     private final List<String> reflectiveTypes;
     private final List<String> resourcePatterns;
+    private final List<String> serviceInterfaces;
     private final List<String> providerNames;
     private final Map<String, String> typeConditions;
 
     private NativeImageMetadata(List<String> reflectiveTypes,
                                 List<String> resourcePatterns,
+                                List<String> serviceInterfaces,
                                 List<String> providerNames,
                                 Map<String, String> typeConditions) {
         this.reflectiveTypes = List.copyOf(reflectiveTypes);
         this.resourcePatterns = List.copyOf(resourcePatterns);
+        this.serviceInterfaces = List.copyOf(serviceInterfaces);
         this.providerNames = List.copyOf(providerNames);
         this.typeConditions = Map.copyOf(typeConditions);
     }
@@ -81,6 +84,7 @@ public final class NativeImageMetadata {
     public static NativeImageMetadata collect(ClassLoader classLoader) {
         var types = new LinkedHashSet<String>();
         var resources = new LinkedHashSet<String>();
+        var services = new LinkedHashSet<String>();
         var names = new ArrayList<String>();
         var conditions = new java.util.HashMap<String, String>();
         var unconditional = new java.util.HashSet<String>();
@@ -104,6 +108,7 @@ public final class NativeImageMetadata {
                     }
                 }
                 addAll(resources, provider.resourcePatterns(), provider, "resourcePatterns");
+                addAll(services, provider.serviceInterfaces(), provider, "serviceInterfaces");
                 names.add(provider.name());
             } catch (RuntimeException | LinkageError e) {
                 logger.warn("Native metadata provider {} failed and was skipped — types it "
@@ -119,8 +124,8 @@ public final class NativeImageMetadata {
         // registration is a union, so a condition can only narrow a type that
         // nothing else needs.
         conditions.keySet().removeAll(unconditional);
-        return new NativeImageMetadata(new ArrayList<>(types), new ArrayList<>(resources), names,
-                conditions);
+        return new NativeImageMetadata(new ArrayList<>(types), new ArrayList<>(resources),
+                new ArrayList<>(services), names, conditions);
     }
 
     private static void addAll(Set<String> sink, java.util.Collection<String> values,
@@ -165,6 +170,14 @@ public final class NativeImageMetadata {
     /** Resource patterns to include in the image, de-duplicated, in provider order. */
     public List<String> resourcePatterns() {
         return resourcePatterns;
+    }
+
+    /**
+     * Service interfaces looked up with {@code ServiceLoader}, de-duplicated, in
+     * provider order (see {@link NativeImageMetadataProvider#serviceInterfaces()}).
+     */
+    public List<String> serviceInterfaces() {
+        return serviceInterfaces;
     }
 
     /** Names of the providers that contributed, for logging and generated-file provenance. */

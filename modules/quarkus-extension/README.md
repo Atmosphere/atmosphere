@@ -203,6 +203,15 @@ prove broadcaster fan-out plus the `JacksonEncoder` / `JacksonDecoder`
 `@Message` round-trip, and an SSE subscriber receives a message sent over a
 WebSocket.
 
+Last, it calls `GET /api/admin/runtimes` and fails unless the log shows
+`AgentRuntime discovered:` and never `No AgentRuntime on classpath`. Quarkus
+turns off GraalVM's own `ServiceLoader` registration
+(`quarkus.native.auto-service-loader-registration` is `false` by default), so a
+provider reaches the image only when `registerServiceProviders` registers it,
+and a missing one is silent: the AI registry falls back to its built-in runtime.
+That check covers the `AgentRuntime` lookup on Quarkus 3; the other interfaces
+go through the same build step, but no native request drives them.
+
 ### What CI does not prove
 
 No native lane covers anything below. None of it should be described as
@@ -251,6 +260,13 @@ public final class ExampleMetadataProvider implements NativeImageMetadataProvide
     }
 }
 ```
+
+A module that looks up its own interface with `ServiceLoader` names it in
+`serviceInterfaces()`; `registerServiceProviders` then registers every provider
+listed in `META-INF/services/<interface>` anywhere on the application's
+classpath. Atmosphere's modules declare theirs this way, so an application's own
+provider of an Atmosphere interface (a `CoordinationJournal`, an `AgentRuntime`)
+is registered without one.
 
 Registered in
 `src/main/resources/META-INF/services/org.atmosphere.nativeimage.NativeImageMetadataProvider`:

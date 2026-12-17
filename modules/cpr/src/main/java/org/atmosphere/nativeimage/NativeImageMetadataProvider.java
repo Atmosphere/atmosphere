@@ -20,7 +20,8 @@ import java.util.List;
 
 /**
  * Lets a module declare what it needs at runtime that a native image cannot
- * infer — the classes it constructs by name, and the resources it reads.
+ * infer — the classes it constructs by name, the resources it reads, and the
+ * service interfaces it looks up with {@code ServiceLoader}.
  *
  * <p>Ahead-of-time compilation keeps only what it can prove reachable. A class
  * named in a configuration string and loaded with {@code IOUtils.loadClass} is
@@ -76,6 +77,24 @@ public interface NativeImageMetadataProvider {
      * @return patterns understood by GraalVM's resource configuration, never {@code null}
      */
     default Collection<String> resourcePatterns() {
+        return List.of();
+    }
+
+    /**
+     * Fully-qualified names of the service interfaces this module looks up with
+     * {@link java.util.ServiceLoader}.
+     *
+     * <p>GraalVM registers {@code ServiceLoader} providers on its own, but Quarkus
+     * turns that off ({@code quarkus.native.auto-service-loader-registration} is
+     * {@code false} by default) and registers only what an extension asks for. The
+     * Quarkus build step therefore registers, for each name here, every provider
+     * listed under {@code META-INF/services/<name>} anywhere on the application's
+     * classpath, the application's own included. An interface left out is found
+     * on the JVM and silently empty in a Quarkus native image.</p>
+     *
+     * @return interface names, as {@link Class#getName()} spells them, never {@code null}
+     */
+    default Collection<String> serviceInterfaces() {
         return List.of();
     }
 

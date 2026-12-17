@@ -41,6 +41,7 @@ import io.quarkus.deployment.builditem.ShutdownContextBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.NativeImageResourceBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.ReflectiveClassBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.RuntimeInitializedClassBuildItem;
+import io.quarkus.deployment.builditem.nativeimage.ServiceProviderBuildItem;
 import io.quarkus.smallrye.health.deployment.spi.HealthBuildItem;
 import io.quarkus.undertow.deployment.IgnoredServletContainerInitializerBuildItem;
 import io.quarkus.undertow.deployment.ServletBuildItem;
@@ -377,6 +378,35 @@ class AtmosphereProcessor {
         } catch (ClassNotFoundException ex) {
             logger.trace("commons-pool2 not on classpath; skip pool class registration", ex);
         }
+    }
+
+    /**
+     * Registers the providers of every service interface an Atmosphere module looks
+     * up with {@link java.util.ServiceLoader}.
+     *
+     * <p>Quarkus turns off GraalVM's own {@code ServiceLoader} registration, so a
+     * provider nobody registers is absent from a native image and the lookup comes
+     * back empty without an error: the AI registry falls back to its built-in
+     * runtime, the plan verifiers to their defaults, a guardrail or a journal to
+     * none. Each module names its interfaces
+     * ({@link org.atmosphere.nativeimage.NativeImageMetadataProvider#serviceInterfaces()}),
+     * and every provider of them on the application's classpath is registered,
+     * the application's own included.</p>
+     */
+    @BuildStep
+    void registerServiceProviders(BuildProducer<ServiceProviderBuildItem> serviceProviders) {
+        var metadata = org.atmosphere.nativeimage.NativeImageMetadata.collect(
+                Thread.currentThread().getContextClassLoader());
+        var registered = new ArrayList<String>();
+        for (String serviceInterface : metadata.serviceInterfaces()) {
+            var item = ServiceProviderBuildItem.allProvidersFromClassPath(serviceInterface);
+            if (!item.providers().isEmpty()) {
+                serviceProviders.produce(item);
+                registered.add(serviceInterface + " " + item.providers());
+            }
+        }
+        logger.info("Atmosphere ServiceLoader providers registered for native image: {}",
+                registered);
     }
 
     @BuildStep

@@ -389,6 +389,60 @@ else
     pass_validation "No empty SPI service files"
 fi
 
+# 1d. Every ServiceLoader lookup names an interface a NativeImageMetadataProvider
+#     declares (serviceInterfaces()). Quarkus turns off GraalVM's own ServiceLoader
+#     registration, so an undeclared interface has no providers in a Quarkus native
+#     image and its lookup comes back empty without an error.
+SL_PROVIDER_FILES=$(grep -rlE "implements[^{]*NativeImageMetadataProvider" modules/*/src/main \
+    --include='*.java' 2>/dev/null || true)
+SL_DECLARED=""
+if [ -n "$SL_PROVIDER_FILES" ]; then
+    # shellcheck disable=SC2086
+    SL_DECLARED=$(cat $SL_PROVIDER_FILES | grep -oE '"[A-Za-z0-9_.$]+"' | tr -d '"' | sort -u)
+fi
+SL_UNDECLARED=""
+while IFS='|' read -r sl_file sl_iface; do
+    [ -z "$sl_iface" ] && continue
+    case "$sl_iface" in
+        *.*) sl_fqn="$sl_iface" ;;
+        *)
+            sl_fqn=$(grep -E "^import[[:space:]]+[A-Za-z0-9_.]+\.${sl_iface}[[:space:]]*;?[[:space:]]*$" "$sl_file" \
+                | head -1 | sed -E 's/^import[[:space:]]+//; s/[[:space:]]*;?[[:space:]]*$//')
+            if [ -z "$sl_fqn" ]; then
+                sl_pkg=$(grep -E '^package[[:space:]]+' "$sl_file" | head -1 \
+                    | sed -E 's/^package[[:space:]]+//; s/[[:space:]]*;?[[:space:]]*$//')
+                sl_fqn="${sl_pkg}.${sl_iface}"
+            fi
+            ;;
+    esac
+    # A nested interface is spelled Outer.Inner in source and Outer$Inner by Class#getName().
+    sl_binary=$(echo "$sl_fqn" | sed -E 's/\.([A-Z][A-Za-z0-9_]*)\.([A-Z][A-Za-z0-9_]*)$/.\1$\2/')
+    if ! printf '%s\n' "$SL_DECLARED" | grep -qxF "$sl_fqn" \
+        && ! printf '%s\n' "$SL_DECLARED" | grep -qxF "$sl_binary"; then
+        SL_UNDECLARED="${SL_UNDECLARED}  ${sl_binary} (${sl_file})\n"
+    fi
+done < <(grep -rnoE "ServiceLoader\.load(Installed)?\([[:space:]]*[A-Za-z0-9_.]+(\.class|::class)" \
+        modules/*/src/main --include='*.java' --include='*.kt' 2>/dev/null \
+    | sed -E 's/^([^:]+):[0-9]+:.*\([[:space:]]*([A-Za-z0-9_.]+)(\.class|::class)$/\1|\2/' | sort -u)
+
+# A lookup this check cannot read (a variable, or the class on the next line)
+# would pass unchecked, so it fails instead.
+SL_UNREADABLE=$(grep -rnE "ServiceLoader\.load(Installed)?\(" modules/*/src/main \
+        --include='*.java' --include='*.kt' 2>/dev/null \
+    | grep -vE "ServiceLoader\.load(Installed)?\([[:space:]]*[A-Za-z0-9_.]+(\.class|::class)" \
+    | grep -vE "^[^:]+:[0-9]+:[[:space:]]*(\*|//)" || true)
+if [ -n "$SL_UNREADABLE" ]; then
+    SL_UNDECLARED="${SL_UNDECLARED}  not a Type.class literal, so it cannot be checked:\n${SL_UNREADABLE}\n"
+fi
+
+if [ -n "$SL_UNDECLARED" ]; then
+    fail_validation "ServiceLoader lookups of interfaces no NativeImageMetadataProvider declares (Quarkus native drops their providers):"
+    echo -e "$SL_UNDECLARED"
+    echo "  (Add the interface to serviceInterfaces() of the NativeImageMetadataProvider in the module that defines it.)"
+else
+    pass_validation "Every ServiceLoader lookup is declared for native images"
+fi
+
 # ============================================================================
 # 2. PLACEHOLDER / STUB DETECTION
 # ============================================================================
