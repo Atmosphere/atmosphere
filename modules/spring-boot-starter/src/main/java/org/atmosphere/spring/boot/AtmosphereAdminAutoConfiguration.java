@@ -816,6 +816,10 @@ public class AtmosphereAdminAutoConfiguration {
                     fleetsSupplier(framework));
             // Created here, closed with the application: gates still waiting fail closed.
             framework.getAtmosphereConfig().shutdownHook(engine::close);
+            if (framework.isDestroyed()) {
+                // Registered after the framework ran its shutdown hooks: release it here.
+                engine.close();
+            }
             var store = storeProvider.getIfAvailable(
                     org.atmosphere.admin.workflow.InMemoryWorkflowStore::new);
             var controller = new org.atmosphere.admin.workflow.WorkflowController(
