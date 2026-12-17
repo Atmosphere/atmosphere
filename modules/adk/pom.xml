@@ -37,11 +37,12 @@
                  in 20230227, CVE-2023-5072 DoS patched in 20231013). The resolved
                  20240303 already clears both, but pin explicitly so a future
                  transitive bump can't regress below the fix and the dependency
-                 graph reports a declared safe version. -->
+                 graph reports a declared safe version. GHSA-ghc9-756g-vrcv is
+                 patched in 20260719. -->
             <dependency>
                 <groupId>org.json</groupId>
                 <artifactId>json</artifactId>
-                <version>20250517</version>
+                <version>20261213</version>
             </dependency>
         </dependencies>
     </dependencyManagement>
