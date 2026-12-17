@@ -797,23 +797,32 @@ public class AtmosphereAdminAutoConfiguration {
          * by default; production deployments should provide a
          * {@link org.atmosphere.admin.workflow.WorkflowStore} bean
          * (JDBC, Redis, etc.) which this method picks up automatically.
+         * {@code atmosphere.admin.workflow.engine} selects the engine:
+         * {@code plan} (the default) or {@code graph}; any other value fails
+         * startup.
          */
         @Bean
         org.atmosphere.admin.workflow.WorkflowController atmosphereAdminWorkflowController(
                 AtmosphereAdmin admin,
                 org.atmosphere.cpr.AtmosphereFramework framework,
                 org.springframework.beans.factory.ObjectProvider<
-                        org.atmosphere.admin.workflow.WorkflowStore> storeProvider) {
+                        org.atmosphere.admin.workflow.WorkflowStore> storeProvider,
+                org.springframework.core.env.Environment env) {
+            // Resolved first: an unknown engine fails startup before anything is built.
+            var engine = org.atmosphere.admin.workflow.WorkflowEngines.create(
+                    env.getProperty(org.atmosphere.admin.workflow.WorkflowEngine.PROPERTY),
+                    // The engine dispatches saved manifests against the same live
+                    // fleet roster the coordinator controller reports (registre#1).
+                    fleetsSupplier(framework));
+            // Created here, closed with the application: gates still waiting fail closed.
+            framework.getAtmosphereConfig().shutdownHook(engine::close);
             var store = storeProvider.getIfAvailable(
                     org.atmosphere.admin.workflow.InMemoryWorkflowStore::new);
-            // The runner dispatches saved manifests against the same live
-            // fleet roster the coordinator controller reports (registre#1).
-            var runner = new org.atmosphere.admin.workflow.WorkflowRunner(
-                    fleetsSupplier(framework));
             var controller = new org.atmosphere.admin.workflow.WorkflowController(
-                    store, admin.authorizer(), admin.auditLog(), runner);
+                    store, admin.authorizer(), admin.auditLog(), engine);
             admin.setWorkflowController(controller);
-            logger.debug("Atmosphere Admin: Workflow controller wired (store={})", store.name());
+            logger.debug("Atmosphere Admin: Workflow controller wired (store={}, engine={})",
+                    store.name(), engine.name());
             return controller;
         }
 

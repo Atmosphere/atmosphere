@@ -865,11 +865,11 @@ public class AtmosphereAdminEndpoint {
     @GetMapping("/workflow/approvals")
     public ResponseEntity<Object> listWorkflowApprovals() {
         org.atmosphere.admin.workflow.WorkflowController controller = admin.workflowController();
-        if (controller == null || controller.runner() == null) {
+        if (controller == null || controller.engine() == null) {
             return ResponseEntity.status(503).body(Map.of(
-                    "error", "Workflow runner not wired"));
+                    "error", "Workflow engine not wired"));
         }
-        return ResponseEntity.ok(controller.runner().pendingApprovals());
+        return ResponseEntity.ok(controller.pendingApprovals());
     }
 
     /** Resolve a parked approval gate: body {@code {"approve": true|false}}. */
@@ -897,6 +897,72 @@ public class AtmosphereAdminEndpoint {
             return ResponseEntity.ok(Map.of("approvalId", approvalId, "approved", approve));
         } catch (IllegalStateException ise) {
             return ResponseEntity.status(503).body(Map.of("error", ise.getMessage()));
+        } catch (SecurityException se) {
+            return ResponseEntity.status(403).body(Map.of("error", se.getMessage()));
+        }
+    }
+
+    /**
+     * The plans the application's coordinators declared with
+     * {@code @Orchestration}, verified when each registered. Read-only: the
+     * admin read gate applies.
+     */
+    @GetMapping("/workflow/plans")
+    public ResponseEntity<Object> listOrchestrationPlans() {
+        org.atmosphere.admin.workflow.WorkflowController controller = admin.workflowController();
+        if (controller == null || controller.engine() == null) {
+            return ResponseEntity.status(503).body(Map.of(
+                    "error", "Workflow engine not wired"));
+        }
+        return ResponseEntity.ok(controller.orchestrations());
+    }
+
+    /**
+     * Run the plan verifier over a declared {@code @Orchestration} plan
+     * without running it. Read-only: the admin read gate applies.
+     */
+    @GetMapping("/workflow/plans/{coordinator}/{name}/verify")
+    public ResponseEntity<Object> verifyOrchestrationPlan(
+            @PathVariable("coordinator") String coordinator,
+            @PathVariable("name") String name) {
+        org.atmosphere.admin.workflow.WorkflowController controller = admin.workflowController();
+        if (controller == null || controller.engine() == null) {
+            return ResponseEntity.status(503).body(Map.of(
+                    "error", "Workflow engine not wired"));
+        }
+        return controller.verifyPlan(coordinator, name)
+                .<ResponseEntity<Object>>map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.status(404).body(Map.of(
+                        "error", "No plan '" + name + "' on coordinator '" + coordinator + "'")));
+    }
+
+    /**
+     * Run the plan verifier over a posted manifest, translated to the plan
+     * IR, without saving or running it. It reads caller-supplied content, so
+     * it is guarded like authoring: {@code workflow.write}.
+     */
+    @PostMapping("/workflow/verify")
+    public ResponseEntity<Object> verifyWorkflow(
+            @org.springframework.web.bind.annotation.RequestBody
+            org.atmosphere.admin.workflow.WorkflowManifest manifest,
+            @org.springframework.web.bind.annotation.RequestParam(value = "coordinator", required = false)
+            String coordinator,
+            HttpServletRequest request) {
+        var guard = guardWrite(request, "workflow.write", manifest.id());
+        if (guard != null) {
+            return ResponseEntity.status(guard.getStatusCode()).body(guard.getBody());
+        }
+        org.atmosphere.admin.workflow.WorkflowController controller = admin.workflowController();
+        if (controller == null) {
+            return ResponseEntity.status(503).body(Map.of(
+                    "error", "Workflow controller not wired"));
+        }
+        try {
+            return ResponseEntity.ok(controller.verify(manifest, coordinator, resolvePrincipal(request)));
+        } catch (IllegalStateException ise) {
+            return ResponseEntity.status(503).body(Map.of("error", ise.getMessage()));
+        } catch (IllegalArgumentException iae) {
+            return ResponseEntity.badRequest().body(Map.of("error", iae.getMessage()));
         } catch (SecurityException se) {
             return ResponseEntity.status(403).body(Map.of("error", se.getMessage()));
         }
