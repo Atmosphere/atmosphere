@@ -427,7 +427,7 @@ Circular fleet dependencies (coordinator A manages coordinator B which manages A
 | `DefaultAgentFleet` | Default `AgentFleet` — parallel fan-out on virtual threads, pipeline with abort-on-failure |
 | `CoordinatorProcessor` | `@AtmosphereAnnotation` processor; resolves fleet, wires journal/evaluators, registers protocol bridges |
 | `CoordinationJournal` | SPI for execution journaling; `NOOP` constant when not active |
-| `CoordinationEvent` | Sealed event hierarchy: `CoordinationStarted`, `AgentDispatched`, `AgentCompleted`, `AgentFailed`, `AgentEvaluated`, `CoordinationCompleted` |
+| `CoordinationEvent` | Sealed event hierarchy: `CoordinationStarted`, `AgentDispatched`, `AgentCompleted`, `AgentFailed`, `AgentSuperseded`, `AgentEvaluated`, `AgentHandoff`, `RouteEvaluated`, `CoordinationCompleted`, `AgentActivityChanged`, `CircuitStateChanged`, `CommitmentRecorded`, `ForkCreated`, `StepEntered`, `StepSettled` |
 | `CoordinationQuery` | Record for filtering journal queries; factory methods `all()`, `forCoordination()`, `forAgent()` |
 | `CoordinationJournalInspector` | Hook to filter events before recording; returning `false` discards the event |
 | `InMemoryCoordinationJournal` | Thread-safe in-memory journal (`ConcurrentHashMap` + `CopyOnWriteArrayList`) |

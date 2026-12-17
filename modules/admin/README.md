@@ -520,7 +520,7 @@ When `atmosphere-mcp` is on the classpath, admin operations are registered as MC
 
 When `atmosphere-verifier` is on the classpath, the static plan-and-verify ("Guardians") stack is also exposed read-only: `atmosphere_verifier_summary` (active chain, SMT solver, policy), `atmosphere_verifier_examples`, and `atmosphere_verifier_check` (plan a goal and run every verifier over the resulting plan *without executing it* — status `verified`/`refused` with the per-verifier violations). The mutating verify-then-execute path stays behind the admin write gate.
 
-**Write tools** (opt-in via `atmosphere.admin.mcp-write-tools=true`): `atmosphere_broadcast`, `atmosphere_disconnect_resource`, `atmosphere_destroy_broadcaster`, `atmosphere_cancel_task`. Gated by `ControlAuthorizer` SPI.
+**Write tools** (opt-in via `atmosphere.admin-mcp-write-tools=true`): `atmosphere_broadcast`, `atmosphere_disconnect_resource`, `atmosphere_destroy_broadcaster`, `atmosphere_cancel_task`. Gated by `ControlAuthorizer` SPI.
 
 **Parked-run tools** (registered with the write tools when `atmosphere-ai` is on the classpath, each gated by `ControlAuthorizer` and audit-logged, a denied call included). They act on the application the admin serves. The list shows the runs this node holds; `atmosphere_run_output` reads the replay buffer of a run registered on this node; `atmosphere_cancel_parked_run` also ends a run its journal records parked that no node here holds (one whose node restarted, say), and on a journal shared by several nodes that includes a run another node holds: the cancel records the run ended in the journal, but does not end that node's parked question, its hold of the run or its replay buffer. See *Parked runs* in the AI module's README:
 
@@ -535,7 +535,7 @@ When `atmosphere-verifier` is on the classpath, the static plan-and-verify ("Gua
 ```properties
 atmosphere.admin.enabled=true              # Master kill switch (default: true)
 atmosphere.admin.mcp-tools=true            # Register read MCP tools (default: true)
-atmosphere.admin.mcp-write-tools=false     # Register write MCP tools (default: false)
+atmosphere.admin-mcp-write-tools=false     # Register write MCP tools (default: false)
 atmosphere.admin.workflow.engine=plan      # Workflow engine: plan (default) or graph
 ```
 
