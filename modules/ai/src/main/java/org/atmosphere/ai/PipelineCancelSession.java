@@ -28,15 +28,16 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>That terminal is written under the dispatch's {@link MetricsCapturingSession},
  * which would otherwise meter the runtime's {@code complete} as an answered
- * prompt, or nothing when the runtime sends no terminal; {@link #cancel} ends
- * that layer as cancelled instead, so a cancelled pipeline call counts one
- * error, as a cancelled {@code @Prompt} turn does.</p>
+ * prompt, or nothing when the runtime sends no terminal; the cancelled
+ * terminal ends that layer as cancelled as it is written, so a cancelled
+ * pipeline call counts one error, as a cancelled {@code @Prompt} turn does,
+ * and a terminal this session lets through is metered as what it is.</p>
  */
 final class PipelineCancelSession extends DelegatingStreamingSession {
 
     private final AtomicReference<RunCancelledException.Reason> pending = new AtomicReference<>();
     private final AtomicBoolean cancelledSent = new AtomicBoolean();
-    /** The dispatch's metrics layer, ended by {@link #cancel}; {@code null} when none. */
+    /** The dispatch's metrics layer, ended by the cancelled terminal; {@code null} when none. */
     private volatile MetricsCapturingSession meter;
 
     PipelineCancelSession(StreamingSession delegate) {
@@ -49,8 +50,8 @@ final class PipelineCancelSession extends DelegatingStreamingSession {
     }
 
     /**
-     * The metrics layer of the call this session ends, which {@link #cancel}
-     * ends as cancelled.
+     * The metrics layer of the call this session ends, which the cancelled
+     * terminal ends as cancelled.
      *
      * @param meter the dispatch's metrics layer, or {@code null} when none
      */
@@ -58,18 +59,9 @@ final class PipelineCancelSession extends DelegatingStreamingSession {
         this.meter = meter;
     }
 
-    /**
-     * Mark the run cut short; the first later terminal becomes the cancelled
-     * one, and the metrics layer counts the call as cancelled unless a
-     * terminal already ended it there.
-     */
+    /** Mark the run cut short; the first later terminal becomes the cancelled one. */
     void cancel(RunCancelledException.Reason reason) {
-        if (pending.compareAndSet(null, reason)) {
-            var layer = meter;
-            if (layer != null) {
-                layer.cancelled(reason);
-            }
-        }
+        pending.compareAndSet(null, reason);
     }
 
     /**
@@ -79,7 +71,7 @@ final class PipelineCancelSession extends DelegatingStreamingSession {
     void endCancelled() {
         var reason = pending.getAndSet(null);
         if (reason != null && cancelledSent.compareAndSet(false, true)) {
-            delegate.error(new RunCancelledException(reason));
+            sendCancelled(reason);
         }
     }
 
@@ -134,8 +126,17 @@ final class PipelineCancelSession extends DelegatingStreamingSession {
             return false;
         }
         if (cancelledSent.compareAndSet(false, true)) {
-            delegate.error(new RunCancelledException(reason));
+            sendCancelled(reason);
         }
         return true;
+    }
+
+    /** Write the cancelled terminal, ending the metrics layer as cancelled first. */
+    private void sendCancelled(RunCancelledException.Reason reason) {
+        var layer = meter;
+        if (layer != null) {
+            layer.cancelled(reason);
+        }
+        delegate.error(new RunCancelledException(reason));
     }
 }

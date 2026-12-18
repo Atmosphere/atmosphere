@@ -453,6 +453,17 @@ public class AiStreamingSession implements StreamingSession {
             new java.util.concurrent.atomic.AtomicReference<>();
 
     /**
+     * The metrics layer of the latest model call {@link #stream(String)}
+     * composed over this session, or {@code null} before the first. This
+     * session writes a cancelled call's terminal under that layer, so it ends
+     * the layer as cancelled as it writes it: with no tracing session under
+     * this one to meter the turn, the layer would otherwise count the
+     * runtime's {@code complete} as an answered prompt, or nothing when the
+     * runtime sends no terminal. A layer a terminal already ended ignores it.
+     */
+    private volatile MetricsCapturingSession callMeter;
+
+    /**
      * Last-activity timestamp (epoch millis), refreshed on every delegated
      * outbound call and on approval routing so {@link #sweepExpired} never
      * reaps a session that is still in use. Package-private volatile so
@@ -2250,6 +2261,7 @@ public class AiStreamingSession implements StreamingSession {
                 request,
                 ConfidenceRouting.from(request.metadata())));
         StreamingSession target = composed.target();
+        callMeter = composed.metricsLayer();
         attachTurnLineage(composed.lineage());
         var structuredSchemaText = composed.structuredSchemaText();
         if (structuredSchemaText != null) {
@@ -2951,8 +2963,13 @@ public class AiStreamingSession implements StreamingSession {
         if (afterOpenTurnEnded("error")) {
             return;
         }
-        delegate.error(reason != null && !(t instanceof RunCancelledException)
-                ? new RunCancelledException(reason) : t);
+        var ending = reason != null && !(t instanceof RunCancelledException)
+                ? new RunCancelledException(reason) : t;
+        var meter = callMeter;
+        if (meter != null && ending instanceof RunCancelledException cancelled) {
+            meter.cancelled(cancelled.reason());
+        }
+        delegate.error(ending);
     }
 
     /**

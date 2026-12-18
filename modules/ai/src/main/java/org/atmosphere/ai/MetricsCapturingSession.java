@@ -41,7 +41,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * session, which sees the whole turn; this layer then records only the token,
  * cost and tool-call meters, so a turn is counted once. Otherwise it records
  * them itself, once: the first terminal call ends the dispatch for the
- * meters.</p>
+ * meters. A terminal is recorded once the sessions under this layer took it,
+ * as one of them may turn it into the call's cancelled terminal, which it
+ * then reports here through {@link #cancelled}; the latency still ends when
+ * the terminal reached this layer.</p>
  */
 class MetricsCapturingSession extends DelegatingStreamingSession {
 
@@ -190,31 +193,43 @@ class MetricsCapturingSession extends DelegatingStreamingSession {
 
     @Override
     public void complete() {
-        recordMetrics();
-        delegate.complete();
+        var end = Instant.now();
+        try {
+            delegate.complete();
+        } finally {
+            recordMetrics(end);
+        }
     }
 
     @Override
     public void complete(String summary) {
-        recordMetrics();
-        delegate.complete(summary);
+        var end = Instant.now();
+        try {
+            delegate.complete(summary);
+        } finally {
+            recordMetrics(end);
+        }
     }
 
     @Override
     public void error(Throwable t) {
-        if (!turnMeteredBelow && ended.compareAndSet(false, true)) {
-            metrics.recordError(model, classifyError(t));
+        try {
+            delegate.error(t);
+        } finally {
+            if (!turnMeteredBelow && ended.compareAndSet(false, true)) {
+                metrics.recordError(model, classifyError(t));
+            }
         }
-        delegate.error(t);
     }
 
     /**
      * End the dispatch on the meters as cancelled: one error of the cancel's
      * type, as the {@code @Prompt} turn's cancelled terminal counts, unless a
-     * terminal already ended it. The cancelled terminal itself is written
-     * under this layer by the caller that cancelled, and a terminal the
-     * runtime sends after the cancel is then not counted. Nothing is written
-     * to the session.
+     * terminal already ended it. Called by the session under this layer that
+     * writes the call's cancelled terminal, as it writes it: on the
+     * {@code complete} or error of the runtime it turns into that terminal,
+     * which this layer forwarded and records only once forwarded, or on its
+     * own when the runtime sent none. Nothing is written to the session.
      *
      * @param reason why the call was cut short
      */
@@ -271,11 +286,11 @@ class MetricsCapturingSession extends DelegatingStreamingSession {
         metrics.recordToolCall(model, toolName, duration, success);
     }
 
-    private void recordMetrics() {
+    /** @param now when the terminal reached this layer, before it was forwarded */
+    private void recordMetrics(Instant now) {
         if (turnMeteredBelow || !ended.compareAndSet(false, true)) {
             return;
         }
-        var now = Instant.now();
         var ttft = firstStreamingTextTime != null
                 ? Duration.between(startTime, firstStreamingTextTime)
                 : Duration.between(startTime, now);
