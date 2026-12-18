@@ -161,6 +161,7 @@ export class StreamingTransport<T = unknown> extends BaseTransport<T> {
   }
 
   private handleChunk(chunk: string): void {
+    this.noteFrameReceived();
     const result = this.protocol.processMessage(chunk, this.request);
 
     if (result === null) {

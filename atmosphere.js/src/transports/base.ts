@@ -688,6 +688,17 @@ export abstract class BaseTransport<T = unknown> {
     }
   }
 
+  /**
+   * A frame arrived from the server: whatever it carries (a message, a
+   * heartbeat padding, a handshake or part of a message), the connection is
+   * alive, so the inactivity timeout starts over.
+   */
+  protected noteFrameReceived(): void {
+    if (this._state === 'connected') {
+      this.resetInactivityTimer();
+    }
+  }
+
   private resetInactivityTimer(): void {
     this.stopInactivityTimer();
     const timeout = this.request.timeout;

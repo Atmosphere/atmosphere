@@ -143,6 +143,7 @@ export class SSETransport<T = unknown> extends BaseTransport<T> {
   }
 
   private handleMessage(event: MessageEvent): void {
+    this.noteFrameReceived();
     const result = this.protocol.processMessage(event.data, this.request);
 
     if (result === null) {

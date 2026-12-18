@@ -163,6 +163,7 @@ export class LongPollingTransport<T = unknown> extends BaseTransport<T> {
    * uuid by then, and a body without one opens all the same.
    */
   private handleResponse(responseText: string, openFirst: boolean): void {
+    this.noteFrameReceived();
     const result = responseText.trim().length > 0
       ? this.protocol.processMessage(responseText, this.request)
       : null;
