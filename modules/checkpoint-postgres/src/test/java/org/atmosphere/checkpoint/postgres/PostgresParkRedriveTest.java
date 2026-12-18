@@ -15,6 +15,7 @@
  */
 package org.atmosphere.checkpoint.postgres;
 
+import org.atmosphere.ai.CollectingSession;
 import org.atmosphere.ai.human.HumanAnswer;
 import org.atmosphere.ai.human.HumanInputs;
 import org.atmosphere.ai.resume.DurableRunConfig;
@@ -43,6 +44,8 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -373,6 +376,175 @@ class PostgresParkRedriveTest {
                 runsB.uninstallParkTimers(timers);
                 runsB.uninstall(spineB);
                 spineB.close();
+            }
+        }
+    }
+
+    /** A node of the test: an application with its own journal, spine and park timers. */
+    private final class Node implements AutoCloseable {
+        final String owner;
+        final PostgresEffectJournal journal = journal();
+        final DurableRuns runs = DurableRuns.of(new AtmosphereFramework().getAtmosphereConfig());
+        final DurableRunSpine spine;
+        private final SqliteDurableTimerStore store;
+        private final DurableTimerService service;
+        private final DurableParkTimers timers;
+        private final ParkDriver driver;
+
+        /** A node that runs, its endpoint driving with what {@code driver} makes of its spine. */
+        Node(String owner, java.util.function.Function<DurableRunSpine, ParkDriver> driver) {
+            this(owner, java.util.function.UnaryOperator.identity(), driver);
+        }
+
+        /** A node whose spine sees its journal through {@code view}. */
+        Node(String owner, java.util.function.UnaryOperator<org.atmosphere.ai.resume.EffectJournal> view,
+             java.util.function.Function<DurableRunSpine, ParkDriver> driver) {
+            this.owner = owner;
+            store = new SqliteDurableTimerStore(dir.resolve(owner + "-timers.db"));
+            service = new DurableTimerService(store, Duration.ofSeconds(1), Clock.systemUTC());
+            spine = new DurableRunSpine(view.apply(journal), new DurableRunConfig(true, Duration.ofMinutes(1), true),
+                    owner);
+            runs.install(spine);
+            this.driver = driver.apply(spine);
+            runs.registerParkDriver(PATH, this.driver);
+            timers = new DurableParkTimers(service);
+            runs.installParkTimers(timers);
+        }
+
+        @Override
+        public void close() {
+            runs.removeParkDriver(PATH, driver);
+            runs.uninstallParkTimers(timers);
+            runs.uninstall(spine);
+            spine.close();
+            service.close();
+            store.close();
+        }
+    }
+
+    /**
+     * A driver whose drive parks the run again on its question as the node
+     * driving it, as {@code HumanInputPark} records the parking node, and
+     * gives its lease back; the first drive waits for {@code go}.
+     */
+    private static final class ParkingDriver implements ParkDriver {
+        final List<String> drives = new CopyOnWriteArrayList<>();
+        final CountDownLatch driving = new CountDownLatch(1);
+        final CountDownLatch go;
+        private final PostgresEffectJournal journal;
+        private final String step;
+
+        ParkingDriver(PostgresEffectJournal journal, String step, CountDownLatch go) {
+            this.journal = journal;
+            this.step = step;
+            this.go = go;
+        }
+
+        @Override
+        public boolean drive(DurableRunContext context, EffectRecord.PromptSeed seed, String requestId,
+                             boolean restore, Consumer<DriveEnd> ended) {
+            drives.add(context.runId() + (restore ? ":restore" : ":wake") + "@" + context.owner());
+            driving.countDown();
+            try {
+                assertTrue(go.await(20, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            var park = EffectKeys.humanInputPark(step);
+            var record = ParkRecord.decode(journal.lookupCommitted(context.runId(), park).orElseThrow()
+                    .resultPayload());
+            journal.commit(context.runId(), park, record.withOwner(context.owner()).encode());
+            journal.releaseLease(context.runId(), context.owner());
+            ended.accept(DriveEnd.PARKED);
+            return true;
+        }
+
+        @Override
+        public boolean drivenElsewhere(String runId, boolean restore) {
+            return false;
+        }
+
+        @Override
+        public void forget(String runId) {
+        }
+    }
+
+    @Test
+    void aResumeRefusedOnNodeBForARunParkedByLiveNodeAIsLeftToNodeA() throws Exception {
+        var drivenOnA = new CopyOnWriteArrayList<RecordingDriver>();
+        var drivenOnB = new CopyOnWriteArrayList<RecordingDriver>();
+        try (var nodeA = new Node("node-a", spine -> add(drivenOnA, new RecordingDriver(spine)));
+             var nodeB = new Node("node-b", spine -> add(drivenOnB, new RecordingDriver(spine)))) {
+            park(nodeA.journal, nodeA.spine, "run-5", Instant.now().plus(Duration.ofHours(1)));
+            assertTrue(nodeB.journal.isNodeAlive("node-a"));
+
+            // A client reconnects to node B and asks to resume the run: refused, the run is parked.
+            assertEquals(org.atmosphere.ai.resume.DurableRunResumer.Status.NOT_FOUND,
+                    nodeB.runs.resumer().resume("run-5", USER, List.of(), null, null, new CollectingSession()));
+            reconcile(nodeB.runs);
+
+            assertEquals(List.of(), drivenOnB.get(0).drives, "node B does not drive the run node A parked");
+            assertFalse(nodeB.runs.parkedRuns().holds("run-5"), "nor hold it");
+            assertEquals("node-a", ParkRecord.scan(nodeB.journal.fold("run-5")).orElseThrow().record().owner(),
+                    "the run is still node A's park");
+            assertTrue(nodeB.journal.claimLease("run-5", "probe", Duration.ofMillis(1)), "its lease is free");
+        }
+    }
+
+    private static <T> T add(List<T> list, T driver) {
+        list.add(driver);
+        return driver;
+    }
+
+    @Test
+    void aParkNamingNoNodeRestoredByTwoNodesAtOnceIsDrivenOnce() throws Exception {
+        // A park recorded before parks named their node: either node may restore it.
+        var journal = journal();
+        var spine = new DurableRunSpine(journal, new DurableRunConfig(true, Duration.ofMinutes(1), true), "node-old");
+        var step = park(journal, spine, "run-6", Instant.now().plus(Duration.ofHours(1)));
+        spine.close();
+        var park = EffectKeys.humanInputPark(step);
+        journal.commit("run-6", park, new ParkRecord("hin_000000000000000000000001",
+                Instant.now().plus(Duration.ofHours(1)), null).encode());
+
+        var go = new CountDownLatch(1);
+        var driverA = new ParkingDriver(journal, step, go);
+        var driverB = new ParkingDriver(journal, step, new CountDownLatch(0));
+        // Node B's claim of the run's lease lands just after node A gave it back: its pass
+        // read the park, naming no node, before node A parked the run again as its own.
+        var claiming = new CountDownLatch(1);
+        var reparked = new CountDownLatch(1);
+        java.util.function.UnaryOperator<org.atmosphere.ai.resume.EffectJournal> lateClaims = journalB ->
+                (org.atmosphere.ai.resume.EffectJournal) java.lang.reflect.Proxy.newProxyInstance(
+                        getClass().getClassLoader(), new Class<?>[] {org.atmosphere.ai.resume.EffectJournal.class},
+                        (proxy, method, args) -> {
+                            if (method.getName().equals("claimLease") && "run-6".equals(args[0])) {
+                                claiming.countDown();
+                                assertTrue(reparked.await(20, TimeUnit.SECONDS));
+                            }
+                            try {
+                                return method.invoke(journalB, args);
+                            } catch (java.lang.reflect.InvocationTargetException e) {
+                                throw e.getCause();
+                            }
+                        });
+        try (var nodeA = new Node("node-a", s -> driverA)) {
+            reconcileUntil(nodeA.runs, () -> driverA.driving.getCount() == 0, "node A restores the run");
+            try (var nodeB = new Node("node-b", lateClaims, s -> driverB)) {
+                reconcile(nodeB.runs);
+                assertTrue(claiming.await(20, TimeUnit.SECONDS), "node B restores the run too");
+                go.countDown();
+                await(() -> "node-a".equals(ParkRecord.scan(journal.fold("run-6")).orElseThrow().record().owner())
+                        && journal.claimLease("run-6", "probe", Duration.ofMillis(1)),
+                        "node A parks it again as its own and gives the lease back");
+                Thread.sleep(5);
+                reparked.countDown();
+
+                await(() -> !nodeB.runs.parkedRuns().holds("run-6"), "node B lets go of the run");
+                reconcile(nodeB.runs);
+                assertEquals(List.of("run-6:restore@node-a"), driverA.drives);
+                assertEquals(List.of(), driverB.drives, "node B never drives it");
+                assertEquals("node-a", ParkRecord.scan(journal.fold("run-6")).orElseThrow().record().owner());
             }
         }
     }
