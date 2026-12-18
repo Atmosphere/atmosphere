@@ -159,6 +159,27 @@ public final class ClusterHumanInputRelay {
     }
 
     /**
+     * {@link #forApplication} for a caller that may run before the host
+     * finished setting the application up (the park timers, installed at
+     * startup): nothing is installed, nor remembered, while the application
+     * has no AI environment attached ({@link AiEnvironment#find}) or no
+     * broadcaster factory, so a later call, or the first request of an AI
+     * endpoint, still installs the relay. It never attaches an environment
+     * of its own to the application.
+     *
+     * @param config the application's configuration
+     * @return the application's relay; empty when it is not set up yet, or as
+     *         {@link #forApplication}
+     */
+    public static Optional<ClusterHumanInputRelay> forApplicationOnceSetUp(AtmosphereConfig config) {
+        if (config == null || config.framework() == null || config.framework().isDestroyed()
+                || AiEnvironment.find(config).isEmpty() || config.getBroadcasterFactory() == null) {
+            return Optional.empty();
+        }
+        return forApplication(config);
+    }
+
+    /**
      * Publish an answer no question here took ({@link HumanInputs.AnswerOutcome#UNKNOWN}),
      * from {@code answerer}, so the node holding its question takes it. Call
      * only after the local answer found no question.

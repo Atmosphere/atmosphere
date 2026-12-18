@@ -202,16 +202,7 @@ public final class ParkWakes {
             if (previous != null && previous != inputs) {
                 previous.parkedSettler(null);
             }
-            // The answers to the questions this node's parked runs wait on may
-            // land on another node: with the cluster relay on, this node hears
-            // them before any request reaches one of its endpoints (a node that
-            // restarted). The application's shutdown removes the relay.
-            try {
-                org.atmosphere.ai.human.ClusterHumanInputRelay.forApplication(config);
-            } catch (RuntimeException e) {
-                logger.warn("Cluster human input relay could not be installed ({}); answers given on another "
-                        + "node are not heard here", e.toString(), e);
-            }
+            hearRelayedAnswers();
         }
         startPresence();
         var stop = new CountDownLatch(1);
@@ -303,6 +294,26 @@ public final class ParkWakes {
         } catch (RuntimeException e) {
             logger.warn("Node presence: the lease time could not be read ({}); renewed again shortly", e.toString());
             return PRESENCE_PERIOD_MIN;
+        }
+    }
+
+    /**
+     * The answers to the questions this node's parked runs wait on may land
+     * on another node: with the cluster relay on, this node hears them before
+     * any request reaches one of its endpoints (a node that restarted). Tried
+     * when the park timers start and on every reconcile pass, until the host
+     * has set the application up; the application's shutdown removes the
+     * relay.
+     */
+    private void hearRelayedAnswers() {
+        if (config == null) {
+            return;
+        }
+        try {
+            org.atmosphere.ai.human.ClusterHumanInputRelay.forApplicationOnceSetUp(config);
+        } catch (RuntimeException e) {
+            logger.warn("Cluster human input relay could not be installed ({}); answers given on another "
+                    + "node are not heard here until it is", e.toString(), e);
         }
     }
 
@@ -1039,6 +1050,7 @@ public final class ParkWakes {
      * @return how many runs this pass restored or drove on
      */
     public int reconcile() {
+        hearRelayedAnswers();
         if (!ready() || !reconciling.compareAndSet(false, true)) {
             return 0;
         }

@@ -289,21 +289,26 @@ class ParkNodePresenceTest {
     @Test
     void theParkTimersOfAnApplicationWithTheClusterRelayOnHearAnswersGivenOnAnotherNode() {
         var config = new AtmosphereFramework().getAtmosphereConfig();
-        org.atmosphere.ai.AiEnvironment.create(config,
-                key -> org.atmosphere.ai.AiConfig.APPROVAL_CLUSTER_RELAY_PROPERTY.equals(key) ? "true" : null);
         var runs = DurableRuns.of(config);
         var spine = new DurableRunSpine(new SharedJournal(), new DurableRunConfig(true, Duration.ofMinutes(1), true),
                 SELF, null, (tick, period) -> () -> { });
         spines.add(spine);
         runs.install(spine);
         var timers = new Timers();
-        assertFalse(config.properties().get(org.atmosphere.ai.human.ClusterHumanInputRelay.class.getName())
-                instanceof org.atmosphere.ai.human.ClusterHumanInputRelay, "no endpoint installed it");
+        var relay = org.atmosphere.ai.human.ClusterHumanInputRelay.class.getName();
 
+        // Installed before the host attached the application's AI environment:
+        // nothing is installed, or remembered, and no environment is attached.
         runs.installParkTimers(timers);
+        assertEquals(null, config.properties().get(relay), "nothing remembered before the host set up");
+        assertTrue(org.atmosphere.ai.AiEnvironment.find(config).isEmpty(), "no environment attached by it");
 
-        assertTrue(config.properties().get(org.atmosphere.ai.human.ClusterHumanInputRelay.class.getName())
-                instanceof org.atmosphere.ai.human.ClusterHumanInputRelay, "the park timers installed it");
+        org.atmosphere.ai.AiEnvironment.create(config,
+                key -> org.atmosphere.ai.AiConfig.APPROVAL_CLUSTER_RELAY_PROPERTY.equals(key) ? "true" : null);
+        runs.parkWakes().reconcile();
+
+        assertTrue(config.properties().get(relay) instanceof org.atmosphere.ai.human.ClusterHumanInputRelay,
+                "the next pass installed it, with no request to an endpoint");
         assertTrue(runs.uninstallParkTimers(timers));
     }
 
