@@ -1310,10 +1310,19 @@ public class AtmosphereProperties {
         /** Master switch. When false no run scope is ever installed (the default). */
         private boolean enabled = false;
 
-        /** Journal backend: {@code sqlite} (default, crash-durable) or {@code memory}. */
+        /**
+         * Journal backend: {@code sqlite} (default, crash-durable, one node's file),
+         * {@code postgres} (crash-durable, shared by every node of the application:
+         * needs {@code atmosphere-checkpoint-postgres}, a JDBC driver and a
+         * {@code DataSource} bean, and fails startup without them) or {@code memory}.
+         */
         private String journal = "sqlite";
 
-        /** SQLite database file path for the {@code sqlite} journal. */
+        /**
+         * SQLite database file path for the {@code sqlite} journal. With
+         * {@code postgres}, the node's durable timers (approval expiry, park
+         * timers) are kept beside it, in {@code <path>.timers}.
+         */
         private String path = "${java.io.tmpdir}/atmosphere-runs.db";
 
         /** How long a single-writer run lease is held before a crash-recovery takeover. */
@@ -1330,7 +1339,7 @@ public class AtmosphereProperties {
 
         /**
          * Base64-encoded 32-byte AES-256 key that encrypts the payloads of the bundled
-         * {@code sqlite} journal at rest (AES-GCM; the result payload and failure reason
+         * {@code sqlite} and {@code postgres} journals at rest (AES-GCM; the result payload and failure reason
          * column only, not run ids, keys, digests or leases). Unset (the default): payloads
          * are stored in clear and the journal logs a startup WARN. A {@code CheckpointCipher}
          * bean takes precedence (the {@code @Primary} one if there are several; several

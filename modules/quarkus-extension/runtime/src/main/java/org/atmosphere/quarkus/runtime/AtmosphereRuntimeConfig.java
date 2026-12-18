@@ -89,7 +89,7 @@ public interface AtmosphereRuntimeConfig {
 
         /**
          * Base64-encoded 32-byte AES-256 key that encrypts the payloads of the
-         * bundled SQLite effect journal at rest (AES-GCM; the result payload and
+         * bundled SQLite and PostgreSQL effect journals at rest (AES-GCM; the result payload and
          * failure reason column only, not run ids, idempotency keys, request
          * digests or leases). Unset (the default): payloads are stored in clear
          * and the journal logs a startup WARN. A malformed key fails startup.

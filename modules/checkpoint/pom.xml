@@ -98,5 +98,12 @@
             <version>${jakarta-servlet-api.version}</version>
             <scope>test</scope>
         </dependency>
+
+        <!-- The EffectJournal contract the SQLite journal shares with the PostgreSQL one. -->
+        <dependency>
+            <groupId>org.atmosphere</groupId>
+            <artifactId>atmosphere-ai-test</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 </project>

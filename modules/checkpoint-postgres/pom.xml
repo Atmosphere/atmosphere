@@ -12,12 +12,13 @@
     <artifactId>atmosphere-checkpoint-postgres</artifactId>
     <packaging>jar</packaging>
     <name>atmosphere-checkpoint-postgres</name>
-    <description>JDBC-backed CheckpointStore (targets Postgres; works with any JSR-221 DataSource)</description>
+    <description>JDBC-backed CheckpointStore (targets Postgres; works with any JSR-221 DataSource) and a PostgreSQL EffectJournal for durable runs shared by several nodes</description>
     <url>https://github.com/Atmosphere/atmosphere</url>
 
     <properties>
         <atmosphere.module.name>org.atmosphere.checkpoint.postgres</atmosphere.module.name>
         <h2.version>2.4.240</h2.version>
+        <postgresql-driver.version>42.7.13</postgresql-driver.version>
     </properties>
 
     <dependencies>
@@ -25,6 +26,15 @@
             <groupId>org.atmosphere</groupId>
             <artifactId>atmosphere-checkpoint</artifactId>
             <version>${project.version}</version>
+        </dependency>
+
+        <!-- Optional, as in atmosphere-checkpoint: PostgresEffectJournal implements
+             the EffectJournal SPI of atmosphere-ai; a CheckpointStore-only user
+             does not pull modules/ai. -->
+        <dependency>
+            <groupId>org.atmosphere</groupId>
+            <artifactId>atmosphere-ai</artifactId>
+            <optional>true</optional>
         </dependency>
 
         <dependency>
@@ -56,6 +66,43 @@
             <groupId>ch.qos.logback</groupId>
             <artifactId>logback-classic</artifactId>
             <version>${logback-version}</version>
+            <scope>test</scope>
+        </dependency>
+
+        <!-- The EffectJournal contract the PostgreSQL journal shares with the SQLite one. -->
+        <dependency>
+            <groupId>org.atmosphere</groupId>
+            <artifactId>atmosphere-ai-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <!-- PostgresEffectJournal runs against a real PostgreSQL in a container:
+             the lease and commit guards are PostgreSQL's row locking, which H2
+             does not reproduce. -->
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>testcontainers</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>postgresql</artifactId>
+            <version>${testcontainers.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <version>${postgresql-driver.version}</version>
+            <scope>test</scope>
+        </dependency>
+
+        <!-- The cross-node park test runs two applications' durable runs; the
+             framework needs the Servlet API, which atmosphere-ai declares provided. -->
+        <dependency>
+            <groupId>jakarta.servlet</groupId>
+            <artifactId>jakarta.servlet-api</artifactId>
+            <version>${jakarta-servlet-api.version}</version>
             <scope>test</scope>
         </dependency>
     </dependencies>

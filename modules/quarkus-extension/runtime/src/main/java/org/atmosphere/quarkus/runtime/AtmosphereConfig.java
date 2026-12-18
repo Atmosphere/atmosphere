@@ -982,9 +982,12 @@ public interface AtmosphereConfig {
 
         /**
          * Journal backend: {@code sqlite} (crash-durable, bundled in
-         * {@code atmosphere-checkpoint}) or {@code memory} (same-process
-         * idempotency only). Defaults to {@code sqlite}; falls back to the
-         * in-memory journal with a NOT-crash-durable warning when
+         * {@code atmosphere-checkpoint}, one node's file), {@code postgres}
+         * (crash-durable, shared by every node of the application: needs
+         * {@code atmosphere-checkpoint-postgres}, a JDBC driver and a default
+         * datasource, and fails startup without them) or {@code memory}
+         * (same-process idempotency only). Defaults to {@code sqlite}; falls
+         * back to the in-memory journal with a NOT-crash-durable warning when
          * {@code atmosphere-checkpoint} is absent (Correctness Invariant #5).
          *
          * @return the journal backend name
@@ -995,6 +998,8 @@ public interface AtmosphereConfig {
         /**
          * Filesystem path for the SQLite journal. The literal
          * {@code ${java.io.tmpdir}} is expanded to the JVM temp directory.
+         * With {@code journal=postgres}, the node's durable timers (approval
+         * expiry, park timers) are kept beside it, in {@code <path>.timers}.
          * Ignored when {@code journal=memory}.
          *
          * @return the SQLite database path

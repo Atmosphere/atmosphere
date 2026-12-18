@@ -47,11 +47,15 @@ import java.util.UUID;
  * rounds and tool calls replay deterministically after a crash.
  *
  * <p>The journal is resolved as: a user-supplied {@link EffectJournal} CDI bean,
- * else the bundled crash-durable SQLite store when the optional
- * {@code atmosphere-checkpoint} module is present, else the in-memory journal
- * with a NOT-crash-durable warning (Correctness Invariant #5).</p>
+ * else, with {@code quarkus.atmosphere.durable-runs.journal=postgres}, the
+ * PostgreSQL journal of {@code atmosphere-checkpoint-postgres} over the
+ * application's default {@code javax.sql.DataSource} bean, shared by every node
+ * of the application (a missing module or datasource, or a journal that fails
+ * to open, fails startup), else the bundled crash-durable SQLite store when the
+ * optional {@code atmosphere-checkpoint} module is present, else the in-memory
+ * journal with a NOT-crash-durable warning (Correctness Invariant #5).</p>
  *
- * <p>The bundled SQLite journal encrypts its payloads at rest with an
+ * <p>The bundled SQLite and PostgreSQL journals encrypt their payloads at rest with an
  * {@code AesGcmCheckpointCipher} built from
  * {@code quarkus.atmosphere.durable-runs.encryption-key}, a run-time key (see
  * {@link AtmosphereRuntimeConfig}); unset, the payloads are stored in clear and
@@ -60,7 +64,8 @@ import java.util.UUID;
  * {@code CheckpointCipher} CDI bean is not looked up: the key is the only
  * way to configure the bundled journal's cipher here.</p>
  *
- * <p>Beside the bundled SQLite journal, the durable timers this bean starts
+ * <p>Beside the bundled SQLite or PostgreSQL journal, the durable timers this
+ * bean starts (in a SQLite store of this node at {@code <path>.timers})
  * also install the application's park timers ({@code DurableParkTimers}): a
  * {@code HumanDesk} question that outlives its turn parks its run, which its
  * answer or its deadline wakes, after a restart too. A user-supplied
@@ -99,14 +104,20 @@ public class AtmosphereDurableRunsProducer {
     @Inject
     Instance<EffectJournal> journalInstance;
 
-    // Set when the bundled SQLite journal opened, so the approval-expiry
-    // backstop can put its timer store beside it (registre#26).
-    private String sqliteJournalPath;
+    // The database of journal=postgres: the application's default datasource,
+    // looked up only for that journal. Instance<> for the same reason as above.
+    @Inject
+    Instance<javax.sql.DataSource> dataSourceInstance;
+
+    // Set when the bundled SQLite or PostgreSQL journal opened: the path the
+    // durable timers' SQLite store is put beside (<path>.timers), for the
+    // approval-expiry backstop (registre#26) and the park timers.
+    private String timersBasePath;
     // Timer service + store the expiry wiring created; closed on shutdown
     // (Invariant #1).
     private java.util.List<AutoCloseable> expiryCloseables = java.util.List.of();
     // The park timers built over that timer service, before it started; null
-    // unless the timers started beside the bundled SQLite journal.
+    // unless the timers started beside the bundled SQLite or PostgreSQL journal.
     private volatile ParkTimers parkTimers;
     // The park timers installed on the application once the framework was up:
     // shutdown uninstalls them before the timer service closes.
@@ -165,7 +176,7 @@ public class AtmosphereDurableRunsProducer {
         }
         var spineConfig = new DurableRunConfig(true, durable.leaseTtl(), durable.retainOnSuccess());
         var owner = "atmosphere-" + UUID.randomUUID();
-        var expiry = sqliteJournalPath != null ? startApprovalExpiry(sqliteJournalPath, journal) : null;
+        var expiry = timersBasePath != null ? startApprovalExpiry(timersBasePath, journal) : null;
         // The spine, and the approval expiry its runs arm, belong to this
         // application only (Invariant #1): installed on its framework once
         // the servlet has created it.
@@ -179,7 +190,7 @@ public class AtmosphereDurableRunsProducer {
             runs.install(built);
             installedOn = application;
             if (timers != null) {
-                // Only beside the bundled SQLite journal, whose timers started.
+                // Only beside the bundled SQLite or PostgreSQL journal, whose timers started.
                 runs.installParkTimers(timers);
                 installedParkTimers = timers;
                 logger.info("Durable runs park on a human's question that outlives its turn "
@@ -200,6 +211,9 @@ public class AtmosphereDurableRunsProducer {
         var durable = config.durableRuns();
         var maxRuns = durable.maxRuns();
         var maxEffects = durable.maxEffectsPerRun();
+        if ("postgres".equalsIgnoreCase(durable.journal())) {
+            return resolvePostgresJournal(maxRuns, maxEffects);
+        }
         var wantsSqlite = "sqlite".equalsIgnoreCase(durable.journal());
         var sqlitePresent = isClassPresent("org.atmosphere.checkpoint.SqliteEffectJournal");
         if (wantsSqlite && sqlitePresent) {
@@ -211,7 +225,7 @@ public class AtmosphereDurableRunsProducer {
             requireWellFormedEncryptionKey(encryptionKey);
             try {
                 var journal = createSqliteJournal(path, maxRuns, maxEffects, encryptionKey);
-                sqliteJournalPath = path;
+                timersBasePath = path;
                 return journal;
             } catch (RuntimeException e) {
                 if (CIPHER_REQUIRED_EXCEPTION.equals(e.getClass().getName())) {
@@ -232,9 +246,84 @@ public class AtmosphereDurableRunsProducer {
         }
         if (encryptionKey() != null) {
             logger.warn("quarkus.atmosphere.durable-runs.encryption-key is set but the journal is in-memory; "
-                    + "the key applies to the bundled SQLite journal only");
+                    + "the key applies to the bundled SQLite and PostgreSQL journals only");
         }
         return new InMemoryEffectJournal(maxRuns, maxEffects);
+    }
+
+    /**
+     * The PostgreSQL journal over the application's default datasource,
+     * encrypted with the configured key as the SQLite journal is. Never falls
+     * back: a node of a cluster quietly keeping its runs in memory, or in a
+     * file of its own, would break the runs the other nodes share, so a
+     * missing module or datasource, or a journal that fails to open, fails
+     * startup. The journal does not own the datasource and never closes it;
+     * the durable timers of this node live beside
+     * {@code quarkus.atmosphere.durable-runs.path}.
+     */
+    private EffectJournal resolvePostgresJournal(int maxRuns, int maxEffects) {
+        if (!isClassPresent("org.atmosphere.checkpoint.postgres.PostgresEffectJournal")) {
+            throw new IllegalStateException("quarkus.atmosphere.durable-runs.journal=postgres but the "
+                    + "atmosphere-checkpoint-postgres module is not on the classpath: add it, with a JDBC driver "
+                    + "and a datasource, or choose journal=sqlite");
+        }
+        if (!dataSourceInstance.isResolvable()) {
+            throw new IllegalStateException("quarkus.atmosphere.durable-runs.journal=postgres but the "
+                    + "application has no default datasource: configure one (quarkus.datasource.*) for the "
+                    + "database the nodes share");
+        }
+        var encryptionKey = encryptionKey();
+        requireWellFormedEncryptionKey(encryptionKey);
+        var journal = createPostgresJournal(dataSourceInstance.get(), maxRuns, maxEffects, encryptionKey);
+        // The node's durable timers are a SQLite store: register its JDBC driver
+        // as createSqliteJournal does, since Quarkus' runtime classloader does
+        // not ServiceLoader-discover it. Without it the timers fail to start,
+        // with a WARN, and no run parks.
+        try {
+            initClass("org.sqlite.JDBC",
+                    loadClass("org.atmosphere.checkpoint.SqliteDurableTimerStore").getClassLoader());
+        } catch (ClassNotFoundException | LinkageError e) {
+            logger.warn("The SQLite JDBC driver of the durable timers is not available ({}); with "
+                    + "journal=postgres no run parks on a human's question until org.xerial:sqlite-jdbc is "
+                    + "on the classpath", e.toString());
+        }
+        timersBasePath = config.durableRuns().path().replace(
+                "${java.io.tmpdir}", System.getProperty("java.io.tmpdir"));
+        return journal;
+    }
+
+    /**
+     * Constructs {@code org.atmosphere.checkpoint.postgres.PostgresEffectJournal}
+     * through reflection, for the GraalVM link-at-build-time reasons given on
+     * {@link #createSqliteJournal}: every optional class name reaches
+     * {@link #loadClass} as a parameter. In a native image the application
+     * must register the journal's constructor (and, with a key,
+     * {@code AesGcmCheckpointCipher.fromBase64} and {@code CheckpointCipher})
+     * for reflection. Any failure propagates: there is no fallback.
+     */
+    private static EffectJournal createPostgresJournal(javax.sql.DataSource dataSource, int maxRuns, int maxEffects,
+                                                       String encryptionKey) {
+        try {
+            var journalClass = loadClass("org.atmosphere.checkpoint.postgres.PostgresEffectJournal");
+            var cipherInterface = loadClass("org.atmosphere.checkpoint.CheckpointCipher");
+            Object cipher = null;
+            if (encryptionKey != null) {
+                cipher = loadClass("org.atmosphere.checkpoint.AesGcmCheckpointCipher")
+                        .getMethod("fromBase64", String.class).invoke(null, encryptionKey);
+            }
+            var constructor = journalClass.getConstructor(
+                    javax.sql.DataSource.class, int.class, int.class, cipherInterface);
+            // A null cipher is the journal's plaintext default, with its startup WARN.
+            return (EffectJournal) constructor.newInstance(dataSource, maxRuns, maxEffects, cipher);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            if (e.getCause() instanceof RuntimeException re) {
+                throw re;
+            }
+            throw new IllegalStateException("Failed to open the PostgreSQL effect journal", e.getCause());
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(
+                    "PostgresEffectJournal unavailable despite atmosphere-checkpoint-postgres on the classpath", e);
+        }
     }
 
     /** The configured journal key, or {@code null} when unset or blank. */
