@@ -84,7 +84,7 @@ describe('Observability percentiles on the actuator format', () => {
     { tag: 'model', values: ['demo'] },
     { tag: 'provider', values: ['ollama'] },
   ]
-  const phis = { '0.5': 0.82, '0.9': 1.42, '0.95': 1.54, '0.99': 2.39 }
+  const phis = { '0.5': 0.82, '0.9': 1.42, '0.95': 1.54, '0.99': 1.57 }
 
   function routes(perPhiTags: Array<{ tag: string; values: string[] }>) {
     const r: Record<string, unknown> = {
@@ -126,9 +126,22 @@ describe('Observability percentiles on the actuator format', () => {
     expect(headers).not.toContain('percentile')
 
     const cells = panel.findAll('tbody td').map(td => td.text())
-    expect(cells.slice(5)).toEqual(['820 ms', '1.42 s', '1.54 s', '2.39 s'])
+    expect(cells.slice(5)).toEqual(['820 ms', '1.42 s', '1.54 s', '1.57 s'])
     expect(cells).toContain('1.59 s')
     expect(cells).not.toContain('6.17 s')
+    wrapper.unmount()
+  })
+
+  it('never shows a percentile estimate above the max it was drawn from', async () => {
+    // Micrometer's histogram estimate can land a bucket above the largest
+    // sample: rag-chat reported p90/p95/p99 = 3.288 s against MAX = 3.259 s.
+    const r = routes(oneModel)
+    r[phiUrl('0.99')] = gauge(1.62, oneModel)
+    const wrapper = await mountActuator(r)
+    const panel = wrapper.get(`[data-testid="meter-${timer}"]`)
+    const cells = panel.findAll('tbody td').map(td => td.text())
+    expect(cells.slice(5)).toEqual(['820 ms', '1.42 s', '1.54 s', '1.59 s'])
+    expect(cells).not.toContain('1.62 s')
     wrapper.unmount()
   })
 

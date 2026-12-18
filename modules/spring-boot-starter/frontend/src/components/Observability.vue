@@ -235,9 +235,18 @@ function quantileColumns(rows: PanelRow[]): string[] {
   return [...labels].sort((a, b) => a.localeCompare(b))
 }
 
+/**
+ * The percentile shown for a row, never above the row's max. Micrometer's
+ * client-side percentiles are estimates from a bucketed histogram and can land
+ * a bucket above the largest sample recorded, while no percentile of a set
+ * exceeds its maximum; both decay over the same window, so a positive max caps
+ * the estimate.
+ */
 function quantileValue(stats: MeterStats, label: string): number | undefined {
   const entry = Object.entries(stats.quantiles ?? {}).find(([k]) => quantileLabel(k) === label)
-  return entry?.[1]
+  const value = entry?.[1]
+  if (typeof value !== 'number') return value
+  return typeof stats.max === 'number' && stats.max > 0 ? Math.min(value, stats.max) : value
 }
 
 /** Timers and summaries carry max/count columns alongside their mean. */
