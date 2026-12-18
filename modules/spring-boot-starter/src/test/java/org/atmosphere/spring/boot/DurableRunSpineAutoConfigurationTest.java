@@ -344,6 +344,54 @@ class DurableRunSpineAutoConfigurationTest {
     }
 
     @Test
+    void aPostgresJournalWithNoDataSourceFailsStartupRatherThanFallingBack() {
+        contextRunner
+                .withPropertyValues(
+                        "atmosphere.durable-runs.enabled=true",
+                        "atmosphere.durable-runs.journal=postgres")
+                .run(context -> {
+                    assertThat(context.getStartupFailure())
+                            .as("a node with no shared database must not run on a journal of its own")
+                            .isNotNull();
+                    assertThat(failureMessages(context.getStartupFailure())).contains("has no DataSource bean");
+                });
+    }
+
+    @Test
+    void aPostgresJournalWhoseDatabaseCannotBeReachedFailsStartupRatherThanFallingBack(@TempDir Path tmp) {
+        javax.sql.DataSource unreachable = (javax.sql.DataSource) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[]{javax.sql.DataSource.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "toString" -> "unreachable DataSource";
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    case "equals" -> proxy == args[0];
+                    default -> throw new java.sql.SQLException("database unreachable");
+                });
+        contextRunner
+                .withBean(javax.sql.DataSource.class, () -> unreachable)
+                .withPropertyValues(
+                        "atmosphere.durable-runs.enabled=true",
+                        "atmosphere.durable-runs.journal=postgres",
+                        "atmosphere.durable-runs.path=" + tmp.resolve("node.db"))
+                .run(context -> {
+                    assertThat(context.getStartupFailure())
+                            .as("an unreachable shared journal must not fall back to an in-memory one")
+                            .isNotNull();
+                    assertThat(failureMessages(context.getStartupFailure()))
+                            .contains("PostgreSQL effect journal")
+                            .contains("database unreachable");
+                });
+    }
+
+    private static String failureMessages(Throwable failure) {
+        var messages = new StringBuilder();
+        for (Throwable t = failure; t != null; t = t.getCause()) {
+            messages.append(t.getMessage()).append('\n');
+        }
+        return messages.toString();
+    }
+
+    @Test
     void anEncryptedJournalFileWithoutAKeyFailsStartupRatherThanFallingBack(@TempDir Path tmp) {
         var db = tmp.resolve("was-sealed.db");
         var key = new byte[32];

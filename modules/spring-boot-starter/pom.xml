@@ -177,6 +177,14 @@
             <optional>true</optional>
         </dependency>
 
+        <!-- atmosphere.durable-runs.journal=postgres: the effect journal the nodes share. -->
+        <dependency>
+            <groupId>org.atmosphere</groupId>
+            <artifactId>atmosphere-checkpoint-postgres</artifactId>
+            <version>${project.version}</version>
+            <optional>true</optional>
+        </dependency>
+
         <dependency>
             <groupId>org.atmosphere</groupId>
             <artifactId>atmosphere-interactions</artifactId>

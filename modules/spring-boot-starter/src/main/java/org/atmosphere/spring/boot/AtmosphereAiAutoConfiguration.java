@@ -1226,13 +1226,18 @@ public class AtmosphereAiAutoConfiguration {
      * {@link OnDurableRunsEnabled}. Off by default — turning it on is the
      * operator's explicit opt-in (Correctness Invariant #6). The journal is
      * resolved as: a user-supplied {@link org.atmosphere.ai.resume.EffectJournal}
-     * bean, else the bundled crash-durable SQLite store when the optional
-     * {@code atmosphere-checkpoint} module is present, else the in-memory journal
-     * with a NOT-crash-durable warning (Correctness Invariant #5). The bundled
-     * SQLite journal encrypts its payloads with a user {@code CheckpointCipher}
-     * bean, else with {@code atmosphere.durable-runs.encryption-key}, else stores
-     * them in clear with a startup WARN; a malformed key, or several cipher beans
-     * without a primary, fail startup. The spine is
+     * bean, else, with {@code atmosphere.durable-runs.journal=postgres}, the
+     * PostgreSQL journal of {@code atmosphere-checkpoint-postgres} over the
+     * application's {@code DataSource} bean, shared by every node of the
+     * application (a missing module or {@code DataSource}, or a journal that
+     * fails to open, fails startup), else the bundled crash-durable SQLite store
+     * when the optional {@code atmosphere-checkpoint} module is present, else the
+     * in-memory journal with a NOT-crash-durable warning (Correctness Invariant
+     * #5). The bundled SQLite and PostgreSQL journals encrypt their payloads with
+     * a user {@code CheckpointCipher} bean, else with
+     * {@code atmosphere.durable-runs.encryption-key}, else store them in clear
+     * with a startup WARN; a malformed key, or several cipher beans without a
+     * primary, fail startup. The spine is
      * uninstalled and a journal this installer created is closed on shutdown
      * (Ownership, Correctness Invariant #1).
      */
@@ -1302,9 +1307,10 @@ public class AtmosphereAiAutoConfiguration {
         // Non-null only when this installer created the journal — so destroy()
         // closes a journal we own but never a user-supplied bean (Invariant #1).
         private org.atmosphere.ai.resume.EffectJournal ownedJournal;
-        // Set when the bundled SQLite journal opened, so the approval-expiry
-        // backstop can put its timer store beside it (registre#26).
-        private String sqliteJournalPath;
+        // Set when the bundled SQLite or PostgreSQL journal opened: the path the
+        // durable timers' SQLite store is put beside (<path>.timers), for the
+        // approval-expiry backstop (registre#26) and the park timers.
+        private String timersBasePath;
         // The timer service + store the expiry factory created; closed on
         // shutdown (Invariant #1).
         private DurableApprovalExpiryFactory.Handle expiryHandle;
@@ -1365,15 +1371,15 @@ public class AtmosphereAiAutoConfiguration {
             var spineConfig = new org.atmosphere.ai.resume.DurableRunConfig(
                     true, config.getLeaseTtl(), config.isRetainOnSuccess());
             var owner = "atmosphere-" + java.util.UUID.randomUUID();
-            if (sqliteJournalPath != null) {
+            if (timersBasePath != null) {
                 // Restart-surviving approval expiry (registre#26): durable
                 // timers beside the crash-durable journal auto-fail approvals
                 // whose deadline passed while the process was down. The same
                 // timers wake the runs parked on a human's question.
                 try {
-                    expiryHandle = DurableApprovalExpiryFactory.start(sqliteJournalPath, journal);
+                    expiryHandle = DurableApprovalExpiryFactory.start(timersBasePath, journal);
                     logger.info("Durable approval-expiry backstop armed (timers={}.timers)",
-                            sqliteJournalPath);
+                            timersBasePath);
                 } catch (RuntimeException e) {
                     logger.warn("Durable timers could not start ({}); approvals expire only via the live "
                             + "await deadline and no run parks on a human's question", e.toString());
@@ -1386,14 +1392,15 @@ public class AtmosphereAiAutoConfiguration {
             var durableRuns = org.atmosphere.ai.resume.DurableRuns.of(framework.getAtmosphereConfig());
             durableRuns.install(installedSpine);
             if (expiryHandle != null) {
-                // Only beside the bundled SQLite journal, whose timers started: a
-                // run whose question outlives its turn parks instead of holding
-                // a thread (atmosphere.ai.human.max-parked-runs=0 turns it off).
+                // Only beside the bundled SQLite or PostgreSQL journal, whose
+                // timers started: a run whose question outlives its turn parks
+                // instead of holding a thread (atmosphere.ai.human.max-parked-runs=0
+                // turns it off).
                 durableRuns.installParkTimers(expiryHandle.parkTimers());
                 installedParkTimers = expiryHandle.parkTimers();
                 logger.info("Durable runs park on a human's question that outlives its turn "
                         + "(timers={}.timers; atmosphere.ai.human.max-parked-runs bounds them, 0 turns "
-                        + "parking off)", sqliteJournalPath);
+                        + "parking off)", timersBasePath);
             }
             if (journal.durable()) {
                 logger.info("Durable agent runs enabled (journal={}, crash-durable, retainOnSuccess={})",
@@ -1408,6 +1415,9 @@ public class AtmosphereAiAutoConfiguration {
         private org.atmosphere.ai.resume.EffectJournal resolveBundledJournal() {
             var maxRuns = config.getMaxRuns();
             var maxEffects = config.getMaxEffectsPerRun();
+            if ("postgres".equalsIgnoreCase(config.getJournal())) {
+                return resolvePostgresJournal(maxRuns, maxEffects);
+            }
             var wantsSqlite = "sqlite".equalsIgnoreCase(config.getJournal());
             var sqlitePresent = org.springframework.util.ClassUtils.isPresent(
                     "org.atmosphere.checkpoint.SqliteEffectJournal", getClass().getClassLoader());
@@ -1421,7 +1431,7 @@ public class AtmosphereAiAutoConfiguration {
                 var cipher = SqliteEffectJournalFactory.resolveCipher(config.getEncryptionKey(), beanFactory);
                 try {
                     var journal = SqliteEffectJournalFactory.create(path, maxRuns, maxEffects, cipher);
-                    sqliteJournalPath = path;
+                    timersBasePath = path;
                     return journal;
                 } catch (RuntimeException e) {
                     if (SqliteEffectJournalFactory.isCipherRequired(e)) {
@@ -1441,9 +1451,43 @@ public class AtmosphereAiAutoConfiguration {
             }
             if (hasEncryptionKey()) {
                 logger.warn("atmosphere.durable-runs.encryption-key is set but the journal is in-memory; "
-                        + "the key applies to the bundled SQLite journal only");
+                        + "the key applies to the bundled SQLite and PostgreSQL journals only");
             }
             return new org.atmosphere.ai.resume.InMemoryEffectJournal(maxRuns, maxEffects);
+        }
+
+        /**
+         * The PostgreSQL journal over the application's {@code DataSource}
+         * bean, encrypted as the SQLite journal is. Never falls back: a node of
+         * a cluster quietly keeping its runs in memory, or in a file of its
+         * own, would break the runs the other nodes share, so a missing module
+         * or {@code DataSource}, or a journal that fails to open, fails startup.
+         * The journal does not own the {@code DataSource} and never closes it;
+         * the durable timers of this node live beside
+         * {@code atmosphere.durable-runs.path}.
+         */
+        private org.atmosphere.ai.resume.EffectJournal resolvePostgresJournal(int maxRuns, int maxEffects) {
+            var classLoader = getClass().getClassLoader();
+            if (!org.springframework.util.ClassUtils.isPresent(
+                    "org.atmosphere.checkpoint.postgres.PostgresEffectJournal", classLoader)) {
+                throw new IllegalStateException("atmosphere.durable-runs.journal=postgres but the "
+                        + "atmosphere-checkpoint-postgres module is not on the classpath: add it, with a JDBC "
+                        + "driver and a DataSource, or choose journal=sqlite");
+            }
+            var dataSource = beanFactory != null
+                    ? beanFactory.getBeanProvider(javax.sql.DataSource.class).getIfAvailable()
+                    : null;
+            if (dataSource == null) {
+                throw new IllegalStateException("atmosphere.durable-runs.journal=postgres but the application "
+                        + "has no DataSource bean: configure one (spring.datasource.*) for the database the nodes "
+                        + "share");
+            }
+            requireWellFormedEncryptionKey();
+            var cipher = SqliteEffectJournalFactory.resolveCipher(config.getEncryptionKey(), beanFactory);
+            var journal = PostgresEffectJournalFactory.create(dataSource, maxRuns, maxEffects, cipher);
+            timersBasePath = config.getPath().replace(
+                    "${java.io.tmpdir}", System.getProperty("java.io.tmpdir"));
+            return journal;
         }
 
         private boolean hasEncryptionKey() {
