@@ -154,6 +154,11 @@ final class DispatchDecorators {
      *                           it the turn's {@link ModelTurnMemo} once taken
      *                           ({@link #bindTurn}), so a resume does not write
      *                           the turn to the memory a second time
+     * @param metricsLayer       the metrics layer, or {@code null} when none was
+     *                           applied; when no tracing session meters the turn,
+     *                           a caller that cancels the call and writes its
+     *                           cancelled terminal under this layer MUST end it
+     *                           with {@link MetricsCapturingSession#cancelled}
      */
     record Composed(
             StreamingSession target,
@@ -162,7 +167,8 @@ final class DispatchDecorators {
             String confidenceCueText,
             List<String> layers,
             LineageCapturingSession lineage,
-            MemoryCapturingSession memory) {
+            MemoryCapturingSession memory,
+            MetricsCapturingSession metricsLayer) {
 
         /**
          * Bind the durable model turn this chain dispatches to its memory
@@ -221,14 +227,16 @@ final class DispatchDecorators {
             layers.add("lineage");
         }
 
+        MetricsCapturingSession metricsLayer = null;
         if (spec.metrics() != AiMetrics.NOOP) {
             // An @Prompt turn's TracingCapturingSession, under the turn's
             // AiStreamingSession, already counts the prompt and times it;
             // this layer then feeds only the per-call meters (tokens, cost,
             // tool calls), so the turn is counted once.
-            target = new MetricsCapturingSession(target, spec.metrics(),
+            metricsLayer = new MetricsCapturingSession(target, spec.metrics(),
                     spec.metricsModel(), spec.runtimeName(),
                     TracingCapturingSession.under(base).isPresent());
+            target = metricsLayer;
             layers.add("metrics");
         }
 
@@ -285,6 +293,6 @@ final class DispatchDecorators {
         }
 
         return new Composed(target, budgetSession, structuredSchemaText,
-                confidenceCueText, List.copyOf(layers), lineage, memory);
+                confidenceCueText, List.copyOf(layers), lineage, memory, metricsLayer);
     }
 }

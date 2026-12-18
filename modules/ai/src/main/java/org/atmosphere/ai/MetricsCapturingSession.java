@@ -208,6 +208,22 @@ class MetricsCapturingSession extends DelegatingStreamingSession {
         delegate.error(t);
     }
 
+    /**
+     * End the dispatch on the meters as cancelled: one error of the cancel's
+     * type, as the {@code @Prompt} turn's cancelled terminal counts, unless a
+     * terminal already ended it. The cancelled terminal itself is written
+     * under this layer by the caller that cancelled, and a terminal the
+     * runtime sends after the cancel is then not counted. Nothing is written
+     * to the session.
+     *
+     * @param reason why the call was cut short
+     */
+    void cancelled(RunCancelledException.Reason reason) {
+        if (!turnMeteredBelow && ended.compareAndSet(false, true)) {
+            metrics.recordError(model, classifyError(new RunCancelledException(reason)));
+        }
+    }
+
     @Override
     public void emit(AiEvent event) {
         if (event instanceof AiEvent.TextDelta) {

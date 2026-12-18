@@ -312,6 +312,43 @@ class MetricsCapturingSessionTest {
         assertFalse(session.isClosed());
     }
 
+    @Test
+    void aCancelEndsTheDispatchOnceAndTheLaterTerminalIsNotCounted() {
+        var metrics = mockMetrics();
+        var delegate = mockDelegate();
+        var session = new MetricsCapturingSession(delegate, metrics, "gpt-4");
+
+        session.cancelled(RunCancelledException.Reason.CALLER);
+        session.cancelled(RunCancelledException.Reason.CALLER);
+        session.complete();
+
+        verify(metrics, Mockito.times(1)).recordError(eq("gpt-4"), any());
+        verify(metrics, never()).recordLatency(any(), any(), any());
+        verify(delegate).complete();
+    }
+
+    @Test
+    void aCancelAfterTheDispatchEndedCountsNothing() {
+        var metrics = mockMetrics();
+        var session = new MetricsCapturingSession(mockDelegate(), metrics, "gpt-4");
+
+        session.complete();
+        session.cancelled(RunCancelledException.Reason.CALLER);
+
+        verify(metrics, Mockito.times(1)).recordLatency(eq("gpt-4"), any(), any());
+        verify(metrics, never()).recordError(any(), any());
+    }
+
+    @Test
+    void aCancelLeavesATurnMeteredBelowToItsTracingSession() {
+        var metrics = mockMetrics();
+        var session = new MetricsCapturingSession(mockDelegate(), metrics, "gpt-4", "runtime", true);
+
+        session.cancelled(RunCancelledException.Reason.CALLER);
+
+        verify(metrics, never()).recordError(any(), any());
+    }
+
     // Cost + tool meters (the Tier-1 "cost is not observable" P1) ----------
 
     @Test

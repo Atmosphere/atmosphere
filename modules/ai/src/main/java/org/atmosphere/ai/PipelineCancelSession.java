@@ -25,11 +25,19 @@ import java.util.concurrent.atomic.AtomicReference;
  * runtime bridge sends on a caller-initiated cancel, or an error of its own —
  * reaches the caller's session as the {@link RunCancelledException} of that
  * reason, and no terminal follows it.
+ *
+ * <p>That terminal is written under the dispatch's {@link MetricsCapturingSession},
+ * which would otherwise meter the runtime's {@code complete} as an answered
+ * prompt, or nothing when the runtime sends no terminal; {@link #cancel} ends
+ * that layer as cancelled instead, so a cancelled pipeline call counts one
+ * error, as a cancelled {@code @Prompt} turn does.</p>
  */
 final class PipelineCancelSession extends DelegatingStreamingSession {
 
     private final AtomicReference<RunCancelledException.Reason> pending = new AtomicReference<>();
     private final AtomicBoolean cancelledSent = new AtomicBoolean();
+    /** The dispatch's metrics layer, ended by {@link #cancel}; {@code null} when none. */
+    private volatile MetricsCapturingSession meter;
 
     PipelineCancelSession(StreamingSession delegate) {
         super(delegate);
@@ -40,9 +48,28 @@ final class PipelineCancelSession extends DelegatingStreamingSession {
         return delegate;
     }
 
-    /** Mark the run cut short; the first later terminal becomes the cancelled one. */
+    /**
+     * The metrics layer of the call this session ends, which {@link #cancel}
+     * ends as cancelled.
+     *
+     * @param meter the dispatch's metrics layer, or {@code null} when none
+     */
+    void meteredBy(MetricsCapturingSession meter) {
+        this.meter = meter;
+    }
+
+    /**
+     * Mark the run cut short; the first later terminal becomes the cancelled
+     * one, and the metrics layer counts the call as cancelled unless a
+     * terminal already ended it there.
+     */
     void cancel(RunCancelledException.Reason reason) {
-        pending.compareAndSet(null, reason);
+        if (pending.compareAndSet(null, reason)) {
+            var layer = meter;
+            if (layer != null) {
+                layer.cancelled(reason);
+            }
+        }
     }
 
     /**

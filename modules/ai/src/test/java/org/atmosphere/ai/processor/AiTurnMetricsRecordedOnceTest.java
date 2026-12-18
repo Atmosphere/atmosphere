@@ -30,6 +30,7 @@ import org.atmosphere.ai.AiStreamingSession;
 import org.atmosphere.ai.CollectingSession;
 import org.atmosphere.ai.ExecutionHandle;
 import org.atmosphere.ai.MicrometerAiMetrics;
+import org.atmosphere.ai.RunCancelledException;
 import org.atmosphere.ai.StreamingSession;
 import org.atmosphere.ai.TokenUsage;
 import org.atmosphere.ai.annotation.AiEndpoint;
@@ -208,6 +209,52 @@ class AiTurnMetricsRecordedOnceTest {
         assertEquals(0.0, counterSum("atmosphere.ai.prompts.total"));
     }
 
+    @Test
+    void aCancelledPipelineTurnTheRuntimeCompletesIsCountedAsTheEndpointCountsIt() throws Exception {
+        // The runtime completes its session when cancelled, as the runtime
+        // bridges do: that complete must not be metered as an answered prompt.
+        var runtime = new CompletingOnCancelRuntime();
+        var client = runCancelledPipelineTurn(runtime, runtime.inFlight);
+
+        assertCancelledTurnMetered(client);
+    }
+
+    @Test
+    void aCancelledPipelineTurnTheRuntimeEndsSilentlyIsCountedAsTheEndpointCountsIt() throws Exception {
+        // The runtime sends no terminal on cancel: the pipeline ends the run
+        // with the cancelled terminal itself, and the turn is still metered.
+        var runtime = new SilentOnCancelRuntime();
+        var client = runCancelledPipelineTurn(runtime, runtime.inFlight);
+
+        assertCancelledTurnMetered(client);
+    }
+
+    /** Run a pipeline turn and cancel it as its caller does, by interrupting the dispatching thread. */
+    private CollectingSession runCancelledPipelineTurn(AgentRuntime runtime, CountDownLatch inFlight)
+            throws Exception {
+        var pipeline = new AiPipeline(runtime, "system", null,
+                null, null, List.of(), List.of(), metrics);
+        var client = new CollectingSession("pipeline-cancel");
+        var caller = Thread.startVirtualThread(() -> pipeline.execute("client-1", "hello", client));
+        assertTrue(inFlight.await(10, TimeUnit.SECONDS), "the model call must start");
+        caller.interrupt();
+        assertTrue(caller.join(java.time.Duration.ofSeconds(10)), "the cancelled turn must end");
+        return client;
+    }
+
+    /** The meters of {@link #aCancelledEndpointTurnIsCountedOnce}: the cancel is the turn's one end, an error. */
+    private void assertCancelledTurnMetered(CollectingSession client) {
+        assertTrue(client.failure() instanceof RunCancelledException,
+                "the client sees the cancelled terminal: " + client.failure());
+        var turns = counterSum("atmosphere.ai.prompts.total") + counterSum("atmosphere.ai.errors.total");
+        assertEquals(1.0, turns, "one cancelled turn, one end on the meters: prompts="
+                + counterSum("atmosphere.ai.prompts.total") + " errors=" + errorTags());
+        assertEquals(1.0, counterSum("atmosphere.ai.errors.total"),
+                "the cancel is counted as the turn's error, as on @AiEndpoint: " + errorTags());
+        assertEquals(0L, timerCount("atmosphere.ai.response.duration"),
+                "a cancelled turn is not timed as answered");
+    }
+
     private void runEndpointTurn(Class<?> endpointType, AgentRuntime runtime) throws Exception {
         Method promptMethod = endpointType.getDeclaredMethod("onPrompt", String.class, StreamingSession.class);
         var endpoint = endpointType.getDeclaredConstructor().newInstance();
@@ -321,6 +368,24 @@ class AiTurnMetricsRecordedOnceTest {
         @Override
         public ExecutionHandle executeWithHandle(AgentExecutionContext context, StreamingSession session) {
             var handle = new ExecutionHandle.Settable(session::complete);
+            session.send("partial");
+            inFlight.countDown();
+            return handle;
+        }
+    }
+
+    /** Streams one text, holds the call open and sends no terminal when cancelled. */
+    static final class SilentOnCancelRuntime extends TestRuntime {
+        final CountDownLatch inFlight = new CountDownLatch(1);
+
+        @Override
+        public void execute(AgentExecutionContext context, StreamingSession session) {
+            throw new UnsupportedOperationException("dispatched through executeWithHandle");
+        }
+
+        @Override
+        public ExecutionHandle executeWithHandle(AgentExecutionContext context, StreamingSession session) {
+            var handle = new ExecutionHandle.Settable(null);
             session.send("partial");
             inFlight.countDown();
             return handle;

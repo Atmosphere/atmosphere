@@ -986,6 +986,10 @@ public class AiPipeline {
                 request,
                 ConfidenceRouting.from(baseMetadata)));
         StreamingSession target = composed.target();
+        // The cancelled terminal is written under the metrics layer: a cancel
+        // ends that layer itself, so the call is metered as the cancelled
+        // @Prompt turn is (Invariant #7).
+        cancelSession.meteredBy(composed.metricsLayer());
         var budgetSession = composed.budgetSession();
         var structuredSchemaText = composed.structuredSchemaText();
         var confidenceCueText = composed.confidenceCueText();

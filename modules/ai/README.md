@@ -3347,7 +3347,9 @@ error are recorded there, once per turn, also when the `@Prompt` method answers
 without calling the runtime. The `MetricsCapturingSession` of a `session.stream(...)`
 dispatch in that turn then records only the per-call meters (tokens, cost, tool
 calls). On `AiPipeline`, which has no tracing session, `MetricsCapturingSession`
-records all of them, once per dispatch.
+records all of them, once per dispatch. A dispatch its caller cancels counts
+one error and no answered prompt, as a cancelled `@Prompt` turn does, whether
+the runtime completes its session on the cancel or sends nothing.
 
 ```java
 var session = new TracingCapturingSession(delegate, metrics, "gpt-4");
