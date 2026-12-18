@@ -97,6 +97,17 @@
             <scope>test</scope>
         </dependency>
 
+        <!-- The cross-node park test keeps each node's park timers in a SQLite
+             store of its own (SqliteDurableTimerStore), as a deployment does:
+             atmosphere-checkpoint declares the driver optional, so it does not
+             transit. -->
+        <dependency>
+            <groupId>org.xerial</groupId>
+            <artifactId>sqlite-jdbc</artifactId>
+            <version>3.53.2.0</version>
+            <scope>test</scope>
+        </dependency>
+
         <!-- The cross-node park test runs two applications' durable runs; the
              framework needs the Servlet API, which atmosphere-ai declares provided. -->
         <dependency>
