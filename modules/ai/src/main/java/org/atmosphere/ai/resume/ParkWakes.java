@@ -96,9 +96,11 @@ import java.util.function.Consumer;
  * nodes restoring the same run at once only one drives it. A run held here
  * whose park another live node recorded since is let go of here. The
  * question of a run parked by another node is not pending here: its answer
- * is recorded on that node (relayed there by the application's
- * {@code ClusterHumanInputRelay} when the cluster relay is on), and its
- * deadline expires it there. An operator's cancel is recorded on whichever
+ * is recorded on that node (an answer sent to an AI endpoint here is
+ * relayed there by the application's {@code ClusterHumanInputRelay} when
+ * the cluster relay is on; one through an {@code AiPipeline} is not), and
+ * its deadline expires it there. An answer reaching a hold here that
+ * another live node's park superseded is not recorded here. An operator's cancel is recorded on whichever
  * node receives it.
  *
  * @since 4.0
@@ -291,7 +293,8 @@ public final class ParkWakes {
         try {
             var period = runs.ownSpine().leaseTtl().dividedBy(3);
             return period.compareTo(PRESENCE_PERIOD_MIN) < 0 ? PRESENCE_PERIOD_MIN : period;
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
+            // An Error too: the heartbeat must keep renewing until it is stopped.
             logger.warn("Node presence: the lease time could not be read ({}); renewed again shortly", e.toString());
             return PRESENCE_PERIOD_MIN;
         }
@@ -364,18 +367,18 @@ public final class ParkWakes {
         if (current == null) {
             return;
         }
+        Throwable failure = null;
         try {
             current.journal().announceNode(current.owner(), ttl);
-        } catch (RuntimeException e) {
-            logger.warn("Node {}: its presence could not be renewed in the journal ({}); the next renewal "
-                    + "tries again", current.owner(), e.toString());
-            return;
+        } catch (Throwable e) {
+            // It may have been written all the same: what follows holds either way.
+            failure = e;
         }
         boolean stopped;
         presenceLock.lock();
         try {
             stopped = !presenceOn;
-            if (!stopped && generation == presenceGeneration) {
+            if (failure == null && !stopped && generation == presenceGeneration) {
                 announced = current;
             }
         } finally {
@@ -383,7 +386,14 @@ public final class ParkWakes {
         }
         if (stopped) {
             // Stopped while this announcement was in flight: it must not outlive the stop.
-            withdraw(current);
+            withdrawSince(current, generation);
+        }
+        if (failure instanceof Error error) {
+            throw error;
+        }
+        if (failure != null) {
+            logger.warn("Node {}: its presence could not be renewed in the journal ({}); the next renewal "
+                    + "tries again", current.owner(), failure.toString());
         }
     }
 
@@ -393,17 +403,41 @@ public final class ParkWakes {
             beat.countDown();
         }
         Announced withdrawn;
+        long generation;
         presenceLock.lock();
         try {
             presenceOn = false;
-            presenceGeneration++;
+            generation = ++presenceGeneration;
             withdrawn = announced;
             announced = null;
         } finally {
             presenceLock.unlock();
         }
         if (withdrawn != null) {
-            withdraw(withdrawn);
+            withdrawSince(withdrawn, generation);
+        }
+    }
+
+    /**
+     * Withdraw {@code announced}, outside the lock, as of presence generation
+     * {@code generation}: when the presence was started again meanwhile (a
+     * stop then a start), this withdrawal may have removed what that start
+     * announced for the same node, so it is announced again.
+     */
+    private void withdrawSince(Announced announced, long generation) {
+        withdraw(announced);
+        boolean restarted;
+        presenceLock.lock();
+        try {
+            restarted = presenceOn && presenceGeneration != generation;
+            if (restarted) {
+                this.announced = null;
+            }
+        } finally {
+            presenceLock.unlock();
+        }
+        if (restarted) {
+            announce();
         }
     }
 
@@ -533,6 +567,30 @@ public final class ParkWakes {
             logger.warn("Durable run {}: answer to {} not recorded, its lease could not be claimed ({})", runId,
                     question.requestId(), e.toString());
             return HumanInputs.AnswerOutcome.BUSY;
+        }
+        if (fromParked) {
+            // Held parked here, but another node that is alive may have parked the
+            // run since (it restored it first): its question is pending there, and
+            // an answer recorded here would end it behind that node's back. Read
+            // with the lease held, which that node gave back as it parked.
+            ParkRecord.Scan now;
+            try {
+                now = ParkRecord.scan(journal.fold(runId)).orElse(null);
+            } catch (RuntimeException e) {
+                releaseLease(runId);
+                revert(runId, true);
+                logger.warn("Durable run {}: answer to {} not recorded, its journal could not be read ({})", runId,
+                        question.requestId(), e.toString());
+                return HumanInputs.AnswerOutcome.BUSY;
+            }
+            if (now != null && now.live() && parkedByAnotherLiveNode(journal, now.record(), new HashMap<>())) {
+                releaseLease(runId);
+                leaveToLiveNode(runId, question.requestId(), ParkedRuns.State.SETTLING);
+                logger.info("Durable run {}: answer to {} not recorded here, node {} holds the run", runId,
+                        question.requestId(), now.record().owner());
+                // Not pending here (any more): relayed to that node, or told the client.
+                return HumanInputs.AnswerOutcome.UNKNOWN;
+            }
         }
         boolean committed;
         try {
@@ -676,7 +734,7 @@ public final class ParkWakes {
                 // first): that node holds it. Not a failed start; the spine gave
                 // the lease back.
                 freeSlot.run();
-                leaveToLiveNode(runId, held.requestId());
+                leaveToLiveNode(runId, held.requestId(), held.state());
                 return;
             }
             if (!(outcome instanceof DurableRunSpine.ResumeOutcome.Resume resume) || resume.prompt() == null) {
@@ -882,9 +940,8 @@ public final class ParkWakes {
                 cancelTimer(runId);
                 logger.debug("Durable run {}: parked by live node {}; its timer here is dropped", runId,
                         scan.record().owner());
-            } else if (parked.finishIf(runId, ParkedRuns.State.PARKED)) {
-                leaveToLiveNode(runId, scan.record().requestId());
-            } else {
+            } else if (!leaveToLiveNode(runId, scan.record().requestId(), ParkedRuns.State.PARKED)) {
+                // Being answered, ended or driven here meanwhile: looked at again shortly.
                 retry.accept(armed);
             }
             return;
@@ -1155,9 +1212,8 @@ public final class ParkWakes {
                 if (heldHere != null) {
                     // Held parked here: its timer drives it on, unless another live
                     // node parked it since, which then holds it.
-                    if (scan != null && scan.live() && parkedByAnotherLiveNode(journal, scan.record(), liveness)
-                            && parked.finishIf(runId, ParkedRuns.State.PARKED)) {
-                        leaveToLiveNode(runId, scan.record().requestId());
+                    if (scan != null && scan.live() && parkedByAnotherLiveNode(journal, scan.record(), liveness)) {
+                        leaveToLiveNode(runId, scan.record().requestId(), ParkedRuns.State.PARKED);
                     }
                     continue;
                 }
@@ -1253,9 +1309,7 @@ public final class ParkWakes {
             // wake it there. Neither held nor armed here, so it takes no place
             // under this node's cap; a hold this node kept from before that
             // node parked it is let go of.
-            if (heldHere != null && parked.finishIf(runId, ParkedRuns.State.PARKED)) {
-                leaveToLiveNode(runId, record.requestId());
-            } else {
+            if (heldHere == null || !leaveToLiveNode(runId, record.requestId(), ParkedRuns.State.PARKED)) {
                 logger.debug("Durable run {}: parked by live node {}; left to it", runId, record.owner());
             }
             return false;
@@ -1427,7 +1481,9 @@ public final class ParkWakes {
             if (parkedByAnotherLiveNode(journal, now.record(), new HashMap<>())) {
                 // Parked by another node that is alive: that node ends it, or wakes it.
                 releaseLease(runId);
-                leaveToLiveNode(runId, now.record().requestId());
+                // This node's own wake held it, as it was (a fire of its timer holds nothing).
+                leaveToLiveNode(runId, now.record().requestId(),
+                        held ? runs.parkedRuns().state(runId).orElse(null) : null);
                 return;
             }
             scan = now;
@@ -1497,23 +1553,59 @@ public final class ParkWakes {
         }
     }
 
+    /** The end a client following a run here sees once another live node holds it. */
+    static final String HANDED_OVER = "The run is held by another node now; reconnect to follow it there";
+
     /**
      * Let go of what this node keeps for {@code runId}, parked by another
-     * node that is alive, which holds it: its timer here is cancelled, its
-     * question ({@code requestId}) is no longer pending here, so an answer
-     * reaching this node is not recorded here, its hold, and its place under
-     * the cap, go, and its endpoint drops what it kept. The run is not
-     * ended: it goes on on that node.
+     * node that is alive, which holds it: its hold here ({@code heldAs}, its
+     * state as this node holds it, or {@code null} when it is not held here),
+     * only while it is still held so (a hold taken since is left to what took
+     * it); its timer here; its question ({@code requestId}), no longer pending
+     * here, so an answer reaching this node is not recorded here; its run's
+     * registration, given up (not kept as a finished run, so a later restore
+     * here registers it again and is not taken for a live drive), its replay
+     * ended for the clients following it here ({@link #HANDED_OVER}); and what
+     * its endpoint kept. The run is not ended: it goes on on
+     * that node.
+     *
+     * @return whether this node let go of it; {@code false} when it is held
+     *         here otherwise since
      */
-    private void leaveToLiveNode(String runId, String requestId) {
+    private boolean leaveToLiveNode(String runId, String requestId, ParkedRuns.State heldAs) {
+        var parked = runs.parkedRuns();
+        if (heldAs != null ? !parked.finishIf(runId, heldAs) : parked.holds(runId)) {
+            // Held here again since (a pass that found that node gone): that hold decides.
+            if (heldAs == null) {
+                cancelTimer(runId);
+            }
+            logger.debug("Durable run {}: held here again since; not let go of", runId);
+            return false;
+        }
         cancelTimer(runId);
         var inputs = settling.get();
         if (inputs != null && requestId != null) {
             inputs.dropParked(requestId);
         }
-        runs.parkedRuns().finish(runId);
         failedStarts.remove(runId);
         unarmed.remove(runId);
+        if (config != null) {
+            try {
+                var registry = RunRegistries.of(config);
+                registry.lookup(runId).ifPresent(handle -> {
+                    // Given up, not kept as a finished run: the id stays free, so a
+                    // restore here once that node is gone registers the run again.
+                    if (registry.release(handle)) {
+                        handle.replayBuffer().parkedOn(null);
+                        handle.replayBuffer().terminate("error", HANDED_OVER);
+                        handle.executionHandle().cancel();
+                    }
+                });
+            } catch (RuntimeException e) {
+                logger.warn("Durable run {}: its registration here could not be ended ({})", runId, e.toString(),
+                        e);
+            }
+        }
         for (var driver : drivers.values()) {
             try {
                 driver.forget(runId);
@@ -1522,6 +1614,7 @@ public final class ParkWakes {
             }
         }
         logger.info("Durable run {}: parked by another live node, which holds it; let go of here", runId);
+        return true;
     }
 
     /** A held run whose wake failed to start too often: finished as failed. */

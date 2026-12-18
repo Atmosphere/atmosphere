@@ -534,6 +534,81 @@ class ParkNodePresenceTest {
     }
 
     @Test
+    void aWithdrawalLandingAfterTheTimersStartedAgainLeavesTheNodePresent() throws Exception {
+        var withdrawing = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var journal = new SharedJournal() {
+            final java.util.concurrent.atomic.AtomicBoolean first = new java.util.concurrent.atomic.AtomicBoolean(true);
+
+            @Override
+            public void withdrawNode(String owner) {
+                if (first.compareAndSet(true, false)) {
+                    withdrawing.countDown();
+                    try {
+                        release.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                super.withdrawNode(owner);
+            }
+        };
+        var timers = new Timers();
+        var runs = runs(journal, timers, new Driver(), Duration.ofMinutes(1));
+        assertTrue(journal.isNodeAlive(SELF));
+
+        // The park timers stop, their withdrawal slow; they start again meanwhile.
+        var stop = Thread.ofVirtual().start(() -> runs.uninstallParkTimers(timers));
+        assertTrue(withdrawing.await(10, java.util.concurrent.TimeUnit.SECONDS));
+        var again = new Timers();
+        runs.installParkTimers(again);
+        release.countDown();
+        stop.join(Duration.ofSeconds(10));
+
+        await(() -> journal.isNodeAlive(SELF), "present again: " + journal.presence);
+        assertTrue(journal.isNodeAlive(SELF), "the stale withdrawal does not remove the restarted presence: "
+                + journal.presence);
+        assertTrue(runs.uninstallParkTimers(again));
+        assertFalse(journal.isNodeAlive(SELF));
+    }
+
+    @Test
+    void aRenewalThatFailsOnceWrittenAfterTheStopIsWithdrawnAgain() throws Exception {
+        var block = new java.util.concurrent.CountDownLatch(1);
+        var blocked = new java.util.concurrent.CountDownLatch(1);
+        var journal = new SharedJournal() {
+            final java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+
+            @Override
+            public void announceNode(String owner, Duration ttl) {
+                if (calls.incrementAndGet() == 2) {
+                    blocked.countDown();
+                    try {
+                        block.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    // Written, then the call fails all the same (its commit acknowledgement lost).
+                    super.announceNode(owner, ttl);
+                    throw new IllegalStateException("connection reset");
+                }
+                super.announceNode(owner, ttl);
+            }
+        };
+        var timers = new Timers();
+        var runs = runs(journal, timers, new Driver(), Duration.ofMillis(600));
+        assertTrue(blocked.await(10, java.util.concurrent.TimeUnit.SECONDS), "a renewal blocks in the journal");
+
+        assertTrue(runs.uninstallParkTimers(timers));
+        assertFalse(journal.isNodeAlive(SELF), "withdrawn");
+        block.countDown();
+
+        await(() -> journal.presence.get(journal.presence.size() - 1).equals("withdraw:" + SELF),
+                "the failed renewal that landed after the stop is withdrawn again: " + journal.presence);
+        assertFalse(journal.isNodeAlive(SELF));
+    }
+
+    @Test
     void aLeaseThatCannotBeGivenBackOnADroppedWakeIsNotAFailedStart() throws Exception {
         var journal = new SharedJournal() {
             @Override
