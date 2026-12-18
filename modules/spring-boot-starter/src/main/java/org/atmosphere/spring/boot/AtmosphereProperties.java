@@ -1698,13 +1698,17 @@ public class AtmosphereProperties {
          * {@code postgres} (crash-durable, shared by every node of the application:
          * needs {@code atmosphere-checkpoint-postgres}, a JDBC driver and a
          * {@code DataSource} bean, and fails startup without them) or {@code memory}.
+         * Read ignoring case; any other value fails startup rather than running
+         * on the in-memory journal.
          */
         private String journal = "sqlite";
 
         /**
          * SQLite database file path for the {@code sqlite} journal. With
          * {@code postgres}, the node's durable timers (approval expiry, park
-         * timers) are kept beside it, in {@code <path>.timers}.
+         * timers) are kept beside it, in {@code <path>.timers}: a file of this
+         * node's own, so the path must be on local disk and differ from every
+         * other node's (two nodes sharing it would fire each other's timers).
          */
         private String path = "${java.io.tmpdir}/atmosphere-runs.db";
 

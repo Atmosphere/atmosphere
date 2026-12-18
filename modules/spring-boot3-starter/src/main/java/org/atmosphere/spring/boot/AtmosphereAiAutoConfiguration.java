@@ -1121,7 +1121,15 @@ public class AtmosphereAiAutoConfiguration {
     /** Builds the journal, installs the spine, and tears both down symmetrically. */
     static final class DurableRunSpineInstaller
             implements org.springframework.beans.factory.SmartInitializingSingleton,
-                       org.springframework.beans.factory.DisposableBean {
+                       org.springframework.beans.factory.DisposableBean,
+                       org.springframework.beans.factory.BeanNameAware {
+
+        /** The values of {@code atmosphere.durable-runs.journal}, compared ignoring case. */
+        static final java.util.Set<String> JOURNALS = java.util.Set.of("sqlite", "postgres", "memory");
+
+        // This installer's bean name: the DataSource of journal=postgres is made
+        // to outlive it, so destroy() still reaches the database.
+        private String beanName;
 
         private final AtmosphereProperties.DurableRunsProperties config;
         private final org.springframework.beans.factory.ObjectProvider<
@@ -1162,6 +1170,11 @@ public class AtmosphereAiAutoConfiguration {
             this.journalProvider = journalProvider;
             this.framework = framework;
             this.beanFactory = beanFactory;
+        }
+
+        @Override
+        public void setBeanName(String name) {
+            this.beanName = name;
         }
 
         @Override
@@ -1237,7 +1250,14 @@ public class AtmosphereAiAutoConfiguration {
         private org.atmosphere.ai.resume.EffectJournal resolveBundledJournal() {
             var maxRuns = config.getMaxRuns();
             var maxEffects = config.getMaxEffectsPerRun();
-            if ("postgres".equalsIgnoreCase(config.getJournal())) {
+            var journalName = config.getJournal();
+            if (journalName == null || !JOURNALS.contains(journalName.toLowerCase(java.util.Locale.ROOT))) {
+                // A mistyped backend must not run the application on the
+                // in-memory journal, which survives nothing.
+                throw new IllegalStateException("atmosphere.durable-runs.journal=" + journalName
+                        + " is not a journal backend: use sqlite, postgres or memory");
+            }
+            if ("postgres".equalsIgnoreCase(journalName)) {
                 return resolvePostgresJournal(maxRuns, maxEffects);
             }
             var wantsSqlite = "sqlite".equalsIgnoreCase(config.getJournal());
@@ -1304,12 +1324,35 @@ public class AtmosphereAiAutoConfiguration {
                         + "has no DataSource bean: configure one (spring.datasource.*) for the database the nodes "
                         + "share");
             }
+            outlivedBy(dataSource);
             requireWellFormedEncryptionKey();
             var cipher = SqliteEffectJournalFactory.resolveCipher(config.getEncryptionKey(), beanFactory);
             var journal = PostgresEffectJournalFactory.create(dataSource, maxRuns, maxEffects, cipher);
             timersBasePath = config.getPath().replace(
                     "${java.io.tmpdir}", System.getProperty("java.io.tmpdir"));
             return journal;
+        }
+
+        /**
+         * Makes the {@code DataSource} bean the journal uses outlive this
+         * installer: Spring destroys this installer, which withdraws the
+         * node's presence and lets its drives' leases go through the journal,
+         * before it closes the pool. The installer reads the {@code DataSource}
+         * at run time, not as a constructor argument, so without this a pool
+         * created after it (a lazy one) would be destroyed first.
+         */
+        private void outlivedBy(javax.sql.DataSource dataSource) {
+            if (beanName == null || !(beanFactory
+                    instanceof org.springframework.beans.factory.config.ConfigurableListableBeanFactory factory)) {
+                return;
+            }
+            // Only singletons already created: looking a bean up by name would
+            // create a lazy or prototype DataSource, a pool nobody closes.
+            for (var name : factory.getBeanNamesForType(javax.sql.DataSource.class, false, false)) {
+                if (factory.containsSingleton(name) && factory.getSingleton(name) == dataSource) {
+                    factory.registerDependentBean(name, beanName);
+                }
+            }
         }
 
         private boolean hasEncryptionKey() {

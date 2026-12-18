@@ -385,6 +385,37 @@ class DurableRunSpineAutoConfigurationTest {
                 });
     }
 
+    @Test
+    void aMistypedJournalFailsStartupRatherThanRunningInMemory(@TempDir Path tmp) {
+        contextRunner
+                .withPropertyValues(
+                        "atmosphere.durable-runs.enabled=true",
+                        "atmosphere.durable-runs.journal=postgresql",
+                        "atmosphere.durable-runs.path=" + tmp.resolve("node.db"))
+                .run(context -> {
+                    assertThat(context.getStartupFailure())
+                            .as("a backend name the starter does not know must not fall back to the in-memory "
+                                    + "journal, which survives nothing")
+                            .isNotNull();
+                    assertThat(failureMessages(context.getStartupFailure()))
+                            .contains("atmosphere.durable-runs.journal=postgresql")
+                            .contains("sqlite, postgres or memory");
+                });
+    }
+
+    @Test
+    void theJournalNameIsReadIgnoringCase() {
+        contextRunner
+                .withPropertyValues(
+                        "atmosphere.durable-runs.enabled=true",
+                        "atmosphere.durable-runs.journal=MEMORY")
+                .run(context -> {
+                    assertThat(context.getStartupFailure()).isNull();
+                    assertThat(context.getBean(AtmosphereAiAutoConfiguration.DurableRunSpineInstaller.class)
+                            .resolvedJournal().durable()).isFalse();
+                });
+    }
+
     private static String failureMessages(Throwable failure) {
         var messages = new StringBuilder();
         for (Throwable t = failure; t != null; t = t.getCause()) {
