@@ -875,7 +875,14 @@ public final class ParkWakes {
             // park passed to that node since) is let go of; this node's timer for
             // it is cancelled, and the reconcile pass restores it here once that
             // node is gone.
-            if (!held || parked.finishIf(runId, ParkedRuns.State.PARKED)) {
+            if (!held) {
+                // Not held here when it fired: only its timer here goes. What
+                // holds the run here since (a pass that found its node gone)
+                // decides the rest.
+                cancelTimer(runId);
+                logger.debug("Durable run {}: parked by live node {}; its timer here is dropped", runId,
+                        scan.record().owner());
+            } else if (parked.finishIf(runId, ParkedRuns.State.PARKED)) {
                 leaveToLiveNode(runId, scan.record().requestId());
             } else {
                 retry.accept(armed);

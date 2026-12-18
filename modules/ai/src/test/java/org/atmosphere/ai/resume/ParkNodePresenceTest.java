@@ -468,6 +468,72 @@ class ParkNodePresenceTest {
     }
 
     @Test
+    void aRunGivenUpOnHereWhileAnotherLiveNodeParkedItIsLeftToThatNode() throws Exception {
+        var refused = new java.util.concurrent.atomic.AtomicInteger();
+        var reparked = new java.util.concurrent.atomic.AtomicBoolean();
+        var ended = new CopyOnWriteArrayList<String>();
+        var question = new java.util.concurrent.atomic.AtomicReference<String>();
+        var journal = new SharedJournal() {
+            @Override
+            public boolean claimLease(String runId, String owner, Duration ttl) {
+                if ("r-given".equals(runId) && SELF.equals(owner)
+                        && refused.get() == ParkWakes.MAX_FAILED_STARTS && reparked.compareAndSet(false, true)) {
+                    // Its last wake refused, this node claims the run's lease to end it:
+                    // node A, alive, restored the run and parked it again as its own just before.
+                    var park = EffectKeys.humanInputPark(question.get());
+                    var record = ParkRecord.decode(lookupCommitted(runId, park).orElseThrow().resultPayload());
+                    commit(runId, park, record.withOwner("node-a").encode());
+                }
+                return super.claimLease(runId, owner, ttl);
+            }
+
+            @Override
+            public void markTerminal(String runId, EffectStatus terminal) {
+                ended.add(runId + ":" + terminal);
+                super.markTerminal(runId, terminal);
+            }
+        };
+        journal.alive.put("node-a", true);
+        var driver = new Driver() {
+            @Override
+            public boolean drive(DurableRunContext context, EffectRecord.PromptSeed seed, String requestId,
+                                 boolean restore, Consumer<DriveEnd> end) {
+                refused.incrementAndGet();
+                return false;
+            }
+        };
+        var timers = new Timers();
+        var runs = runs(journal, timers, driver, Duration.ofMinutes(1));
+        var deadline = Instant.now().plus(Duration.ofHours(1));
+        assertTrue(runs.parkedRuns().hold("r-given", ParkedRuns.State.WAKING, PATH, null,
+                "hin_000000000000000000000001", deadline));
+        question.set(parked(journal, "r-given", SELF, deadline));
+
+        // Its wake fails to start, again and again, until the run is to be finished as failed.
+        for (var i = 1; i <= ParkWakes.MAX_FAILED_STARTS; i++) {
+            var failures = i;
+            if (failures > 1) {
+                // Woken again, as an answer would.
+                assertTrue(runs.parkedRuns().transition("r-given", ParkedRuns.State.PARKED,
+                        ParkedRuns.State.WAKING));
+            }
+            runs.parkWakes().wake("r-given");
+            await(() -> refused.get() == failures, "wake " + failures + " is refused");
+            if (failures < ParkWakes.MAX_FAILED_STARTS) {
+                await(() -> timers.calls.stream().filter(call -> call.startsWith("arm:r-given")).count() >= failures
+                        && journal.claimLease("r-given", "probe", Duration.ofMillis(1)),
+                        "wake " + failures + " was counted and its lease given back");
+                Thread.sleep(5);
+            }
+        }
+
+        await(reparked::get, "this node claims the lease to end the run");
+        await(() -> !runs.parkedRuns().holds("r-given"), "its hold here is let go of");
+        assertEquals(List.of(), ended, "not finished as failed: node A holds it");
+        assertEquals("node-a", ParkRecord.scan(journal.fold("r-given")).orElseThrow().record().owner());
+    }
+
+    @Test
     void aLeaseThatCannotBeGivenBackOnADroppedWakeIsNotAFailedStart() throws Exception {
         var journal = new SharedJournal() {
             @Override
@@ -602,7 +668,7 @@ class ParkNodePresenceTest {
     }
 
     /** An endpoint that records the drives asked of it and starts each, never ending it: the run stays held. */
-    private static final class Driver implements ParkDriver {
+    private static class Driver implements ParkDriver {
         final List<String> drives = new CopyOnWriteArrayList<>();
 
         @Override
