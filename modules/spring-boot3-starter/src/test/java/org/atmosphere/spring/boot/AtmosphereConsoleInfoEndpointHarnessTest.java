@@ -77,8 +77,9 @@ class AtmosphereConsoleInfoEndpointHarnessTest {
     }
 
     private AtmosphereConsoleInfoEndpoint newEndpoint(AtmosphereFramework framework) {
-        // Mirrors the SB4 starter's pin; the boot3 endpoint takes no
-        // ApplicationContext (no capability-flag detection on this starter).
-        return new AtmosphereConsoleInfoEndpoint(new AtmosphereProperties(), framework);
+        // Mirrors the SB4 starter's pin; the context holds no bean, so every
+        // capability flag reads absent.
+        return new AtmosphereConsoleInfoEndpoint(new AtmosphereProperties(), framework,
+                ConsoleInfoTestContexts.noBeans());
     }
 }

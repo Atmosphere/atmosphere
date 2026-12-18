@@ -240,6 +240,24 @@ public class AtmosphereProperties {
      *  {@code atmosphere.console-transport}. */
     private String consoleTransport = "atmosphere";
 
+    /** Override the Atmosphere endpoint the console connects to.
+     *  When set, the console uses this path instead of auto-detecting.
+     *  Mirrors the Spring Boot 4 starter's {@code atmosphere.console-endpoint}. */
+    private String consoleEndpoint = "";
+
+    /** Room Protocol room the console joins on connect (endpoints running
+     *  {@code RoomProtocolInterceptor}): presence chip, history-synced
+     *  reconnects and room-wrapped broadcasts. Unset = plain dialect.
+     *  Mirrors the Spring Boot 4 starter's {@code atmosphere.console-room}. */
+    private String consoleRoom = "";
+
+    /** Selectable console endpoints as {@code Label=/path} pairs (comma
+     *  separated) for samples whose endpoint is a path template — e.g.
+     *  {@code Math=/atmosphere/classroom/math,Code=/atmosphere/classroom/code}.
+     *  When set, the console shows a room picker before connecting. Mirrors
+     *  the Spring Boot 4 starter's {@code atmosphere.console-endpoints}. */
+    private String consoleEndpoints = "";
+
     /** Whether to register admin write tools as MCP tools (default false). */
     private String adminMcpWriteTools = "false";
 
@@ -257,6 +275,30 @@ public class AtmosphereProperties {
 
     public void setConsoleTransport(String consoleTransport) {
         this.consoleTransport = consoleTransport;
+    }
+
+    public String getConsoleEndpoint() {
+        return consoleEndpoint;
+    }
+
+    public void setConsoleEndpoint(String consoleEndpoint) {
+        this.consoleEndpoint = consoleEndpoint;
+    }
+
+    public String getConsoleRoom() {
+        return consoleRoom;
+    }
+
+    public void setConsoleRoom(String consoleRoom) {
+        this.consoleRoom = consoleRoom;
+    }
+
+    public String getConsoleEndpoints() {
+        return consoleEndpoints;
+    }
+
+    public void setConsoleEndpoints(String consoleEndpoints) {
+        this.consoleEndpoints = consoleEndpoints;
     }
 
     public String getAdminMcpWriteTools() {
