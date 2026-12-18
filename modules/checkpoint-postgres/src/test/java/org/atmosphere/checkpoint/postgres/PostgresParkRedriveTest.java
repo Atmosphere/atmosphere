@@ -47,6 +47,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -124,18 +125,52 @@ class PostgresParkRedriveTest {
     private static String parkedByNodeA(PostgresEffectJournal journalA, String runId, Instant deadline) {
         var spineA = new DurableRunSpine(journalA, new DurableRunConfig(true, Duration.ofMinutes(1), true), "node-a");
         try {
-            var context = spineA.beginDrive(runId, USER, PATH).orElseThrow();
-            assertTrue(spineA.recordPromptInput(context,
-                    new EffectRecord.PromptSeed("order", "conn-1", "conv-1", USER, PATH, null, null)));
-            var step = EffectKeys.humanInput(runId, "confirm", USER, 0);
-            journalA.appendPending(runId, EffectKind.HUMAN_INPUT, step, "question");
-            var park = EffectKeys.humanInputPark(step);
-            journalA.appendPending(runId, EffectKind.HUMAN_INPUT, park, "park");
-            journalA.commit(runId, park, new ParkRecord("hin_000000000000000000000001", deadline).encode());
-            spineA.releaseDrive(context);
-            return step;
+            return park(journalA, spineA, runId, deadline);
         } finally {
             spineA.close();
+        }
+    }
+
+    /**
+     * A node drives {@code runId} on {@code spine}: claims its lease, records
+     * its prompt, asks its question and parks on it, recording itself as the
+     * node that parked it, then gives the lease back.
+     *
+     * @return the question's step key
+     */
+    private static String park(PostgresEffectJournal journal, DurableRunSpine spine, String runId,
+                               Instant deadline) {
+        var context = spine.beginDrive(runId, USER, PATH).orElseThrow();
+        assertTrue(spine.recordPromptInput(context,
+                new EffectRecord.PromptSeed("order", "conn-1", "conv-1", USER, PATH, null, null)));
+        var step = EffectKeys.humanInput(runId, "confirm", USER, 0);
+        journal.appendPending(runId, EffectKind.HUMAN_INPUT, step, "question");
+        var park = EffectKeys.humanInputPark(step);
+        journal.appendPending(runId, EffectKind.HUMAN_INPUT, park, "park");
+        journal.commit(runId, park,
+                new ParkRecord("hin_000000000000000000000001", deadline, context.owner()).encode());
+        spine.releaseDrive(context);
+        return step;
+    }
+
+    /** Reconcile passes on {@code runs}, long enough for a restore one started to reach the driver. */
+    private static void reconcile(DurableRuns runs) throws InterruptedException {
+        for (var i = 0; i < 5; i++) {
+            runs.parkWakes().reconcile();
+            Thread.sleep(50);
+        }
+    }
+
+    /** Reconcile passes on {@code runs} until {@code condition} holds. */
+    private static void reconcileUntil(DurableRuns runs, BooleanSupplier condition, String what)
+            throws InterruptedException {
+        var deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+        while (!condition.getAsBoolean()) {
+            if (System.nanoTime() > deadline) {
+                throw new AssertionError("timed out waiting for: " + what);
+            }
+            runs.parkWakes().reconcile();
+            Thread.sleep(20);
         }
     }
 
@@ -171,6 +206,130 @@ class PostgresParkRedriveTest {
                 assertTrue(journalB.claimLease("run-1", "node-c", Duration.ofMinutes(1)),
                         "node B gave the run's lease back when its drive ended");
                 assertEquals(0, runsB.parkWakes().reconcile(), "nothing left to restore");
+            } finally {
+                runsB.removeParkDriver(PATH, driver);
+                runsB.uninstallParkTimers(timers);
+                runsB.uninstall(spineB);
+                spineB.close();
+            }
+        }
+    }
+
+    @Test
+    void aRunParkedByALiveNodeIsLeftToItUntilThatNodeShutsDown() throws Exception {
+        var runsA = DurableRuns.of(new AtmosphereFramework().getAtmosphereConfig());
+        var journalA = journal();
+        var runsB = DurableRuns.of(new AtmosphereFramework().getAtmosphereConfig());
+        var journalB = journal();
+        try (var storeA = new SqliteDurableTimerStore(dir.resolve("node-a-timers.db"));
+             var serviceA = new DurableTimerService(storeA, Duration.ofSeconds(1), Clock.systemUTC());
+             var storeB = new SqliteDurableTimerStore(dir.resolve("node-b-timers.db"));
+             var serviceB = new DurableTimerService(storeB, Duration.ofSeconds(1), Clock.systemUTC())) {
+            // Node A runs, its park timers announcing it in the shared journal, and parks a run.
+            var spineA = new DurableRunSpine(journalA, new DurableRunConfig(true, Duration.ofMinutes(1), true),
+                    "node-a");
+            runsA.install(spineA);
+            var timersA = new DurableParkTimers(serviceA);
+            runsA.installParkTimers(timersA);
+            park(journalA, spineA, "run-3", Instant.now().plus(Duration.ofHours(1)));
+            // A control run, parked by a node that is gone.
+            parkedByNodeA(journal(), "run-orphan", Instant.now().plus(Duration.ofHours(1)));
+            var orphan = ParkRecord.scan(journalA.fold("run-orphan")).orElseThrow().record();
+            journalA.commit("run-orphan", EffectKeys.humanInputPark(EffectKeys.humanInput("run-orphan", "confirm",
+                    USER, 0)), orphan.withOwner("node-gone").encode());
+
+            var spineB = new DurableRunSpine(journalB, new DurableRunConfig(true, Duration.ofMinutes(1), true),
+                    "node-b");
+            runsB.install(spineB);
+            var timersB = new DurableParkTimers(serviceB);
+            runsB.installParkTimers(timersB);
+            var driver = new RecordingDriver(spineB);
+            runsB.registerParkDriver(PATH, driver);
+            try {
+                assertTrue(journalB.isNodeAlive("node-a"), "node A is alive in the shared journal");
+                reconcileUntil(runsB, () -> driver.drives.contains("run-orphan:restore@node-b"),
+                        "node B restores the run of the node that is gone");
+                reconcile(runsB);
+                assertEquals(List.of("run-orphan:restore@node-b"), driver.drives,
+                        "node B does not drive the run node A parked and is alive to wake");
+                assertFalse(runsB.parkedRuns().holds("run-3"), "nor hold it");
+                assertTrue(journalB.claimLease("run-3", "probe", Duration.ofMillis(1)),
+                        "nor took its lease");
+
+                // Node A shuts down: its presence is withdrawn, node B takes the run over.
+                assertTrue(runsA.uninstallParkTimers(timersA));
+                runsA.uninstall(spineA);
+                spineA.close();
+                assertFalse(journalB.isNodeAlive("node-a"), "node A withdrew as it shut down");
+                Thread.sleep(5);
+                reconcileUntil(runsB, () -> driver.drives.contains("run-3:restore@node-b"),
+                        "node B restores node A's run once node A is gone");
+                assertEquals(1, driver.drives.stream().filter("run-3:restore@node-b"::equals).count(),
+                        driver.drives.toString());
+            } finally {
+                runsA.uninstallParkTimers(timersA);
+                runsB.removeParkDriver(PATH, driver);
+                runsB.uninstallParkTimers(timersB);
+                runsB.uninstall(spineB);
+                spineB.close();
+            }
+        }
+    }
+
+    /** A clock a test moves forward: node B's view of time, by which node A's presence expires. */
+    private static final class MovableClock extends Clock {
+        private volatile Duration offset = Duration.ZERO;
+
+        void advance(Duration by) {
+            offset = offset.plus(by);
+        }
+
+        @Override
+        public java.time.ZoneId getZone() {
+            return java.time.ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(java.time.ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return Instant.now().plus(offset);
+        }
+    }
+
+    @Test
+    void aRunParkedByANodeThatStoppedRenewingIsRestoredOnceItsPresenceExpired() throws Exception {
+        var journalA = journal();
+        // Node A announced itself and parked a run, then crashed: nothing renews its presence.
+        journalA.announceNode("node-a", Duration.ofMinutes(1));
+        parkedByNodeA(journalA, "run-4", Instant.now().plus(Duration.ofHours(1)));
+
+        var runsB = DurableRuns.of(new AtmosphereFramework().getAtmosphereConfig());
+        var clockB = new MovableClock();
+        var journalB = new PostgresEffectJournal(dataSource, prefix, 100, 100, clockB, CheckpointCipher.NONE);
+        try (var store = new SqliteDurableTimerStore(dir.resolve("node-b-timers.db"));
+             var service = new DurableTimerService(store, Duration.ofSeconds(1), Clock.systemUTC())) {
+            var spineB = new DurableRunSpine(journalB, new DurableRunConfig(true, Duration.ofMinutes(1), true),
+                    "node-b");
+            runsB.install(spineB);
+            var timers = new DurableParkTimers(service);
+            runsB.installParkTimers(timers);
+            var driver = new RecordingDriver(spineB);
+            runsB.registerParkDriver(PATH, driver);
+            try {
+                assertTrue(journalB.isNodeAlive("node-a"));
+                reconcile(runsB);
+                assertEquals(List.of(), driver.drives, "not driven while node A's presence lasts");
+                assertFalse(runsB.parkedRuns().holds("run-4"));
+
+                clockB.advance(Duration.ofMinutes(2));
+                assertFalse(journalB.isNodeAlive("node-a"), "node A's presence expired");
+                reconcileUntil(runsB, () -> driver.drives.contains("run-4:restore@node-b"),
+                        "node B restores the run once node A's presence expired");
+                assertEquals(List.of("run-4:restore@node-b"), driver.drives);
             } finally {
                 runsB.removeParkDriver(PATH, driver);
                 runsB.uninstallParkTimers(timers);

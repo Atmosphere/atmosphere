@@ -37,6 +37,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.RejectedExecutionException;
 
 /**
@@ -50,7 +51,7 @@ import java.util.concurrent.RejectedExecutionException;
  *
  * <h2>Schema</h2>
  *
- * Four tables named after a prefix ({@code effect_journal} by default, see
+ * Five tables named after a prefix ({@code effect_journal} by default, see
  * {@link #PostgresEffectJournal(DataSource, String, int, int, Clock, CheckpointCipher)}):
  * <ul>
  *   <li>{@code <prefix>} — the append-only history; {@code PRIMARY KEY
@@ -59,13 +60,22 @@ import java.util.concurrent.RejectedExecutionException;
  *   <li>{@code <prefix>_run_meta} — per-run status and creation time; retention
  *       evicts only <em>terminal</em> runs, oldest first.</li>
  *   <li>{@code <prefix>_run_lease} — the single-writer lease.</li>
- *   <li>{@code <prefix>_meta} — whether the payloads are encrypted.</li>
+ *   <li>{@code <prefix>_meta} — whether the payloads are encrypted, and a
+ *       value encrypted under the key that checks it (never the key).</li>
+ *   <li>{@code <prefix>_node} — the presence of the nodes
+ *       ({@link #announceNode}, {@link #isNodeAlive}, {@link #withdrawNode}).</li>
  * </ul>
  * The schema is created and versioned on construction through
  * {@link SchemaMigrations} (component {@code <prefix>}), under a session-level
- * advisory lock ({@code pg_advisory_lock}) so the nodes starting at once create
- * it one after the other; a creation that still loses a catalog race to another
- * store is retried once.
+ * advisory lock so the nodes starting at once create it one after the other.
+ * The lock is taken with {@code pg_try_advisory_lock}, retried for at most
+ * {@link #DEFAULT_SCHEMA_LOCK_WAIT}: a node that cannot get it then fails to
+ * start rather than wait forever. A creation that still loses a catalog race
+ * to another store (a duplicate object or key) is retried once; any other
+ * failure is not. The session-level lock needs a connection that stays one
+ * database session from the lock to the unlock: a pooler in transaction mode
+ * (PgBouncer's {@code pool_mode=transaction}) breaks that, and is not
+ * supported in front of this journal.
  *
  * <h2>Concurrency between nodes</h2>
  *
@@ -97,14 +107,21 @@ import java.util.concurrent.RejectedExecutionException;
  *       gap-free and unique. {@link #removeRun} and retention take the same
  *       row lock before deleting.</li>
  * </ul>
- * Lease expiry compares instants of the {@link Clock} of the node that writes
- * them: the nodes sharing a database need clocks synchronized well within the
- * lease time, as for any lease kept by expiry.
+ * Lease expiry and node presence compare instants of the {@link Clock} of the
+ * node that writes them, never the database's clock: the nodes sharing a
+ * database need clocks synchronized well within the lease time, as for any
+ * lease kept by expiry.
  *
- * <p>A shared journal lists every node's steps to every node: a reconcile pass
- * of {@code ParkWakes} on one node lists the runs parked by the others, and
- * decides what it does with them by what that node holds, and by the leases
- * this journal keeps.</p>
+ * <h2>Nodes</h2>
+ *
+ * A shared journal lists every node's steps to every node, so it keeps which
+ * nodes are alive ({@link #tracksNodes()}): a node announces itself with a
+ * time to live and renews it while it runs ({@link #announceNode}), and
+ * withdraws on a clean shutdown ({@link #withdrawNode}). The reconcile pass
+ * of {@code ParkWakes} on one node leaves a run parked by another node that
+ * is alive ({@link #isNodeAlive}) to that node, and restores it once that
+ * node's presence expired or was withdrawn. Expired presences are deleted as
+ * nodes announce themselves, so the table holds about one row per live node.
  *
  * <h2>Encryption at rest</h2>
  *
@@ -112,20 +129,30 @@ import java.util.concurrent.RejectedExecutionException;
  * construction encrypts the {@code result_payload} column (committed payloads
  * and the reason {@link #markFailed} records) on write and decrypts it on every
  * read; the other columns stay in clear. Opening with a cipher records that in
- * {@code <prefix>_meta}; opening such a database again with no cipher fails at
- * construction with a {@link SqliteEffectJournal.CipherRequiredException}, and
- * so does a read, by a journal with no cipher, of a value with the envelope
- * prefix once another node marked the database. A value that does not decrypt
- * (wrong key, tampered data) fails the read with an
- * {@link IllegalStateException}. The default, {@link CheckpointCipher#NONE},
- * stores payloads in clear and logs a startup WARN; {@link #encryptsAtRest()}
- * reports the posture.
+ * {@code <prefix>_meta}, with a constant encrypted under the key: a node
+ * opening the database with a cipher whose key does not decrypt it back fails
+ * at construction with a {@link KeyMismatchException}, before it writes
+ * anything another node could not read. Opening a marked database with no
+ * cipher fails at construction with a
+ * {@link SqliteEffectJournal.CipherRequiredException}; so does a payload write
+ * ({@link #commit}, {@link #commitIfPending}; {@link #markFailed} logs it) or a
+ * read of an enveloped value by a journal with no cipher once another node
+ * marked the database. A value that does not decrypt (wrong key, tampered
+ * data) fails the read with an {@link IllegalStateException}. The default,
+ * {@link CheckpointCipher#NONE}, stores payloads in clear and logs a startup
+ * WARN; {@link #encryptsAtRest()} reports the posture.
  *
  * <h2>Ownership (Correctness Invariant #1)</h2>
  *
  * The {@link DataSource} is the caller's: the journal borrows a connection per
  * operation and never closes the {@code DataSource}. It owns nothing else, so
- * it has nothing to close.
+ * it has nothing to close. Each operation is a transaction of the journal's
+ * own, committed or rolled back before the connection goes back: the
+ * {@code DataSource} must hand out plain connections, not ones enlisted in
+ * the caller's transaction (a JTA-integrated pool, or a Spring
+ * {@code TransactionAwareDataSourceProxy}), whose commit or rollback the
+ * journal would otherwise take over. A host that runs the journal on threads
+ * that may carry such a transaction keeps the journal's work off them.
  *
  * <h2>Backpressure (Correctness Invariant #3)</h2>
  *
@@ -133,8 +160,9 @@ import java.util.concurrent.RejectedExecutionException;
  * run, never dropping recorded effects); run retention is bounded by
  * {@code maxRuns} over terminal runs only.
  *
- * <p>Requires PostgreSQL 9.5 or later ({@code ON CONFLICT}). The module pins no
- * JDBC driver: the operator supplies it with the {@code DataSource}.</p>
+ * <p>Tested on PostgreSQL 16; it uses {@code INSERT ... ON CONFLICT}, partial
+ * indexes and advisory locks. The module pins no JDBC driver: the operator
+ * supplies it with the {@code DataSource}.</p>
  *
  * @since 4.0
  */
@@ -160,8 +188,41 @@ public final class PostgresEffectJournal implements EffectJournal {
     private static final String PAYLOAD_CIPHER_KEY = "payload_cipher";
     private static final String PAYLOAD_CIPHER_ENCRYPTED = "encrypted";
 
+    /** The row holding {@link #KEY_CHECK_PLAINTEXT} encrypted under the database's key. */
+    private static final String PAYLOAD_KEY_CHECK = "payload_key_check";
+
+    /** What the key-check row decrypts to under the database's key. */
+    private static final String KEY_CHECK_PLAINTEXT = "atmosphere-effect-journal-key-check";
+
     /** The advisory lock key the journals hold while they create or migrate their schema. */
     private static final long SCHEMA_LOCK = 0x41746d6f4a726e6cL;
+
+    /** How long a journal tries to take the schema lock before it fails to open. */
+    public static final Duration DEFAULT_SCHEMA_LOCK_WAIT = Duration.ofSeconds(60);
+
+    /**
+     * The SQLSTATEs of a schema creation that lost a catalog race to another
+     * store: {@code unique_violation}, {@code duplicate_table},
+     * {@code duplicate_object}. Only these are retried.
+     */
+    private static final Set<String> CATALOG_RACE_STATES = Set.of("23505", "42P07", "42710");
+
+    /** The suffixes of this journal's table names after the prefix: a prefix ending in one would share a table. */
+    private static final List<String> TABLE_SUFFIXES = List.of("_run", "_meta", "_lease", "_node");
+
+    /**
+     * The reserved key words of PostgreSQL ({@code pg_get_keywords()},
+     * category {@code R}), which an unquoted table name cannot be.
+     */
+    private static final Set<String> RESERVED_WORDS = Set.of("all", "analyse", "analyze", "and", "any", "array",
+            "as", "asc", "asymmetric", "both", "case", "cast", "check", "collate", "column", "constraint",
+            "create", "current_catalog", "current_date", "current_role", "current_time", "current_timestamp",
+            "current_user", "default", "deferrable", "desc", "distinct", "do", "else", "end", "except", "false",
+            "fetch", "for", "foreign", "from", "grant", "group", "having", "in", "initially", "intersect", "into",
+            "lateral", "leading", "limit", "localtime", "localtimestamp", "not", "null", "offset", "on", "only",
+            "or", "order", "placing", "primary", "references", "returning", "select", "session_user", "some",
+            "symmetric", "system_user", "table", "then", "to", "trailing", "true", "union", "unique", "user",
+            "using", "variadic", "when", "where", "window", "with");
 
     /** Attempts of {@link #appendPending} when the run is removed between its insert and its lock. */
     private static final int APPEND_ATTEMPTS = 3;
@@ -172,10 +233,15 @@ public final class PostgresEffectJournal implements EffectJournal {
     private final String runMeta;
     private final String runLease;
     private final String meta;
+    private final String node;
     private final int maxRuns;
     private final int maxEffectsPerRun;
     private final Clock clock;
     private final CheckpointCipher cipher;
+    private final Duration schemaLockWait;
+    // Set once a write or read by this plaintext journal found the database
+    // marked encrypted: a mark is never removed, so it is not read again.
+    private volatile boolean markedEncryptedSeen;
 
     /** Open over the given database with the default table prefix, bounds and clock, payloads in clear. */
     public PostgresEffectJournal(DataSource dataSource) {
@@ -210,17 +276,31 @@ public final class PostgresEffectJournal implements EffectJournal {
      *                         means {@link CheckpointCipher#NONE}
      * @throws SqliteEffectJournal.CipherRequiredException if the database holds
      *         encrypted payloads and no cipher is given
-     * @throws IllegalStateException if the schema cannot be created, or is newer
-     *         than this build
+     * @throws KeyMismatchException if the database's payloads are encrypted
+     *         under another key than {@code cipher}'s
+     * @throws IllegalArgumentException if {@code tablePrefix} is not a simple
+     *         identifier, is a reserved word, ends in a suffix of the journal's
+     *         tables ({@code _run}, {@code _meta}, {@code _lease}, {@code _node}),
+     *         so that its tables would be another prefix's, or names the
+     *         schema-version table
+     * @throws IllegalStateException if the schema cannot be created, is newer
+     *         than this build, or its lock was not free within
+     *         {@link #DEFAULT_SCHEMA_LOCK_WAIT}
      */
     public PostgresEffectJournal(DataSource dataSource, String tablePrefix, int maxRuns, int maxEffectsPerRun,
                                  Clock clock, CheckpointCipher cipher) {
+        this(dataSource, tablePrefix, maxRuns, maxEffectsPerRun, clock, cipher, DEFAULT_SCHEMA_LOCK_WAIT);
+    }
+
+    /**
+     * {@link #PostgresEffectJournal(DataSource, String, int, int, Clock, CheckpointCipher)}
+     * waiting at most {@code schemaLockWait} for the schema lock.
+     */
+    PostgresEffectJournal(DataSource dataSource, String tablePrefix, int maxRuns, int maxEffectsPerRun,
+                          Clock clock, CheckpointCipher cipher, Duration schemaLockWait) {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
-        if (tablePrefix == null || tablePrefix.length() > MAX_TABLE_PREFIX_LENGTH
-                || !tablePrefix.matches("[A-Za-z_][A-Za-z0-9_]*")) {
-            throw new IllegalArgumentException("tablePrefix must be a simple identifier (letters, digits, "
-                    + "underscore) of at most " + MAX_TABLE_PREFIX_LENGTH + " characters, got: " + tablePrefix);
-        }
+        this.schemaLockWait = Objects.requireNonNull(schemaLockWait, "schemaLockWait");
+        checkTablePrefix(tablePrefix);
         if (maxRuns <= 0) {
             throw new IllegalArgumentException("maxRuns must be > 0, got " + maxRuns);
         }
@@ -234,6 +314,7 @@ public final class PostgresEffectJournal implements EffectJournal {
         this.runMeta = prefix + "_run_meta";
         this.runLease = prefix + "_run_lease";
         this.meta = prefix + "_meta";
+        this.node = prefix + "_node";
         this.maxRuns = maxRuns;
         this.maxEffectsPerRun = maxEffectsPerRun;
         this.clock = Objects.requireNonNull(clock, "clock");
@@ -255,12 +336,43 @@ public final class PostgresEffectJournal implements EffectJournal {
         }
     }
 
+    /**
+     * Rejects a prefix whose tables could not be created unquoted, or would be
+     * another journal's or store's: see the constructor's {@code @throws}.
+     */
+    private static void checkTablePrefix(String tablePrefix) {
+        if (tablePrefix == null || tablePrefix.length() > MAX_TABLE_PREFIX_LENGTH
+                || !tablePrefix.matches("[A-Za-z_][A-Za-z0-9_]*")) {
+            throw new IllegalArgumentException("tablePrefix must be a simple identifier (letters, digits, "
+                    + "underscore) of at most " + MAX_TABLE_PREFIX_LENGTH + " characters, got: " + tablePrefix);
+        }
+        var folded = tablePrefix.toLowerCase(java.util.Locale.ROOT);
+        if (RESERVED_WORDS.contains(folded)) {
+            throw new IllegalArgumentException("tablePrefix must not be a reserved word of PostgreSQL, got: "
+                    + tablePrefix);
+        }
+        if (folded.equals(SchemaMigrations.VERSION_TABLE)) {
+            throw new IllegalArgumentException("tablePrefix must not name the schema-version table "
+                    + SchemaMigrations.VERSION_TABLE);
+        }
+        for (var suffix : TABLE_SUFFIXES) {
+            if (folded.endsWith(suffix)) {
+                throw new IllegalArgumentException("tablePrefix must not end in " + suffix + ", got: " + tablePrefix
+                        + ": its tables would be those of the prefix before it");
+            }
+        }
+    }
+
     // --- schema ----------------------------------------------------------------
 
     private void createSchema() throws SQLException {
         try {
             migrate();
         } catch (SQLException first) {
+            var state = first.getSQLState();
+            if (state == null || !CATALOG_RACE_STATES.contains(state)) {
+                throw first;
+            }
             // The journals of the nodes serialize on an advisory lock, but
             // another store creating the shared version table at the same
             // moment can win that catalog race. A second pass finds it created.
@@ -279,21 +391,61 @@ public final class PostgresEffectJournal implements EffectJournal {
             // A session-level advisory lock serializes the schema creation of
             // the journals of every node: the migration commits step by step,
             // so a transaction-level lock would be released too early.
-            try (var stmt = conn.createStatement()) {
-                stmt.execute("SELECT pg_advisory_lock(" + SCHEMA_LOCK + ")");
-            }
+            lockSchema(conn);
             try {
                 migrateLocked(conn);
-            } finally {
-                try (var stmt = conn.createStatement()) {
-                    stmt.execute("SELECT pg_advisory_unlock(" + SCHEMA_LOCK + ")");
+            } catch (SQLException | RuntimeException e) {
+                try {
+                    unlockSchema(conn);
+                } catch (SQLException unlockFailure) {
+                    e.addSuppressed(unlockFailure);
                 }
-                if (!conn.getAutoCommit()) {
-                    // A pooled connection handed out with auto-commit off goes
-                    // back with no transaction open.
-                    conn.commit();
+                throw e;
+            }
+            unlockSchema(conn);
+        }
+    }
+
+    /**
+     * Takes the schema lock with {@code pg_try_advisory_lock}, trying again
+     * with a growing pause until {@link #schemaLockWait} passed.
+     *
+     * @throws SQLException with SQLSTATE {@code 55P03} ({@code lock_not_available})
+     *         when the lock was not free in time
+     */
+    private void lockSchema(Connection conn) throws SQLException {
+        var deadline = System.nanoTime() + schemaLockWait.toNanos();
+        long pauseMillis = 20;
+        while (true) {
+            try (var stmt = conn.createStatement();
+                 var rs = stmt.executeQuery("SELECT pg_try_advisory_lock(" + SCHEMA_LOCK + ")")) {
+                if (rs.next() && rs.getBoolean(1)) {
+                    return;
                 }
             }
+            if (System.nanoTime() - deadline >= 0) {
+                throw new SQLException("The effect journal's schema lock was not free within " + schemaLockWait
+                        + ": another node holds it (creating the schema, or stuck)", "55P03");
+            }
+            try {
+                Thread.sleep(pauseMillis);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new SQLException("Interrupted while waiting for the effect journal's schema lock", "55P03",
+                        e);
+            }
+            pauseMillis = Math.min(pauseMillis * 2, 1000);
+        }
+    }
+
+    private static void unlockSchema(Connection conn) throws SQLException {
+        try (var stmt = conn.createStatement()) {
+            stmt.execute("SELECT pg_advisory_unlock(" + SCHEMA_LOCK + ")");
+        }
+        if (!conn.getAutoCommit()) {
+            // A pooled connection handed out with auto-commit off goes
+            // back with no transaction open.
+            conn.commit();
         }
     }
 
@@ -333,6 +485,15 @@ public final class PostgresEffectJournal implements EffectJournal {
                         + effects + " (run_id, seq) WHERE status = 'COMMITTED' AND kind = '"
                         + EffectKind.HUMAN_INPUT.name() + "'");
             }
+        }, c -> {
+            try (var stmt = c.createStatement()) {
+                // The presence of the nodes sharing the journal.
+                stmt.execute("CREATE TABLE IF NOT EXISTS " + node + " ("
+                        + "owner VARCHAR PRIMARY KEY, "
+                        + "expires_at BIGINT NOT NULL)");
+                // The key check is an encrypted envelope, longer than 64 characters.
+                stmt.execute("ALTER TABLE " + meta + " ALTER COLUMN meta_value TYPE TEXT");
+            }
         }));
     }
 
@@ -344,12 +505,13 @@ public final class PostgresEffectJournal implements EffectJournal {
     private void checkPayloadCipherMarker() throws SQLException {
         inTransaction(conn -> {
             if (cipher != CheckpointCipher.NONE) {
-                try (var ps = conn.prepareStatement("INSERT INTO " + meta + " (meta_key, meta_value) "
-                        + "VALUES (?, ?) ON CONFLICT (meta_key) DO NOTHING")) {
-                    ps.setString(1, PAYLOAD_CIPHER_KEY);
-                    ps.setString(2, PAYLOAD_CIPHER_ENCRYPTED);
-                    ps.executeUpdate();
-                }
+                insertMeta(conn, PAYLOAD_CIPHER_KEY, PAYLOAD_CIPHER_ENCRYPTED);
+                // The first node to open the database with a key records the
+                // check; every node, that one included, reads back the check
+                // recorded first and decrypts it, so two nodes started at once
+                // with different keys cannot both open it.
+                insertMeta(conn, PAYLOAD_KEY_CHECK, cipher.encrypt(KEY_CHECK_PLAINTEXT));
+                verifyKeyCheck(readMeta(conn, PAYLOAD_KEY_CHECK));
                 return null;
             }
             if (markedEncrypted(conn)) {
@@ -362,12 +524,84 @@ public final class PostgresEffectJournal implements EffectJournal {
         });
     }
 
+    private void insertMeta(Connection conn, String key, String value) throws SQLException {
+        try (var ps = conn.prepareStatement("INSERT INTO " + meta + " (meta_key, meta_value) "
+                + "VALUES (?, ?) ON CONFLICT (meta_key) DO NOTHING")) {
+            ps.setString(1, key);
+            ps.setString(2, value);
+            ps.executeUpdate();
+        }
+    }
+
+    private String readMeta(Connection conn, String key) throws SQLException {
+        try (var ps = conn.prepareStatement("SELECT meta_value FROM " + meta + " WHERE meta_key = ?")) {
+            ps.setString(1, key);
+            try (var rs = ps.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
+        }
+    }
+
+    /**
+     * Whether {@code stored}, the key check, decrypts under this journal's
+     * cipher to {@link #KEY_CHECK_PLAINTEXT}. The ciphertexts of two
+     * encryptions differ (a random IV), so the check is decrypted, never
+     * compared.
+     *
+     * @throws KeyMismatchException when it does not
+     */
+    private void verifyKeyCheck(String stored) {
+        String decrypted;
+        try {
+            decrypted = cipher.decrypt(stored);
+        } catch (RuntimeException e) {
+            throw new KeyMismatchException(prefix, e);
+        }
+        if (!KEY_CHECK_PLAINTEXT.equals(decrypted)) {
+            throw new KeyMismatchException(prefix, null);
+        }
+    }
+
     private boolean markedEncrypted(Connection conn) throws SQLException {
+        if (markedEncryptedSeen) {
+            return true;
+        }
         try (var ps = conn.prepareStatement("SELECT 1 FROM " + meta + " WHERE meta_key = ?")) {
             ps.setString(1, PAYLOAD_CIPHER_KEY);
             try (var rs = ps.executeQuery()) {
-                return rs.next();
+                var marked = rs.next();
+                if (marked) {
+                    markedEncryptedSeen = true;
+                }
+                return marked;
             }
+        }
+    }
+
+    /**
+     * Refuses a payload write by a journal with no cipher once another node
+     * marked the database encrypted: a payload stored in clear among
+     * encrypted ones is readable by anything with access to the database.
+     */
+    private void requireCipherIfMarked(Connection conn) throws SQLException {
+        if (cipher == CheckpointCipher.NONE && markedEncrypted(conn)) {
+            throw new SqliteEffectJournal.CipherRequiredException("PostgreSQL effect journal (tables " + prefix
+                    + "*) was marked encrypted by another node, but no cipher is installed here: refusing to "
+                    + "write a payload in clear. Open it with the key it is written with.");
+        }
+    }
+
+    /**
+     * The journal's database holds payloads encrypted under another key than
+     * the cipher this journal was opened with: opening it would write payloads
+     * the other nodes cannot read, and fail on every payload they wrote. The
+     * message never carries a key or a payload.
+     */
+    public static final class KeyMismatchException extends IllegalStateException {
+
+        KeyMismatchException(String prefix, Throwable cause) {
+            super("PostgreSQL effect journal (tables " + prefix + "*) holds payloads encrypted under another "
+                    + "key than this node's: every node sharing it must be opened with the same key", cause);
         }
     }
 
@@ -483,6 +717,7 @@ public final class PostgresEffectJournal implements EffectJournal {
         int updated;
         try {
             updated = inTransaction(conn -> {
+                requireCipherIfMarked(conn);
                 try (var ps = conn.prepareStatement("UPDATE " + effects
                         + " SET status = ?, result_payload = ? WHERE run_id = ? AND idempotency_key = ?")) {
                     ps.setString(1, EffectStatus.COMMITTED.name());
@@ -520,6 +755,7 @@ public final class PostgresEffectJournal implements EffectJournal {
         var encrypted = cipher.encrypt(resultPayload);
         try {
             return inTransaction(conn -> {
+                requireCipherIfMarked(conn);
                 try (var ps = conn.prepareStatement("UPDATE " + effects
                         + " SET status = ?, result_payload = ? "
                         + "WHERE run_id = ? AND idempotency_key = ? AND status <> ?")) {
@@ -553,6 +789,7 @@ public final class PostgresEffectJournal implements EffectJournal {
             // Never demote a committed effect: a COMMITTED -> FAILED flip would
             // re-run the recorded side effect on resume.
             int updated = inTransaction(conn -> {
+                requireCipherIfMarked(conn);
                 try (var ps = conn.prepareStatement("UPDATE " + effects
                         + " SET status = ?, result_payload = ? "
                         + "WHERE run_id = ? AND idempotency_key = ? AND status <> ?")) {
@@ -570,6 +807,10 @@ public final class PostgresEffectJournal implements EffectJournal {
             }
         } catch (SQLException e) {
             // Same rationale: a journal error here must not replace the real cause.
+            logger.warn("Failed to mark effect FAILED for run {} (key {})", runId, idempotencyKey, e);
+        } catch (RuntimeException e) {
+            // A refused write (no cipher on an encrypted database), as SQLite's:
+            // logged, never masking the failure being recorded.
             logger.warn("Failed to mark effect FAILED for run {} (key {})", runId, idempotencyKey, e);
         }
     }
@@ -754,6 +995,74 @@ public final class PostgresEffectJournal implements EffectJournal {
     }
 
     @Override
+    public boolean tracksNodes() {
+        return true;
+    }
+
+    /**
+     * Upserts the node's presence row, expiring {@code ttl} from now on this
+     * journal's {@link Clock}, as leases do; presences that expired are
+     * deleted in the same transaction, so the table stays bounded by the
+     * nodes alive.
+     */
+    @Override
+    public void announceNode(String owner, Duration ttl) {
+        Objects.requireNonNull(owner, "owner");
+        Objects.requireNonNull(ttl, "ttl");
+        long now = clock.millis();
+        try {
+            inTransaction(conn -> {
+                try (var ps = conn.prepareStatement("INSERT INTO " + node + " (owner, expires_at) VALUES (?, ?) "
+                        + "ON CONFLICT (owner) DO UPDATE SET expires_at = EXCLUDED.expires_at")) {
+                    ps.setString(1, owner);
+                    ps.setLong(2, now + ttl.toMillis());
+                    ps.executeUpdate();
+                }
+                try (var ps = conn.prepareStatement("DELETE FROM " + node + " WHERE expires_at <= ?")) {
+                    ps.setLong(1, now);
+                    return ps.executeUpdate();
+                }
+            });
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to announce node " + owner, e);
+        }
+    }
+
+    @Override
+    public boolean isNodeAlive(String owner) {
+        Objects.requireNonNull(owner, "owner");
+        long now = clock.millis();
+        try {
+            return inTransaction(conn -> {
+                try (var ps = conn.prepareStatement("SELECT 1 FROM " + node + " WHERE owner = ? AND expires_at > ?")) {
+                    ps.setString(1, owner);
+                    ps.setLong(2, now);
+                    try (var rs = ps.executeQuery()) {
+                        return rs.next();
+                    }
+                }
+            });
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to read the presence of node " + owner, e);
+        }
+    }
+
+    @Override
+    public void withdrawNode(String owner) {
+        Objects.requireNonNull(owner, "owner");
+        try {
+            inTransaction(conn -> {
+                try (var ps = conn.prepareStatement("DELETE FROM " + node + " WHERE owner = ?")) {
+                    ps.setString(1, owner);
+                    return ps.executeUpdate();
+                }
+            });
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to withdraw node " + owner, e);
+        }
+    }
+
+    @Override
     public void markTerminal(String runId, EffectStatus terminal) {
         if (terminal == EffectStatus.PENDING) {
             throw new IllegalArgumentException("terminal status must be COMMITTED or FAILED");
@@ -844,43 +1153,64 @@ public final class PostgresEffectJournal implements EffectJournal {
 
     /**
      * Evicts the oldest terminal runs past {@code maxRuns}, each in a
-     * transaction of its own, never a non-terminal run. Best-effort, as the
-     * eviction is a bound and not part of the caller's write: a failure is
-     * logged and the next write tries again.
+     * transaction of its own, never a non-terminal run. The evictions of
+     * every node are serialized on a transaction-level advisory lock of this
+     * journal's tables, under which the run count is read again before each
+     * eviction, so concurrent evictors never remove more runs than are past
+     * the bound; the victim's {@code run_meta} row is locked and deleted only
+     * while still terminal. Best-effort, as the eviction is a bound and not
+     * part of the caller's write: a failure is logged and the next write
+     * tries again.
      */
     private void evictOldestTerminalIfOverCapacity() {
         try {
-            var victims = inTransaction(conn -> {
-                int total;
-                try (var ps = conn.prepareStatement("SELECT COUNT(*) FROM " + runMeta);
-                     var rs = ps.executeQuery()) {
-                    total = rs.next() ? rs.getInt(1) : 0;
-                }
-                var out = new ArrayList<String>();
-                if (total <= maxRuns) {
-                    return out;
-                }
-                try (var ps = conn.prepareStatement("SELECT run_id FROM " + runMeta
-                        + " WHERE status IN ('COMMITTED', 'FAILED') ORDER BY created_at ASC, run_id ASC LIMIT ?")) {
-                    ps.setInt(1, total - maxRuns);
-                    try (var rs = ps.executeQuery()) {
-                        while (rs.next()) {
-                            out.add(rs.getString(1));
-                        }
-                    }
-                }
-                return out;
-            });
-            for (var runId : victims) {
-                inTransaction(conn -> {
-                    deleteRun(conn, runId);
-                    return null;
-                });
-            }
+            boolean evicted;
+            do {
+                evicted = inTransaction(this::evictOne);
+            } while (evicted);
         } catch (SQLException e) {
             logger.warn("Effect journal retention could not evict terminal runs ({}); the next write tries again",
                     e.toString(), e);
         }
+    }
+
+    /** Evicts the oldest terminal run when the journal holds more than {@code maxRuns}; whether it did. */
+    private boolean evictOne(Connection conn) throws SQLException {
+        try (var ps = conn.prepareStatement("SELECT pg_advisory_xact_lock(hashtext(?))")) {
+            ps.setString(1, prefix + ":retention");
+            ps.execute();
+        }
+        int total;
+        try (var ps = conn.prepareStatement("SELECT COUNT(*) FROM " + runMeta);
+             var rs = ps.executeQuery()) {
+            total = rs.next() ? rs.getInt(1) : 0;
+        }
+        if (total <= maxRuns) {
+            return false;
+        }
+        String victim;
+        try (var ps = conn.prepareStatement("SELECT run_id FROM " + runMeta
+                + " WHERE status IN ('COMMITTED', 'FAILED') ORDER BY created_at ASC, run_id ASC LIMIT 1 FOR UPDATE");
+             var rs = ps.executeQuery()) {
+            if (!rs.next()) {
+                return false;
+            }
+            victim = rs.getString(1);
+        }
+        try (var ps = conn.prepareStatement("DELETE FROM " + runMeta
+                + " WHERE run_id = ? AND status IN ('COMMITTED', 'FAILED')")) {
+            ps.setString(1, victim);
+            if (ps.executeUpdate() != 1) {
+                return false;
+            }
+        }
+        for (var table : List.of(effects, runLease)) {
+            try (var ps = conn.prepareStatement("DELETE FROM " + table + " WHERE run_id = ?")) {
+                ps.setString(1, victim);
+                ps.executeUpdate();
+            }
+        }
+        return true;
     }
 
     private EffectRecord fromRow(Connection conn, ResultSet rs) throws SQLException {
@@ -923,7 +1253,9 @@ public final class PostgresEffectJournal implements EffectJournal {
                 T result = work.run(conn);
                 conn.commit();
                 return result;
-            } catch (SQLException | RuntimeException e) {
+            } catch (Throwable e) {
+                // An Error too: restoring auto-commit would commit what the
+                // work did so far.
                 try {
                     conn.rollback();
                 } catch (SQLException rollbackFailure) {

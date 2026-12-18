@@ -28,11 +28,20 @@ import javax.sql.DataSource;
 import java.security.SecureRandom;
 import java.sql.SQLException;
 import java.time.Clock;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -41,10 +50,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code SqliteEffectJournalEncryptionTest} pins it for the SQLite journal:
  * the database holds ciphertext, the journal reads plaintext back, a reopen
  * with the same key reads it, a row written in clear before the cipher was
- * installed still reads, a wrong key fails the read and a missing key fails
- * the open instead of handing ciphertext back as a payload, a node with no
- * cipher fails the read once another node marked the database encrypted, and
- * with no cipher a payload that looks like ciphertext reads back as is.
+ * installed still reads, a node with another key fails to open (two nodes
+ * started at once with different keys included), a tampered payload fails the
+ * read and a missing key fails the open instead of handing ciphertext back as
+ * a payload, a node with no cipher fails the read and refuses to write a
+ * payload once another node marked the database encrypted, and with no cipher
+ * a payload that looks like ciphertext reads back as is.
  */
 class PostgresEffectJournalEncryptionTest {
 
@@ -147,16 +158,105 @@ class PostgresEffectJournalEncryptionTest {
     }
 
     @Test
-    void aWrongKeyFailsTheReadRatherThanReturningCiphertext() {
+    void aNodeWithAnotherKeyFailsToOpenBeforeItWritesAnything() {
         var journal = open(newCipher());
         journal.appendPending("r1", EffectKind.MODEL_TURN, "k-turn", "digest");
         journal.commit("r1", "k-turn", SECRET);
 
-        var wrongKey = open(newCipher());
-        assertThrows(IllegalStateException.class, () -> wrongKey.lookupCommitted("r1", "k-turn"),
+        assertThrows(PostgresEffectJournal.KeyMismatchException.class, () -> open(newCipher()),
+                "a node whose key does not match the database's must not open it");
+        assertEquals(SECRET, journal.lookupCommitted("r1", "k-turn").orElseThrow().resultPayload());
+    }
+
+    @Test
+    void ofTwoNodesStartingAtOnceWithDifferentKeysOnlyOneOpens() throws Exception {
+        var keys = List.of(newCipher(), newCipher());
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var opened = new ArrayList<Future<PostgresEffectJournal>>();
+            for (var key : keys) {
+                opened.add(pool.submit(() -> {
+                    start.await();
+                    return open(key);
+                }));
+            }
+            start.countDown();
+            var succeeded = 0;
+            var mismatched = 0;
+            for (var future : opened) {
+                try {
+                    future.get(60, TimeUnit.SECONDS);
+                    succeeded++;
+                } catch (ExecutionException e) {
+                    assertInstanceOf(PostgresEffectJournal.KeyMismatchException.class, e.getCause());
+                    mismatched++;
+                }
+            }
+            assertEquals(1, succeeded, "the first key recorded is the database's");
+            assertEquals(1, mismatched, "the other node is refused");
+        }
+    }
+
+    @Test
+    void theKeyCheckIsCiphertextAndNeverTheKey() throws SQLException {
+        var key = new byte[32];
+        new SecureRandom().nextBytes(key);
+        var base64 = Base64.getEncoder().encodeToString(key);
+        open(AesGcmCheckpointCipher.fromBase64(base64));
+        try (var conn = dataSource.getConnection();
+             var ps = conn.prepareStatement("SELECT meta_value FROM " + prefix + "_meta WHERE meta_key = ?")) {
+            ps.setString(1, "payload_key_check");
+            try (var rs = ps.executeQuery()) {
+                assertTrue(rs.next(), "the key check is recorded");
+                var check = rs.getString(1);
+                assertTrue(check.startsWith(AesGcmCheckpointCipher.PREFIX), check);
+                assertFalse(check.contains(base64), "the key is never stored");
+            }
+        }
+        assertEquals(SECRET, roundTrip(open(AesGcmCheckpointCipher.fromBase64(base64))),
+                "the same key opens the database again");
+    }
+
+    private static String roundTrip(PostgresEffectJournal journal) {
+        journal.appendPending("rt", EffectKind.TOOL_CALL, "k", "digest");
+        journal.commit("rt", "k", SECRET);
+        return journal.lookupCommitted("rt", "k").orElseThrow().resultPayload();
+    }
+
+    @Test
+    void aTamperedPayloadFailsTheReadRatherThanReturningCiphertext() throws SQLException {
+        var journal = open(newCipher());
+        journal.appendPending("r1", EffectKind.MODEL_TURN, "k-turn", "digest");
+        journal.commit("r1", "k-turn", SECRET);
+        try (var conn = dataSource.getConnection();
+             var ps = conn.prepareStatement("UPDATE " + prefix + " SET result_payload = ? WHERE run_id = ?")) {
+            ps.setString(1, AesGcmCheckpointCipher.PREFIX + Base64.getEncoder().encodeToString(new byte[64]));
+            ps.setString(2, "r1");
+            ps.executeUpdate();
+        }
+        assertThrows(IllegalStateException.class, () -> journal.lookupCommitted("r1", "k-turn"),
                 "a payload that does not decrypt must fail the lookup");
-        assertThrows(IllegalStateException.class, () -> wrongKey.fold("r1"),
+        assertThrows(IllegalStateException.class, () -> journal.fold("r1"),
                 "a payload that does not decrypt must fail the fold");
+    }
+
+    @Test
+    void aNodeWithNoCipherRefusesToWriteOnceAnotherNodeMarkedTheDatabaseEncrypted() throws SQLException {
+        var plain = open(CheckpointCipher.NONE);
+        plain.appendPending("r1", EffectKind.TOOL_CALL, "k-tool", "digest");
+        plain.appendPending("r1", EffectKind.TOOL_CALL, "k-other", "digest");
+        plain.appendPending("r1", EffectKind.TOOL_CALL, "k-failed", "digest");
+        open(newCipher());
+
+        assertThrows(SqliteEffectJournal.CipherRequiredException.class, () -> plain.commit("r1", "k-tool", SECRET),
+                "a payload is not written in clear among encrypted ones");
+        assertThrows(SqliteEffectJournal.CipherRequiredException.class,
+                () -> plain.commitIfPending("r1", "k-other", SECRET));
+        plain.markFailed("r1", "k-failed", REASON);
+        assertEquals(EffectStatus.PENDING.name(), storedColumn("r1", "k-failed", "status"),
+                "the failure is logged, never recorded in clear");
+        assertNull(storedColumn("r1", "k-tool", "result_payload"));
+        assertNull(storedColumn("r1", "k-other", "result_payload"));
     }
 
     @Test

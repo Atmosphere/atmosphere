@@ -32,9 +32,11 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -213,6 +215,120 @@ class PostgresEffectJournalTest {
         assertEquals(journal.tablePrefix().toLowerCase(java.util.Locale.ROOT), journal.tablePrefix(),
                 "unquoted identifiers are folded to lower case");
         assertFalse(journal.encryptsAtRest(), "a null cipher means none");
+    }
+
+    @Test
+    void aPrefixWhoseTablesWouldBeAnotherPrefixsIsRefused() {
+        var base = PostgresTestDatabase.freshPrefix();
+        // x_run_meta is x's run_meta table, x_meta x's meta table, and so on.
+        for (var bad : List.of(base + "_run", base + "_meta", base + "_run_meta", base + "_run_lease",
+                base + "_lease", base + "_node", "atmosphere_schema_version", "ATMOSPHERE_SCHEMA_VERSION",
+                "user", "Order", "table")) {
+            assertThrows(IllegalArgumentException.class, () -> new PostgresEffectJournal(dataSource, bad, 10, 10,
+                    Clock.systemUTC(), CheckpointCipher.NONE), bad);
+        }
+        assertEquals(base + "_runs", node(base + "_runs").tablePrefix(), "a prefix that only starts like one is fine");
+    }
+
+    @Test
+    void aNodeThatCannotTakeTheSchemaLockInTimeFailsToOpenInsteadOfWaitingForever() throws Exception {
+        try (var holder = dataSource.getConnection(); var stmt = holder.createStatement()) {
+            stmt.execute("SELECT pg_advisory_lock(" + 0x41746d6f4a726e6cL + ")");
+            try {
+                var started = System.nanoTime();
+                var failure = assertThrows(IllegalStateException.class,
+                        () -> new PostgresEffectJournal(dataSource, PostgresTestDatabase.freshPrefix(), 10, 10,
+                                Clock.systemUTC(), CheckpointCipher.NONE, Duration.ofMillis(300)));
+                var waited = Duration.ofNanos(System.nanoTime() - started);
+                assertTrue(waited.compareTo(Duration.ofSeconds(10)) < 0, "bounded: " + waited);
+                var cause = assertInstanceOf(java.sql.SQLException.class, failure.getCause());
+                assertEquals("55P03", cause.getSQLState(), cause.toString());
+            } finally {
+                stmt.execute("SELECT pg_advisory_unlock(" + 0x41746d6f4a726e6cL + ")");
+            }
+        }
+        // Once the lock is free, a node opens.
+        node(PostgresTestDatabase.freshPrefix());
+    }
+
+    @Test
+    void aSchemaFailureOtherThanACatalogRaceIsNotRetried() {
+        var connections = new AtomicInteger();
+        var refusing = Jdbc.dataSource(dataSource, connections, (sql, call) -> {
+            if (sql.startsWith("CREATE TABLE IF NOT EXISTS")) {
+                throw new java.sql.SQLException("permission denied for schema public", "42501");
+            }
+            return call.call();
+        });
+        var failure = assertThrows(IllegalStateException.class, () -> new PostgresEffectJournal(refusing,
+                PostgresTestDatabase.freshPrefix(), 10, 10, Clock.systemUTC(), CheckpointCipher.NONE));
+        assertEquals("42501", assertInstanceOf(java.sql.SQLException.class, failure.getCause()).getSQLState());
+        assertEquals(1, connections.get(), "one schema pass: a refused creation is not a race to retry");
+    }
+
+    @Test
+    void aSchemaFailureWithNoSqlStateIsReportedAsItself() {
+        // A DataSource that cannot connect raises an SQLException with no SQLState.
+        javax.sql.DataSource unreachable = (javax.sql.DataSource) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {javax.sql.DataSource.class},
+                (proxy, method, args) -> {
+                    throw new java.sql.SQLException("database unreachable");
+                });
+        var failure = assertThrows(IllegalStateException.class, () -> new PostgresEffectJournal(unreachable,
+                PostgresTestDatabase.freshPrefix(), 10, 10, Clock.systemUTC(), CheckpointCipher.NONE));
+        assertEquals("database unreachable",
+                assertInstanceOf(java.sql.SQLException.class, failure.getCause()).getMessage());
+    }
+
+    @Test
+    void anErrorInAnOperationRollsItsTransactionBackInsteadOfCommittingItsPart() {
+        var prefix = PostgresTestDatabase.freshPrefix();
+        node(prefix);
+        var failing = Jdbc.dataSource(dataSource, new AtomicInteger(), (sql, call) -> {
+            if (sql.startsWith("INSERT INTO " + prefix + " (")) {
+                throw new AssertionError("an Error in the middle of appending");
+            }
+            return call.call();
+        });
+        var journal = new PostgresEffectJournal(failing, prefix, 10, 10, Clock.systemUTC(), CheckpointCipher.NONE);
+        assertThrows(AssertionError.class,
+                () -> journal.appendPending("r1", EffectKind.TOOL_CALL, "k1", "digest"));
+        assertEquals(0, node(prefix).runCount(), "the run row inserted before the Error is rolled back");
+    }
+
+    @Test
+    void evictorsOnSeveralNodesNeverRemoveMoreRunsThanArePastTheBound() throws Exception {
+        var prefix = PostgresTestDatabase.freshPrefix();
+        var maxRuns = 5;
+        var nodes = new ArrayList<PostgresEffectJournal>();
+        for (var i = 0; i < 4; i++) {
+            nodes.add(new PostgresEffectJournal(dataSource, prefix, maxRuns, 100, Clock.systemUTC(),
+                    CheckpointCipher.NONE));
+        }
+        var runs = 60;
+        for (var i = 0; i < runs; i++) {
+            // Appended past the bound while none is terminal: nothing can be evicted yet.
+            nodes.get(0).appendPending(String.format("run-%03d", i), EffectKind.TOOL_CALL, "k", "digest");
+        }
+        assertEquals(runs, nodes.get(0).runCount());
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(16)) {
+            var done = new ArrayList<Future<?>>();
+            for (var i = 0; i < runs; i++) {
+                var runId = String.format("run-%03d", i);
+                var journal = nodes.get(i % nodes.size());
+                done.add(pool.submit(() -> {
+                    start.await();
+                    journal.markTerminal(runId, org.atmosphere.ai.resume.EffectStatus.COMMITTED);
+                    return null;
+                }));
+            }
+            start.countDown();
+            for (var future : done) {
+                future.get(60, TimeUnit.SECONDS);
+            }
+        }
+        assertEquals(maxRuns, nodes.get(0).runCount(), "exactly the bound is retained, never fewer");
     }
 
     @Test

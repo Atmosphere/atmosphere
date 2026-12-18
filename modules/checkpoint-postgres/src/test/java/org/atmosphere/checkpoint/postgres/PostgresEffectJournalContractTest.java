@@ -52,6 +52,11 @@ class PostgresEffectJournalContractTest extends AbstractEffectJournalContractTes
     }
 
     @Override
+    protected boolean expectsNodePresence() {
+        return true;
+    }
+
+    @Override
     protected String expectedName() {
         return "postgres";
     }
