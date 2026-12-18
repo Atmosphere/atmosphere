@@ -527,9 +527,12 @@ with the answerer that node authenticated (principal, connection, roles), on
 `/__atmosphere/human-inputs` (`ClusterHumanInputRelay`), and the node holding the question takes it
 as an answer from that answerer, checking who may answer as for any answer (an `anonymous` run's
 question, answerable only on the connection that asked it, is refused there). A relayed answer is
-never published again, and the receiving node is not told how it was taken. With the relay off,
-such an answer is not recorded: the client gets an error frame with `code` `UNKNOWN`. An answer
-given through `AiPipeline` is not relayed.
+never published again, and the receiving node is not told how it was taken: its client sees the run
+go on, or not. Installing the relay on a channel with no cluster transport logs a WARN. With the
+relay off, such an answer is not recorded: the client gets an error frame with `code` `UNKNOWN`.
+Only an answer sent to an AI endpoint (`@AiEndpoint`, over WebSocket, SSE, streaming or
+long-polling) is relayed or answered with that error; an answer through an `AiPipeline` (A2A, AG-UI,
+`@Agent`, `@Coordinator`, `InProcessAgent`) is taken on its own node only, and otherwise not recorded.
 
 ## Durable Agent Runs (deterministic replay)
 
@@ -612,10 +615,14 @@ The nodes announce themselves in the shared journal and renew that presence whil
 they run: a run parked by a node that is still up is left to it (not driven, not
 held, not counted against `max-parked-runs`) until its presence expires or it shuts
 down; its question is pending only on that node, which records the answer and
-expires the question at its deadline. Answers can arrive on any node when the cluster
-relay is enabled (`atmosphere.ai.approval.cluster-relay=true`, below) with a cluster
-broadcaster; otherwise route answers to the parking node (sticky sessions): another
-node answers the client with an error frame (`code` `UNKNOWN`) and records nothing. It has the SQLite journal's
+expires the question at its deadline. Answers sent to an AI endpoint can arrive on any
+node when the cluster relay is enabled (`atmosphere.ai.approval.cluster-relay=true`,
+below) with a cluster broadcaster; otherwise route answers to the parking node (sticky
+sessions): another node answers the client with an error frame (`code` `UNKNOWN`) and
+records nothing. Answers through an `AiPipeline` (A2A, AG-UI, agents, coordinators,
+in-process) are taken on their own node only. A node that parked a run, was taken for
+gone and finds another node holding it lets go of it: the clients still following it
+there see its replay end with an error naming the other node. It has the SQLite journal's
 contract and semantics; leases, `commitIfPending` and appends are guarded by
 PostgreSQL row locks, so two nodes never both hold a run's lease or both commit its
 step (see the class Javadoc and `modules/checkpoint-postgres/README.md`). Unlike

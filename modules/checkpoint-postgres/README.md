@@ -110,12 +110,18 @@ var journal = new PostgresEffectJournal(dataSource, "runs_prod", 10_000, 2_000,
   once it holds the run's lease, which node parked it: of two nodes restoring
   the same run at once, the second finds the first's park and lets go. The
   question of a parked run is pending only on the node that parked it, which
-  records its answer and expires it at its deadline. Answers can arrive on any
-  node when the cluster relay is enabled
+  records its answer and expires it at its deadline. Answers sent to an AI
+  endpoint can arrive on any node when the cluster relay is enabled
   (`atmosphere.ai.approval.cluster-relay=true`) with a cluster broadcaster;
   otherwise route answers to the parking node (sticky sessions): another node
   answers the client with an error frame (`code` `UNKNOWN`) and records
-  nothing.
+  nothing. With the relay on, the receiving node is not told whether the
+  holding node took the answer. Answers through an `AiPipeline` (A2A, AG-UI,
+  agents, coordinators, in-process) are taken on their own node only. A node
+  still holding a run that another live node parked since lets go of it; an
+  answer reaching it there is not recorded there (it is relayed, or the
+  client gets `UNKNOWN`), and the clients still following the run there see
+  its replay end with an error naming the other node.
 - **Clocks.** A lease and a node's presence expire by the clock of the node
   that wrote them (the journal's `Clock`, never the database's): the nodes need
   clocks that agree well within the lease time.
