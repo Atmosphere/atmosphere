@@ -73,7 +73,9 @@ var journal = new PostgresEffectJournal(dataSource, "runs_prod", 10_000, 2_000,
   `sqlite`, `postgres` or `memory`) fails startup. On Quarkus the journal's
   calls run on threads of their own, outside any JTA transaction of the
   request thread, and the deployment registers the journal for native
-  reflection.
+  reflection. A request thread that holds a connection enlisted in its
+  transaction while the journal takes a second one needs two connections of
+  the pool at once: size the pool for it.
 - **Tables.** `<prefix>` (the history), `<prefix>_run_meta`,
   `<prefix>_run_lease`, `<prefix>_meta` (whether the payloads are encrypted, and
   a value encrypted under the key that checks it) and `<prefix>_node` (the
@@ -103,8 +105,17 @@ var journal = new PostgresEffectJournal(dataSource, "runs_prod", 10_000, 2_000,
   A node's reconcile pass leaves a run parked by another node that is alive to
   that node (it neither drives nor holds it, nor counts it against
   `max-parked-runs`), and restores it once that node's presence expired or was
-  withdrawn. The answer to a parked question, or its deadline, still wakes the
-  run on whichever node receives it: the lease keeps it to one driver.
+  withdrawn. Every other path that would drive a run asks the same (a timer
+  fire, a resume refused because the run is parked), and a wake reads again,
+  once it holds the run's lease, which node parked it: of two nodes restoring
+  the same run at once, the second finds the first's park and lets go. The
+  question of a parked run is pending only on the node that parked it, which
+  records its answer and expires it at its deadline. Answers can arrive on any
+  node when the cluster relay is enabled
+  (`atmosphere.ai.approval.cluster-relay=true`) with a cluster broadcaster;
+  otherwise route answers to the parking node (sticky sessions): another node
+  answers the client with an error frame (`code` `UNKNOWN`) and records
+  nothing.
 - **Clocks.** A lease and a node's presence expire by the clock of the node
   that wrote them (the journal's `Clock`, never the database's): the nodes need
   clocks that agree well within the lease time.

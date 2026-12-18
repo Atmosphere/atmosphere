@@ -37,6 +37,12 @@ import java.util.concurrent.FutureTask;
  * own the journal's connection is obtained and used outside any transaction,
  * and commits on its own.</p>
  *
+ * <p>A caller that holds a connection enlisted in its transaction keeps it
+ * while the journal's call borrows another from the same pool: such a caller
+ * needs two of the pool's connections at once, and a pool sized for one per
+ * request thread can starve, each caller waiting for a connection the
+ * others hold. Size the pool for the journal's connection too.</p>
+ *
  * <p>The caller waits for the call to finish, even when interrupted: a
  * journal write is never left running behind a caller that went on as if it
  * had not happened. The interrupt is kept, set again once the call returns.

@@ -520,9 +520,16 @@ node cannot resolve is re-broadcast on the `/__atmosphere/approvals` channel of 
 broadcaster factory, and the node that holds the approval resolves it. It needs a cluster
 broadcaster (Redis, Kafka or `ClusterBroadcastFilter`) to leave the node, it is resolved by
 approval id on whichever node holds it (so turn it on only where the cluster bus is trusted), and
-the application's shutdown removes it. Each application in a JVM has its own relay or none. An
-answer to a question a `@Prompt` body asked a human (`/__approval/hin_…`, see *Typed human input*)
-is never relayed: it must reach the node whose turn asked the question.
+the application's shutdown removes it. Each application in a JVM has its own relay or none. The
+same knob relays the answer to a question a `@Prompt` body asked a human (`/__approval/hin_…`, see
+*Typed human input*): an answer to no question pending on the node that receives it is published,
+with the answerer that node authenticated (principal, connection, roles), on
+`/__atmosphere/human-inputs` (`ClusterHumanInputRelay`), and the node holding the question takes it
+as an answer from that answerer, checking who may answer as for any answer (an `anonymous` run's
+question, answerable only on the connection that asked it, is refused there). A relayed answer is
+never published again, and the receiving node is not told how it was taken. With the relay off,
+such an answer is not recorded: the client gets an error frame with `code` `UNKNOWN`. An answer
+given through `AiPipeline` is not relayed.
 
 ## Durable Agent Runs (deterministic replay)
 
@@ -604,8 +611,11 @@ that went away is found and driven on by another node that runs the run's endpoi
 The nodes announce themselves in the shared journal and renew that presence while
 they run: a run parked by a node that is still up is left to it (not driven, not
 held, not counted against `max-parked-runs`) until its presence expires or it shuts
-down, while the answer to its question, or its deadline, wakes it on whichever node
-receives it. It has the SQLite journal's
+down; its question is pending only on that node, which records the answer and
+expires the question at its deadline. Answers can arrive on any node when the cluster
+relay is enabled (`atmosphere.ai.approval.cluster-relay=true`, below) with a cluster
+broadcaster; otherwise route answers to the parking node (sticky sessions): another
+node answers the client with an error frame (`code` `UNKNOWN`) and records nothing. It has the SQLite journal's
 contract and semantics; leases, `commitIfPending` and appends are guarded by
 PostgreSQL row locks, so two nodes never both hold a run's lease or both commit its
 step (see the class Javadoc and `modules/checkpoint-postgres/README.md`). Unlike
@@ -613,7 +623,9 @@ step (see the class Javadoc and `modules/checkpoint-postgres/README.md`). Unlike
 that fails to open, fails startup (as does a `journal` value other than `sqlite`,
 `postgres` or `memory`, on either host). The datasource must hand out plain
 connections, not transaction-aware ones: on Quarkus the journal's calls run on threads
-of their own, outside any JTA transaction of the request thread. The durable timers (approval expiry, park timers)
+of their own, outside any JTA transaction of the request thread (a request thread
+holding an enlisted connection then needs a second one from the pool: size it for
+that). The durable timers (approval expiry, park timers)
 stay on each node, in a SQLite file at `<path>.timers` (so `path` must be local to
 the node and differ from every other node's), so parking also needs the
 `org.xerial:sqlite-jdbc` driver (without it the timers do not start, with a WARN, and
@@ -2115,11 +2127,14 @@ public void onPrompt(String message, StreamingSession session, HumanDesk desk) {
   a reloaded page reattached): holding the connection is the authority, as for a
   tool approval. A refused answer is logged at WARN and the question keeps waiting.
   On `@AiEndpoint` the answerer receives an error frame
-  (`{"type":"error","code":"REFUSED"|"MALFORMED"|"TOO_LARGE","requestId":...,"recoverable":true}`);
+  (`{"type":"error","code":"REFUSED"|"MALFORMED"|"TOO_LARGE"|"UNKNOWN","requestId":...,"recoverable":true}`);
   nothing is written on the run's own session.
 - **Routing.** An answer to a `hin_` id is resolved on the node's own registry: it is
-  never run as a prompt, and never published by the cluster approval relay (a
-  question waits on the node whose turn asked it). An `AiPipeline` resolves it
+  never run as a prompt, and never handed to the tool-approval channel (a question
+  waits on the node whose turn asked it). An answer to no question pending on the
+  endpoint's node is relayed to the node holding it when the cluster relay is on
+  (`ClusterHumanInputRelay`, see *Approve on any node*), or else answered with an
+  error frame of `code` `UNKNOWN`. An `AiPipeline` resolves it
   through `tryResolveApproval(message, caller)`, the registry being the one of the
   `HumanDesk` among its tool injectables, or `setHumanInputs(...)`. The A2A
   (`@Agent`, `@Coordinator`) and AG-UI bridges hand it to their pipeline with no
@@ -2174,7 +2189,7 @@ public void onPrompt(String message, StreamingSession session, HumanDesk desk) {
   question live and unrecorded (WARN). While a question waits, the drive's lease
   renewal keeps the run on its node, as it does for an approval wait; an answer
   given after the drive lost its run is delivered to the body but not recorded.
-  On a journal that supports `commitIfPending` (both bundled ones), the answer is
+  On a journal that supports `commitIfPending` (the bundled ones), the answer is
   committed in one atomic step, so an answer never overwrites an ending committed
   before it. The record holds the answer itself, who gave it and a decline's
   reason; it is stored as the effect journal stores every payload (the bundled
