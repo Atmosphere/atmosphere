@@ -387,7 +387,9 @@ public final class DurableRunSpine {
      * declining a parked run. Only the application's
      * {@link ParkedRuns} mints the {@code token}, for a run it holds waking
      * or restoring; the run's principal was checked when its answer was
-     * (Correctness Invariant #6).
+     * (Correctness Invariant #6). Once the lease is claimed the journal is
+     * read again: a run no park holds any more is not driven
+     * ({@link ResumeOutcome.None#notParked()}), its lease given back.
      *
      * @param token the run to drive, from the application's parked runs
      */
@@ -465,6 +467,14 @@ public final class DurableRunSpine {
             logger.info("Durable run {}: still leased by a live driver; not resuming", runId);
             return ResumeOutcome.None.leased();
         }
+        if (!declineParked && !stillParked(runId)) {
+            // A wake decided on before the lease was claimed: the run may have
+            // been driven to its end since (on another node sharing the
+            // journal, its history retained), and is not driven again.
+            journal.releaseLease(runId, owner);
+            logger.info("Durable run {}: no longer held by its park; not woken", runId);
+            return ResumeOutcome.None.notParked();
+        }
         var promptRecord = journal.lookupCommitted(runId, EffectKeys.promptInput(runId));
         var seedRecord = journal.lookupCommitted(runId, EffectKeys.runInput(runId));
         if (promptRecord.isEmpty() && seedRecord.isEmpty()) {
@@ -514,6 +524,24 @@ public final class DurableRunSpine {
         ctx.seedModelTurnBytes(committedModelTurnBytes(runId));
         logger.info("Durable run {}: resuming in replay mode ({})", runId, by);
         return new ResumeOutcome.Resume(ctx, seed, prompt);
+    }
+
+    /**
+     * Whether a park still holds {@code runId} ({@link #parkedInJournal}),
+     * read again with its lease held: the lease is given back when the
+     * journal cannot be read, and the failure propagates.
+     */
+    private boolean stillParked(String runId) {
+        try {
+            return parkedInJournal(runId);
+        } catch (RuntimeException e) {
+            try {
+                journal.releaseLease(runId, owner);
+            } catch (RuntimeException releaseFailure) {
+                e.addSuppressed(releaseFailure);
+            }
+            throw e;
+        }
     }
 
     /**
@@ -679,13 +707,15 @@ public final class DurableRunSpine {
 
         /**
          * Nothing to resume (disabled, no seed, lease still live, unreadable
-         * seed, or a park holds the run).
+         * seed, a park holds the run, or, for a wake, none does any more).
          */
         record None(String reason) implements ResumeOutcome {
 
             private static final String PARKED = "run parked";
 
             private static final String LEASED = "run still leased";
+
+            private static final String NOT_PARKED = "run no longer parked";
 
             /** Not resumed: a park holds the run ({@link DurableRunSpine#beginResume}). */
             public static None parked() {
@@ -708,6 +738,21 @@ public final class DurableRunSpine {
             /** Whether another owner held the run's lease ({@link #leased()}). */
             public boolean isLeased() {
                 return LEASED.equals(reason);
+            }
+
+            /**
+             * Not woken: once its lease was claimed, the run's journal showed
+             * no park holding it any more (it was driven to its end since, or
+             * its question withdrawn) ({@link DurableRunSpine#beginWake}); the
+             * lease was given back.
+             */
+            public static None notParked() {
+                return new None(NOT_PARKED);
+            }
+
+            /** Whether no park held the run any more ({@link #notParked()}). */
+            public boolean isNotParked() {
+                return NOT_PARKED.equals(reason);
             }
         }
 

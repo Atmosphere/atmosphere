@@ -316,6 +316,51 @@ public interface EffectJournal {
     void releaseLease(String runId, String owner);
 
     /**
+     * Whether this journal keeps the presence of the nodes that share it
+     * ({@link #announceNode}, {@link #isNodeAlive}, {@link #withdrawNode}).
+     * {@code false} by default: a journal of one node (in memory, a SQLite
+     * file) has no other node to tell apart. A journal several nodes share
+     * overrides the three methods and returns {@code true}.
+     */
+    default boolean tracksNodes() {
+        return false;
+    }
+
+    /**
+     * Record that the node whose lease owner is {@code owner} is alive for
+     * {@code ttl} from now, replacing what it announced before. A node renews
+     * its presence well within {@code ttl} while it runs; one that stops
+     * renewing (it crashed) is no longer {@linkplain #isNodeAlive alive} once
+     * {@code ttl} passed. The default records nothing.
+     */
+    default void announceNode(String owner, Duration ttl) {
+        Objects.requireNonNull(owner, "owner");
+        Objects.requireNonNull(ttl, "ttl");
+    }
+
+    /**
+     * Whether the node whose lease owner is {@code owner} announced itself
+     * ({@link #announceNode}) and its presence has not expired nor been
+     * withdrawn. A run parked by a live node other than the caller is that
+     * node's to wake: the caller's reconcile pass leaves it alone. The
+     * default returns {@code false}, so every node is taken for gone and a
+     * restarted node restores every parked run it finds, as it always did.
+     */
+    default boolean isNodeAlive(String owner) {
+        Objects.requireNonNull(owner, "owner");
+        return false;
+    }
+
+    /**
+     * Remove the presence {@code owner} announced, as its node shuts down
+     * cleanly: the runs it parked are left for the other nodes at once,
+     * without waiting for its presence to expire. The default records nothing.
+     */
+    default void withdrawNode(String owner) {
+        Objects.requireNonNull(owner, "owner");
+    }
+
+    /**
      * Mark the run terminal so its history becomes eligible for retention
      * eviction (closing the terminal path, Correctness Invariant #2). Pass
      * {@link EffectStatus#COMMITTED} for success or {@link EffectStatus#FAILED}

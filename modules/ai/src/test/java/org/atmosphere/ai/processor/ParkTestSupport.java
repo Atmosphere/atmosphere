@@ -426,6 +426,26 @@ final class ParkTestSupport {
         }
 
         @Override
+        public boolean tracksNodes() {
+            return delegate.tracksNodes();
+        }
+
+        @Override
+        public void announceNode(String owner, Duration ttl) {
+            delegate.announceNode(owner, ttl);
+        }
+
+        @Override
+        public boolean isNodeAlive(String owner) {
+            return delegate.isNodeAlive(owner);
+        }
+
+        @Override
+        public void withdrawNode(String owner) {
+            delegate.withdrawNode(owner);
+        }
+
+        @Override
         public void markTerminal(String runId, EffectStatus terminal) {
             delegate.markTerminal(runId, terminal);
         }

@@ -149,12 +149,11 @@ final class HumanInputPark {
         var parkKey = EffectKeys.humanInputPark(stepKey);
         // 1. The step, recorded pending; the deadline an earlier drive parked with.
         Instant deadline;
-        boolean recordCommitted;
+        ParkRecord recorded;
         try {
             var earlier = journal.lookupCommitted(runId, parkKey);
-            recordCommitted = earlier.isPresent();
-            deadline = recordCommitted ? ParkRecord.decode(earlier.get().resultPayload()).deadline()
-                    : Instant.now().plus(question.timeout());
+            recorded = earlier.isPresent() ? ParkRecord.decode(earlier.get().resultPayload()) : null;
+            deadline = recorded != null ? recorded.deadline() : Instant.now().plus(question.timeout());
         } catch (RuntimeException e) {
             logger.warn("Durable run {}: the park record of human input '{}' cannot be read ({}); it is asked live",
                     runId, question.key(), e.toString());
@@ -195,10 +194,17 @@ final class HumanInputPark {
         }
         // 4. The park record: from now on the run is parked in its journal.
         try {
-            if (!recordCommitted) {
+            if (recorded == null) {
                 journal.appendPending(runId, EffectKind.HUMAN_INPUT, parkKey,
                         EffectKeys.sha256Hex("human-input-park", stepKey));
-                journal.commitIfPending(runId, parkKey, new ParkRecord(requestId, deadline).encode());
+                journal.commitIfPending(runId, parkKey,
+                        new ParkRecord(requestId, deadline, context.owner()).encode());
+            } else if (!context.owner().equals(recorded.owner())) {
+                // Parked again here, on a node other than the one that parked it
+                // first (restored after that node was lost): the record names
+                // this node, under the lease this drive holds, so another node's
+                // reconcile pass leaves the run to this one while it lives.
+                journal.commit(runId, parkKey, recorded.withOwner(context.owner()).encode());
             }
             // The drive that finishes the run closes its park.
             context.noteParkRecorded();

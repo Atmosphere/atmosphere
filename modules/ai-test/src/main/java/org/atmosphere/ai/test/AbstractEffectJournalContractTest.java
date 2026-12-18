@@ -77,6 +77,15 @@ public abstract class AbstractEffectJournalContractTest {
     protected abstract EffectJournal createJournal(int maxRuns, int maxEffectsPerRun, Clock clock);
 
     /** The {@link EffectJournal#name()} the store reports. */
+    /**
+     * Whether the journal keeps the presence of the nodes that share it
+     * ({@link EffectJournal#tracksNodes()}): {@code false} for a journal of
+     * one node, which keeps the SPI's defaults.
+     */
+    protected boolean expectsNodePresence() {
+        return false;
+    }
+
     protected abstract String expectedName();
 
     /** How many runs the store retains. */
@@ -128,6 +137,7 @@ public abstract class AbstractEffectJournalContractTest {
         assertTrue(journal.renewsLeaseAtomically());
         assertTrue(journal.listsPendingSteps());
         assertTrue(journal.listsCommittedSteps());
+        assertEquals(expectsNodePresence(), journal.tracksNodes());
     }
 
     @Test
@@ -353,6 +363,41 @@ public abstract class AbstractEffectJournalContractTest {
                 "an expired lease is reclaimable by a new owner");
         journal.releaseLease("r1", "ownerB");
         assertTrue(journal.claimLease("r1", "ownerC", Duration.ofMinutes(1)), "a released lease is free");
+    }
+
+    // --- node presence ---------------------------------------------------------
+
+    @Test
+    protected void aNodeIsAliveFromItsAnnouncementUntilItExpiresOrIsWithdrawn() {
+        var clock = new TestClock(START);
+        var nodeA = open(clock);
+        var nodeB = open(clock);
+        nodeA.announceNode("ownerA", Duration.ofMinutes(1));
+        if (!expectsNodePresence()) {
+            // One node's journal: no other node to tell apart, every owner reads as gone.
+            assertFalse(nodeA.isNodeAlive("ownerA"));
+            assertFalse(nodeB.isNodeAlive("ownerA"));
+            nodeA.withdrawNode("ownerA");
+            assertFalse(nodeA.isNodeAlive("ownerA"));
+            return;
+        }
+        assertTrue(nodeB.isNodeAlive("ownerA"), "another node sees the announced node alive");
+        assertFalse(nodeB.isNodeAlive("ownerB"), "a node that never announced itself is not alive");
+
+        clock.advance(Duration.ofSeconds(50));
+        nodeA.announceNode("ownerA", Duration.ofMinutes(1));
+        clock.advance(Duration.ofSeconds(50));
+        assertTrue(nodeB.isNodeAlive("ownerA"), "a renewal extends the presence from the time it was made");
+
+        clock.advance(Duration.ofSeconds(11));
+        assertFalse(nodeB.isNodeAlive("ownerA"), "a presence not renewed for its time to live expires");
+
+        nodeA.announceNode("ownerA", Duration.ofMinutes(1));
+        assertTrue(nodeB.isNodeAlive("ownerA"), "an expired node that announces itself again is alive");
+        nodeB.withdrawNode("ownerB"); // another owner's: no-op
+        assertTrue(nodeB.isNodeAlive("ownerA"));
+        nodeA.withdrawNode("ownerA");
+        assertFalse(nodeB.isNodeAlive("ownerA"), "a withdrawn node is gone at once");
     }
 
     @Test

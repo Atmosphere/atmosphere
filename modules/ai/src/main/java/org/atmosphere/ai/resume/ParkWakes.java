@@ -24,7 +24,9 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -74,6 +76,22 @@ import java.util.function.Consumer;
  * an outage, however long, gives nothing up: a run whose question ended is
  * driven on, and one whose question's deadline passed is expired.
  *
+ * <h2>Nodes sharing a journal</h2>
+ * A journal several nodes share ({@link EffectJournal#tracksNodes()}) lists
+ * every node's parked runs to every node. While its park timers run, this
+ * application announces its node in the journal
+ * ({@link EffectJournal#announceNode}) and renews it every third of the
+ * lease time; it withdraws it when they stop. A park records the node that
+ * parked the run ({@link ParkRecord#owner()}), and the reconcile pass leaves
+ * a run parked by another node that is still alive to that node: it neither
+ * holds it, nor arms its timer, nor drives it. Once that node's presence
+ * expires or is withdrawn, the next pass restores the run here; a pass that
+ * left a run to a live node runs again sooner than every
+ * {@value #RECONCILE_MINUTES} minutes, so a node that restarted under a new
+ * owner takes its own earlier parks back soon after its old presence
+ * expired. An answer, an expiry or a cancel that reaches this node is
+ * recorded whoever parked the run: the lease keeps it to one driver.
+ *
  * @since 4.0
  */
 public final class ParkWakes {
@@ -102,6 +120,12 @@ public final class ParkWakes {
     /** The page the reconcile pass reads the journal's pending questions by. */
     static final int RECONCILE_PAGE = EffectJournal.MAX_PENDING_PAGE;
 
+    /** The shortest wait before the next pass after one that left runs to a live node. */
+    static final Duration LIVE_RECHECK_MIN = Duration.ofMinutes(1);
+
+    /** The shortest period between two renewals of this node's presence. */
+    private static final Duration PRESENCE_PERIOD_MIN = Duration.ofMillis(100);
+
     /** How the cancel of a parked run ({@link #cancel}) went. */
     public enum CancelOutcome {
         /** The run was finished as cancelled. */
@@ -125,6 +149,22 @@ public final class ParkWakes {
     // Held runs whose timer could not be armed; the reconcile pass arms them.
     // At most as many as runs are held: a run not held is dropped by the pass.
     private final java.util.Set<String> unarmed = ConcurrentHashMap.newKeySet();
+    // Whether the last reconcile pass left a run to another live node: the
+    // next pass then comes sooner (nextPassWait).
+    private volatile boolean leftToLiveNodes;
+    // This node's presence in a journal several nodes share, while the park
+    // timers run: announced on start, renewed by the heartbeat, withdrawn on
+    // stop. Guarded by presenceLock, so a renewal never follows the withdrawal.
+    // A lock rather than a monitor: it is held across a journal call, on virtual threads.
+    private final java.util.concurrent.locks.ReentrantLock presenceLock =
+            new java.util.concurrent.locks.ReentrantLock();
+    private boolean presenceOn;
+    private Announced announced;
+    private final AtomicReference<CountDownLatch> heartbeat = new AtomicReference<>();
+
+    /** What this node announced, and in which journal: withdrawn from that journal. */
+    private record Announced(EffectJournal journal, String owner) {
+    }
 
     /**
      * @param runs   the application's durable-run state
@@ -152,6 +192,7 @@ public final class ParkWakes {
                 previous.parkedSettler(null);
             }
         }
+        startPresence();
         var stop = new CountDownLatch(1);
         var running = loop.getAndSet(stop);
         if (running != null) {
@@ -161,14 +202,19 @@ public final class ParkWakes {
             try {
                 do {
                     reconcile();
-                } while (!stop.await(RECONCILE_MINUTES, TimeUnit.MINUTES));
+                } while (!stop.await(nextPassWait().toNanos(), TimeUnit.NANOSECONDS));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
         });
     }
 
-    /** Undo {@link #start()}: answers to parked questions are no longer recorded, the reconcile pass stops. */
+    /**
+     * Undo {@link #start()}: answers to parked questions are no longer
+     * recorded, the reconcile pass stops, and this node's presence is
+     * withdrawn from a journal several nodes share, so they take its parked
+     * runs over without waiting for it to expire.
+     */
     void stop() {
         var running = loop.getAndSet(null);
         if (running != null) {
@@ -177,6 +223,120 @@ public final class ParkWakes {
         var inputs = settling.getAndSet(null);
         if (inputs != null) {
             inputs.parkedSettler(null);
+        }
+        stopPresence();
+    }
+
+    /**
+     * How long the reconcile loop waits for its next pass: every
+     * {@value #RECONCILE_MINUTES} minutes, or, when the last pass left runs
+     * to another live node, twice the lease time (at least
+     * {@link #LIVE_RECHECK_MIN}), by which a node that stopped renewing its
+     * presence is gone.
+     */
+    private Duration nextPassWait() {
+        var period = Duration.ofMinutes(RECONCILE_MINUTES);
+        if (!leftToLiveNodes) {
+            return period;
+        }
+        var recheck = runs.ownSpine().leaseTtl().multipliedBy(2);
+        if (recheck.compareTo(LIVE_RECHECK_MIN) < 0) {
+            recheck = LIVE_RECHECK_MIN;
+        }
+        return recheck.compareTo(period) < 0 ? recheck : period;
+    }
+
+    // ------------------------------------------------------------ presence
+
+    /** Announce this node now and renew it every third of the lease time until {@link #stopPresence()}. */
+    private void startPresence() {
+        presenceLock.lock();
+        try {
+            presenceOn = true;
+        } finally {
+            presenceLock.unlock();
+        }
+        announce();
+        var beat = new CountDownLatch(1);
+        var previous = heartbeat.getAndSet(beat);
+        if (previous != null) {
+            previous.countDown();
+        }
+        Thread.ofVirtual().name("atmosphere-node-presence").start(() -> {
+            try {
+                while (!beat.await(presencePeriod().toNanos(), TimeUnit.NANOSECONDS)) {
+                    announce();
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+    }
+
+    private Duration presencePeriod() {
+        var period = runs.ownSpine().leaseTtl().dividedBy(3);
+        return period.compareTo(PRESENCE_PERIOD_MIN) < 0 ? PRESENCE_PERIOD_MIN : period;
+    }
+
+    /**
+     * Announce, or renew, this node's presence in its spine's journal, for
+     * the lease time, while the park timers run and the journal keeps the
+     * presence of nodes: before a run of this node can park, so its park is
+     * never taken for one no node holds. A spine replaced or removed since the
+     * last announcement has that announcement withdrawn. A journal that fails
+     * is logged: the next renewal tries again.
+     */
+    void announce() {
+        presenceLock.lock();
+        try {
+            if (!presenceOn) {
+                return;
+            }
+            var spine = runs.ownSpine();
+            var current = spine.enabled() && spine.journal().tracksNodes()
+                    ? new Announced(spine.journal(), spine.owner()) : null;
+            if (announced != null && !announced.equals(current)) {
+                withdraw(announced);
+                announced = null;
+            }
+            if (current == null) {
+                return;
+            }
+            try {
+                current.journal().announceNode(current.owner(), spine.leaseTtl());
+                announced = current;
+            } catch (RuntimeException e) {
+                logger.warn("Node {}: its presence could not be renewed in the journal ({}); the next renewal "
+                        + "tries again", current.owner(), e.toString());
+            }
+        } finally {
+            presenceLock.unlock();
+        }
+    }
+
+    private void stopPresence() {
+        var beat = heartbeat.getAndSet(null);
+        if (beat != null) {
+            beat.countDown();
+        }
+        presenceLock.lock();
+        try {
+            presenceOn = false;
+            if (announced != null) {
+                withdraw(announced);
+                announced = null;
+            }
+        } finally {
+            presenceLock.unlock();
+        }
+    }
+
+    private static void withdraw(Announced announced) {
+        try {
+            announced.journal().withdrawNode(announced.owner());
+        } catch (RuntimeException e) {
+            logger.warn("Node {}: its presence could not be withdrawn from the journal ({}); it expires",
+                    announced.owner(), e.toString());
         }
     }
 
@@ -424,6 +584,15 @@ public final class ParkWakes {
                 logger.info("Durable run {}: its lease is held by another owner; its wake waits for it", runId);
                 freeSlot.run();
                 notNow(runId, held.endpointPath(), leaseWait());
+                return;
+            }
+            if (outcome instanceof DurableRunSpine.ResumeOutcome.None none && none.isNotParked()) {
+                // Driven to its end since this wake was decided on (on another
+                // node sharing the journal, say): nothing is left to wake, and
+                // not a failed start. The spine gave the lease back.
+                logger.info("Durable run {}: no longer parked; its wake is dropped", runId);
+                freeSlot.run();
+                forgetEnded(runId);
                 return;
             }
             if (!(outcome instanceof DurableRunSpine.ResumeOutcome.Resume resume) || resume.prompt() == null) {
@@ -777,8 +946,9 @@ public final class ParkWakes {
      * is still ahead is driven again so it parks again here, its question
      * answerable. A journal that lists committed steps is paged for runs whose
      * question ended but that were never driven on, and each is driven on
-     * ({@code driveOnStranded}). Runs once at a time; a pass already running
-     * makes this one return at once.
+     * ({@code driveOnStranded}). A run parked by another node that is still
+     * alive is left to that node (see the class Javadoc). Runs once at a
+     * time; a pass already running makes this one return at once.
      *
      * @return how many runs this pass restored or drove on
      */
@@ -787,6 +957,8 @@ public final class ParkWakes {
             return 0;
         }
         var restored = 0;
+        // Whether each node named by a park is alive, read once per pass.
+        var liveness = new HashMap<String, Boolean>();
         try {
             var journal = runs.ownSpine().journal();
             var timers = runs.parkTimers().orElse(null);
@@ -798,18 +970,19 @@ public final class ParkWakes {
             do {
                 var page = journal.pendingSteps(EffectKind.HUMAN_INPUT, RECONCILE_PAGE, cursor);
                 for (var step : page.steps()) {
-                    if (reconcile(journal, timers, step)) {
+                    if (reconcile(journal, timers, step, liveness)) {
                         restored++;
                     }
                 }
                 cursor = page.next();
             } while (cursor != null);
             if (journal.listsCommittedSteps()) {
-                restored += driveOnStranded(journal);
+                restored += driveOnStranded(journal, liveness);
             }
         } catch (RuntimeException e) {
             logger.warn("Parked runs: the reconcile pass failed ({}); the next one tries again", e.toString(), e);
         } finally {
+            leftToLiveNodes = liveness.containsValue(Boolean.TRUE);
             reconciling.set(false);
         }
         if (restored > 0) {
@@ -850,7 +1023,7 @@ public final class ParkWakes {
      *
      * @return how many runs were driven on
      */
-    private int driveOnStranded(EffectJournal journal) {
+    private int driveOnStranded(EffectJournal journal, Map<String, Boolean> liveness) {
         var parked = runs.parkedRuns();
         var driven = 0;
         String last = null;
@@ -873,7 +1046,7 @@ public final class ParkWakes {
                     logger.debug("Durable run {}: its journal could not be read by the reconcile pass", runId, e);
                     continue;
                 }
-                if (scan == null || !scan.ended()) {
+                if (scan == null || !scan.ended() || parkedByAnotherLiveNode(journal, scan.record(), liveness)) {
                     continue;
                 }
                 var seed = promptSeed(runId).orElse(null);
@@ -913,7 +1086,33 @@ public final class ParkWakes {
         fired(new ParkTimers.Armed(runId, path, Instant.now(), 0), false);
     }
 
-    private boolean reconcile(EffectJournal journal, ParkTimers timers, EffectRecord step) {
+    /**
+     * Whether {@code record} names a node other than this one that is still
+     * alive ({@link EffectJournal#isNodeAlive}): the run is that node's to
+     * wake, and the reconcile pass leaves it alone. Each node is asked about
+     * once per pass ({@code liveness}); a journal that cannot tell is taken
+     * to say it is alive, so a run is never driven twice on a read that
+     * failed: the next pass asks again.
+     */
+    private boolean parkedByAnotherLiveNode(EffectJournal journal, ParkRecord record,
+                                            Map<String, Boolean> liveness) {
+        var owner = record.owner();
+        if (owner == null || owner.equals(runs.ownSpine().owner())) {
+            return false;
+        }
+        return liveness.computeIfAbsent(owner, node -> {
+            try {
+                return journal.isNodeAlive(node);
+            } catch (RuntimeException e) {
+                logger.warn("Node {}: whether it is alive could not be read ({}); its parked runs are left to "
+                        + "it until the next pass", node, e.toString());
+                return true;
+            }
+        });
+    }
+
+    private boolean reconcile(EffectJournal journal, ParkTimers timers, EffectRecord step,
+                              Map<String, Boolean> liveness) {
         var runId = step.runId();
         var parked = runs.parkedRuns();
         if (parked.holds(runId)) {
@@ -929,6 +1128,13 @@ public final class ParkWakes {
             record = ParkRecord.decode(park.get().resultPayload());
         } catch (IllegalArgumentException e) {
             logger.debug("Durable run {}: unreadable park record", runId, e);
+            return false;
+        }
+        if (parkedByAnotherLiveNode(journal, record, liveness)) {
+            // Parked by another node that is alive: its timer and its answers
+            // wake it there. Neither held nor armed here, so it takes no place
+            // under this node's cap.
+            logger.debug("Durable run {}: parked by live node {}; left to it", runId, record.owner());
             return false;
         }
         var seed = promptSeed(runId).orElse(null);
@@ -1087,17 +1293,7 @@ public final class ParkWakes {
                 // It ended (or its question was withdrawn) since: what this node
                 // still keeps for it goes, and nothing more is recorded.
                 releaseLease(runId);
-                cancelTimer(runId);
-                runs.parkedRuns().finish(runId);
-                failedStarts.remove(runId);
-                unarmed.remove(runId);
-                for (var driver : drivers.values()) {
-                    try {
-                        driver.forget(runId);
-                    } catch (RuntimeException e) {
-                        logger.warn("Durable run {}: an endpoint could not let go of it ({})", runId, e.toString());
-                    }
-                }
+                forgetEnded(runId);
                 logger.info("Durable run {}: no longer held by its park; not ended again", runId);
                 return;
             }
@@ -1146,6 +1342,25 @@ public final class ParkWakes {
             rearm(fired, Instant.now().plus(delay));
         } else {
             armAt(runId, path, Instant.now().plus(delay));
+        }
+    }
+
+    /**
+     * What this node keeps for {@code runId}, which no park holds any more
+     * (it ended), goes: its timer, its hold and its endpoints' state of it.
+     * Nothing is recorded, and no lease is touched.
+     */
+    private void forgetEnded(String runId) {
+        cancelTimer(runId);
+        runs.parkedRuns().finish(runId);
+        failedStarts.remove(runId);
+        unarmed.remove(runId);
+        for (var driver : drivers.values()) {
+            try {
+                driver.forget(runId);
+            } catch (RuntimeException e) {
+                logger.warn("Durable run {}: an endpoint could not let go of it ({})", runId, e.toString());
+            }
         }
     }
 
