@@ -957,6 +957,42 @@ class AtmosphereProcessor {
      * {@code atmosphere-ai} is present) carries no runtime cost beyond one startup
      * observer.
      */
+    /**
+     * Registers for native-image reflection what the durable-runs producer
+     * reaches reflectively for {@code quarkus.atmosphere.durable-runs.journal=postgres},
+     * when {@code atmosphere-checkpoint-postgres} is on the classpath: the
+     * PostgreSQL journal's constructors, the cipher its key builds
+     * ({@code AesGcmCheckpointCipher.fromBase64}, {@code CheckpointCipher}),
+     * and the classes of this node's durable timers (their SQLite store,
+     * service, approval expiry and park timers, and the SQLite JDBC driver
+     * the producer initializes). Without the module nothing is registered.
+     */
+    @BuildStep
+    void registerPostgresJournalReflection(BuildProducer<ReflectiveClassBuildItem> reflectiveClasses) {
+        if (!isClassPresent(POSTGRES_EFFECT_JOURNAL)) {
+            return;
+        }
+        reflectiveClasses.produce(ReflectiveClassBuildItem.builder(POSTGRES_JOURNAL_REFLECTIVE_TYPES)
+                .constructors()
+                .methods()
+                .reason("quarkus.atmosphere.durable-runs.journal=postgres (atmosphere-checkpoint-postgres present)")
+                .build());
+    }
+
+    static final String POSTGRES_EFFECT_JOURNAL = "org.atmosphere.checkpoint.postgres.PostgresEffectJournal";
+
+    /** What the durable-runs producer reaches reflectively for the PostgreSQL journal. */
+    static final String[] POSTGRES_JOURNAL_REFLECTIVE_TYPES = {
+            POSTGRES_EFFECT_JOURNAL,
+            "org.atmosphere.checkpoint.CheckpointCipher",
+            "org.atmosphere.checkpoint.AesGcmCheckpointCipher",
+            "org.atmosphere.checkpoint.DurableTimerStore",
+            "org.atmosphere.checkpoint.SqliteDurableTimerStore",
+            "org.atmosphere.checkpoint.DurableTimerService",
+            "org.atmosphere.checkpoint.DurableApprovalExpiry",
+            "org.atmosphere.checkpoint.DurableParkTimers",
+            "org.sqlite.JDBC"};
+
     @BuildStep
     void registerDurableRunsProducer(BuildProducer<AdditionalBeanBuildItem> beans) {
         if (!isClassPresent("org.atmosphere.ai.resume.DurableRunSpineHolder")) {

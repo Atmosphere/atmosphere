@@ -989,6 +989,8 @@ public interface AtmosphereConfig {
          * (same-process idempotency only). Defaults to {@code sqlite}; falls
          * back to the in-memory journal with a NOT-crash-durable warning when
          * {@code atmosphere-checkpoint} is absent (Correctness Invariant #5).
+         * Read ignoring case; any other value fails startup rather than
+         * running on the in-memory journal.
          *
          * @return the journal backend name
          */
@@ -999,8 +1001,10 @@ public interface AtmosphereConfig {
          * Filesystem path for the SQLite journal. The literal
          * {@code ${java.io.tmpdir}} is expanded to the JVM temp directory.
          * With {@code journal=postgres}, the node's durable timers (approval
-         * expiry, park timers) are kept beside it, in {@code <path>.timers}.
-         * Ignored when {@code journal=memory}.
+         * expiry, park timers) are kept beside it, in {@code <path>.timers}: a
+         * file of this node's own, so the path must be on local disk and
+         * differ from every other node's (two nodes sharing it would fire each
+         * other's timers). Ignored when {@code journal=memory}.
          *
          * @return the SQLite database path
          */

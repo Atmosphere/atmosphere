@@ -91,6 +91,9 @@ public class AtmosphereDurableRunsProducer {
     private static final String CIPHER_REQUIRED_EXCEPTION =
             "org.atmosphere.checkpoint.SqliteEffectJournal$CipherRequiredException";
 
+    /** The values of {@code quarkus.atmosphere.durable-runs.journal}, compared ignoring case. */
+    static final java.util.Set<String> JOURNALS = java.util.Set.of("sqlite", "postgres", "memory");
+
     @Inject
     AtmosphereConfig config;
 
@@ -211,7 +214,14 @@ public class AtmosphereDurableRunsProducer {
         var durable = config.durableRuns();
         var maxRuns = durable.maxRuns();
         var maxEffects = durable.maxEffectsPerRun();
-        if ("postgres".equalsIgnoreCase(durable.journal())) {
+        var journalName = durable.journal();
+        if (journalName == null || !JOURNALS.contains(journalName.toLowerCase(java.util.Locale.ROOT))) {
+            // A mistyped backend must not run the application on the in-memory
+            // journal, which survives nothing.
+            throw new IllegalStateException("quarkus.atmosphere.durable-runs.journal=" + journalName
+                    + " is not a journal backend: use sqlite, postgres or memory");
+        }
+        if ("postgres".equalsIgnoreCase(journalName)) {
             return resolvePostgresJournal(maxRuns, maxEffects);
         }
         var wantsSqlite = "sqlite".equalsIgnoreCase(durable.journal());
@@ -274,7 +284,13 @@ public class AtmosphereDurableRunsProducer {
         }
         var encryptionKey = encryptionKey();
         requireWellFormedEncryptionKey(encryptionKey);
-        var journal = createPostgresJournal(dataSourceInstance.get(), maxRuns, maxEffects, encryptionKey);
+        // Every journal call runs on a thread of its own: Agroal enlists a
+        // connection in the JTA transaction of the thread using it, on every
+        // statement, so a journal write from a request thread inside a
+        // @Transactional method would commit or roll back with the
+        // application's transaction instead of the moment the effect happened.
+        var journal = new org.atmosphere.ai.resume.DetachedEffectJournal(
+                createPostgresJournal(dataSourceInstance.get(), maxRuns, maxEffects, encryptionKey));
         // The node's durable timers are a SQLite store: register its JDBC driver
         // as createSqliteJournal does, since Quarkus' runtime classloader does
         // not ServiceLoader-discover it. Without it the timers fail to start,
@@ -296,10 +312,12 @@ public class AtmosphereDurableRunsProducer {
      * Constructs {@code org.atmosphere.checkpoint.postgres.PostgresEffectJournal}
      * through reflection, for the GraalVM link-at-build-time reasons given on
      * {@link #createSqliteJournal}: every optional class name reaches
-     * {@link #loadClass} as a parameter. In a native image the application
-     * must register the journal's constructor (and, with a key,
-     * {@code AesGcmCheckpointCipher.fromBase64} and {@code CheckpointCipher})
-     * for reflection. Any failure propagates: there is no fallback.
+     * {@link #loadClass} as a parameter. In a native image the deployment
+     * processor registers for reflection what this reaches when
+     * {@code atmosphere-checkpoint-postgres} is on the classpath: the journal's
+     * constructors, {@code CheckpointCipher}, {@code AesGcmCheckpointCipher}
+     * and the durable timers' classes and SQLite driver. Any failure
+     * propagates: there is no fallback.
      */
     private static EffectJournal createPostgresJournal(javax.sql.DataSource dataSource, int maxRuns, int maxEffects,
                                                        String encryptionKey) {
@@ -509,6 +527,10 @@ public class AtmosphereDurableRunsProducer {
      *              observer)
      */
     public void onShutdown(@Observes ShutdownEvent event) {
+        // The datasource of journal=postgres is still open here: Quarkus runs
+        // its shutdown tasks last-registered first, so the ShutdownEvent
+        // observers run before the ArC container shuts down and destroys the
+        // Agroal datasource bean (an AutoCloseable synthetic bean).
         if (!installed) {
             return;
         }

@@ -101,6 +101,27 @@
         </dependency>
 
         <!--
+            Test-scope only: quarkus.atmosphere.durable-runs.journal=postgres
+            with the module present and no datasource must fail startup, the
+            build step registering the journal for native reflection engages
+            only when the module is on the classpath, and the journal opened
+            over an Agroal datasource stays out of the JTA transaction.
+        -->
+        <dependency>
+            <groupId>org.atmosphere</groupId>
+            <artifactId>atmosphere-checkpoint-postgres</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <!-- The PostgreSQL the journal=postgres test under JTA runs against. -->
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>postgresql</artifactId>
+            <version>${testcontainers.version}</version>
+            <scope>test</scope>
+        </dependency>
+
+        <!--
             Test-scope only — checkpoint declares sqlite-jdbc OPTIONAL (so it does
             not transit), and DriverManager needs the driver on the same classloader
             as SqliteEffectJournal. A real Quarkus app enabling journal=sqlite adds
