@@ -64,6 +64,49 @@ class ClusterHumanInputRelayTest {
     }
 
     @Test
+    void aChannelWithNoClusterTransportIsToldApart() {
+        var config = new AtmosphereFramework().getAtmosphereConfig();
+        var channel = config.getBroadcasterFactory() != null
+                ? config.getBroadcasterFactory().lookup(ClusterHumanInputRelay.CHANNEL, true) : null;
+        if (channel == null) {
+            var framework = new AtmosphereFramework();
+            framework.init();
+            config = framework.getAtmosphereConfig();
+            channel = config.getBroadcasterFactory().lookup(ClusterHumanInputRelay.CHANNEL, true);
+        }
+        assertTrue(ClusterHumanInputRelay.nodeLocal(channel), "the runtime's own broadcaster, alone");
+
+        channel.getBroadcasterConfig().addFilter(new org.atmosphere.cpr.ClusterBroadcastFilter() {
+            @Override
+            public void setUri(String name) {
+            }
+
+            @Override
+            public void setBroadcaster(org.atmosphere.cpr.Broadcaster bc) {
+            }
+
+            @Override
+            public org.atmosphere.cpr.Broadcaster getBroadcaster() {
+                return null;
+            }
+
+            @Override
+            public void init(org.atmosphere.cpr.AtmosphereConfig config) {
+            }
+
+            @Override
+            public void destroy() {
+            }
+
+            @Override
+            public BroadcastAction filter(String broadcasterId, Object originalMessage, Object message) {
+                return new BroadcastAction(message);
+            }
+        });
+        assertFalse(ClusterHumanInputRelay.nodeLocal(channel), "with a cluster filter");
+    }
+
+    @Test
     void theRelayIsInstalledOnlyWhenTheApplicationTurnsItOn() {
         var off = new AtmosphereFramework().getAtmosphereConfig();
         AiEnvironment.create(off, key -> null);

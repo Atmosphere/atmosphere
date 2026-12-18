@@ -1408,17 +1408,19 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         // Whether the connection follows that run already, read before the
         // answer wakes it: a woken run may end before the answer returns.
         var followedBefore = parkedRun.isPresent() && followsRun(resource, parkedRun.get());
-        var outcome = inputs.answer(message, answerer);
-        if (outcome == org.atmosphere.ai.human.HumanInputs.AnswerOutcome.UNKNOWN && requestId != null
-                && org.atmosphere.ai.human.ClusterHumanInputRelay.forApplication(resource.getAtmosphereConfig())
-                        .map(relay -> relay.publish(message, answerer))
-                        .orElse(false)) {
-            // Not pending here: the node holding the question takes it.
-            logger.debug("Human input answer for {} on {}: not pending here; relayed to the cluster", requestId,
-                    resource.uuid());
-            return true;
-        }
-        if (outcome == org.atmosphere.ai.human.HumanInputs.AnswerOutcome.UNKNOWN) {
+        var relay = org.atmosphere.ai.human.ClusterHumanInputRelay.forApplication(resource.getAtmosphereConfig());
+        var outcome = inputs.answer(message, answerer, relay.isPresent());
+        if (outcome == org.atmosphere.ai.human.HumanInputs.AnswerOutcome.UNKNOWN && relay.isPresent()) {
+            if (requestId != null && relay.get().publish(message, answerer)) {
+                // Not pending here: the node holding the question takes it. This
+                // node is not told how; the client sees the run go on, or not.
+                logger.debug("Human input answer for {} on {}: not pending here; relayed to the cluster",
+                        requestId, resource.uuid());
+                return true;
+            }
+            logger.warn("Human input answer for {} on {}: no such question is pending on this node and the "
+                    + "cluster relay could not publish it; not recorded", requestId, resource.uuid());
+        } else if (outcome == org.atmosphere.ai.human.HumanInputs.AnswerOutcome.UNKNOWN) {
             logger.warn("Human input answer for {} on {}: no such question is pending on this node and the "
                     + "cluster relay is off; not recorded", requestId, resource.uuid());
         }

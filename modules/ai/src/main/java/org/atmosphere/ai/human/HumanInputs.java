@@ -399,7 +399,22 @@ public final class HumanInputs {
      * @return how it was taken; only {@link AnswerOutcome#ACCEPTED} ends a question
      */
     public AnswerOutcome answer(String message, Answerer answerer) {
-        return answer(message, answerer, false);
+        return answer(message, answerer, false, false);
+    }
+
+    /**
+     * {@link #answer} for a caller that relays an answer no question here
+     * takes ({@link ClusterHumanInputRelay}, {@code relays} true): such an
+     * answer is logged at DEBUG, the caller saying what became of it; with
+     * {@code relays} false this is {@link #answer}, which logs it at WARN.
+     *
+     * @param message  what arrived on the wire
+     * @param answerer who sent it
+     * @param relays   whether the caller relays it when no question here takes it
+     * @return how it was taken; only {@link AnswerOutcome#ACCEPTED} ends a question
+     */
+    public AnswerOutcome answer(String message, Answerer answerer, boolean relays) {
+        return answer(message, answerer, relays, false);
     }
 
     /**
@@ -409,10 +424,10 @@ public final class HumanInputs {
      * logged at DEBUG rather than WARN.
      */
     AnswerOutcome answerRelayed(String message, Answerer answerer) {
-        return answer(message, answerer, true);
+        return answer(message, answerer, false, true);
     }
 
-    private AnswerOutcome answer(String message, Answerer answerer, boolean relayed) {
+    private AnswerOutcome answer(String message, Answerer answerer, boolean relays, boolean relayed) {
         Objects.requireNonNull(answerer, "answerer");
         if (!isHumanInputMessage(message)) {
             return AnswerOutcome.NOT_HUMAN_INPUT;
@@ -428,6 +443,8 @@ public final class HumanInputs {
         if (entry == null) {
             if (relayed) {
                 logger.debug("Relayed human input answer for {}, which is not pending here; ignored", requestId);
+            } else if (relays) {
+                logger.debug("Human input answer for {}, which is not pending here; to be relayed", requestId);
             } else {
                 logger.warn("Human input answer for {}, which is not pending here; ignored", requestId);
             }

@@ -21,6 +21,7 @@ import org.atmosphere.cpr.AtmosphereConfig;
 import org.atmosphere.cpr.Broadcaster;
 import org.atmosphere.cpr.BroadcasterFactory;
 import org.atmosphere.cpr.BroadcasterListenerAdapter;
+import org.atmosphere.cpr.ClusterBroadcastFilter;
 import org.atmosphere.cpr.Deliver;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -66,7 +67,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *       AI endpoints and the park timers install it for their own application
  *       ({@link #forApplication}), and the framework's shutdown removes it.
  *       With no cluster broadcaster the channel stays node-local, and an
- *       answer to a question of another node goes unanswered.</li>
+ *       answer to a question of another node goes unanswered; installing the
+ *       relay on such a channel logs a WARN. The receiving node is never told
+ *       whether the holding node took the answer: its client sees the run go
+ *       on, or not. Only the AI endpoint's answers are relayed; an answer
+ *       through an {@code AiPipeline} (A2A, AG-UI, agents, coordinator,
+ *       in-process) is taken on its own node only.</li>
  *   <li><b>Trusted channel.</b> The holding node trusts the answerer the
  *       receiving node names: enable it only where the cluster bus is
  *       trusted, as for approvals. A message on the channel that is not a
@@ -154,8 +160,30 @@ public final class ClusterHumanInputRelay {
             created.close();
             return Optional.empty();
         }
-        logger.info("Cluster human input relay installed on {}: questions may be answered on any node", CHANNEL);
+        if (nodeLocal(broadcaster)) {
+            logger.warn("Cluster human input relay installed on {}, but its broadcaster ({}) has no cluster "
+                    + "transport (no cluster broadcaster, no ClusterBroadcastFilter): answers relay only to this "
+                    + "node, and an answer to a question pending on another node is not recorded there",
+                    CHANNEL, broadcaster.getClass().getName());
+        } else {
+            logger.info("Cluster human input relay installed on {}: questions may be answered on any node",
+                    CHANNEL);
+        }
         return Optional.of(created);
+    }
+
+    /**
+     * Whether {@code broadcaster}, as it is now, carries nothing to other
+     * nodes: one of the runtime's own broadcasters with no
+     * {@link ClusterBroadcastFilter}. A cluster broadcaster (Redis, Kafka, ...)
+     * lives outside the runtime's package; a filter added later is not seen.
+     */
+    static boolean nodeLocal(Broadcaster broadcaster) {
+        if (!Broadcaster.class.getPackageName().equals(broadcaster.getClass().getPackageName())) {
+            return false;
+        }
+        var config = broadcaster.getBroadcasterConfig();
+        return config == null || config.filters().stream().noneMatch(ClusterBroadcastFilter.class::isInstance);
     }
 
     /**
