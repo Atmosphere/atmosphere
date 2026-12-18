@@ -930,19 +930,6 @@ class AtmosphereProcessor {
     }
 
     /**
-     * Quarkus parity for the Spring Boot starter's {@code DurableRunSpineInstaller}
-     * (in {@code AtmosphereAiAutoConfiguration}). Requires {@code atmosphere-ai} on
-     * the classpath ({@code DurableRunSpineHolder} lives there). When present the
-     * producer bean is registered; on startup it reads
-     * {@code quarkus.atmosphere.durable-runs.*} and, when {@code enabled=true}
-     * (or the agent-harness preset implies it — see {@code AtmosphereConfig.Ai.Harness}),
-     * installs the effect-journal-backed {@code DurableRunSpine} so committed LLM
-     * rounds and tool calls replay deterministically after a crash. The bean is a
-     * no-op when durable runs are disabled, so registering it unconditionally (when
-     * {@code atmosphere-ai} is present) carries no runtime cost beyond one startup
-     * observer.
-     */
-    /**
      * Registers for native-image reflection what the durable-runs producer
      * reaches reflectively for {@code quarkus.atmosphere.durable-runs.journal=postgres},
      * when {@code atmosphere-checkpoint-postgres} is on the classpath: the
@@ -978,6 +965,19 @@ class AtmosphereProcessor {
             "org.atmosphere.checkpoint.DurableParkTimers",
             "org.sqlite.JDBC"};
 
+    /**
+     * Quarkus parity for the Spring Boot starter's {@code DurableRunSpineInstaller}
+     * (in {@code AtmosphereAiAutoConfiguration}). Requires {@code atmosphere-ai} on
+     * the classpath ({@code DurableRunSpineHolder} lives there). When present the
+     * producer bean is registered; on startup it reads
+     * {@code quarkus.atmosphere.durable-runs.*} and, when {@code enabled=true}
+     * (or the agent-harness preset implies it — see {@code AtmosphereConfig.Ai.Harness}),
+     * installs the effect-journal-backed {@code DurableRunSpine} so committed LLM
+     * rounds and tool calls replay deterministically after a crash. The bean is a
+     * no-op when durable runs are disabled, so registering it unconditionally (when
+     * {@code atmosphere-ai} is present) carries no runtime cost beyond one startup
+     * observer.
+     */
     @BuildStep
     void registerDurableRunsProducer(BuildProducer<AdditionalBeanBuildItem> beans) {
         if (!isClassPresent("org.atmosphere.ai.resume.DurableRunSpineHolder")) {
