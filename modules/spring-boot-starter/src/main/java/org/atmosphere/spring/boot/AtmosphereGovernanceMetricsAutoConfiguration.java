@@ -39,8 +39,17 @@ import org.springframework.context.annotation.Bean;
  * is a no-op at the holder level. {@link #uninstallHolder()} on shutdown
  * restores the NOOP so a context refresh doesn't leave a stale registry
  * reference behind.</p>
+ *
+ * <p>Ordered after Boot's registry-creating auto-configurations so the
+ * {@code @ConditionalOnBean(MeterRegistry.class)} below sees the registry they
+ * create; {@code CompositeMeterRegistryAutoConfiguration} runs after every
+ * export auto-configuration. Named as strings because the actuator is an
+ * optional dependency.</p>
  */
-@AutoConfiguration
+@AutoConfiguration(afterName = {
+        "org.springframework.boot.micrometer.metrics.autoconfigure.MetricsAutoConfiguration",
+        "org.springframework.boot.micrometer.metrics.autoconfigure.export.simple.SimpleMetricsExportAutoConfiguration",
+        "org.springframework.boot.micrometer.metrics.autoconfigure.CompositeMeterRegistryAutoConfiguration"})
 @ConditionalOnClass({MeterRegistry.class, GovernanceMetrics.class})
 @ConditionalOnBean(MeterRegistry.class)
 public class AtmosphereGovernanceMetricsAutoConfiguration implements InitializingBean, DisposableBean {
