@@ -57,7 +57,7 @@ class ParkNodePresenceTest {
     }
 
     /** An in-memory journal that keeps the presence of nodes, as a shared journal does. */
-    private static final class SharedJournal extends ForwardingJournal {
+    private static class SharedJournal extends ForwardingJournal {
         final InMemoryEffectJournal memory;
         final Map<String, Boolean> alive = new ConcurrentHashMap<>();
         final List<String> presence = new CopyOnWriteArrayList<>();
@@ -138,9 +138,14 @@ class ParkNodePresenceTest {
         return step;
     }
 
-    private DurableRuns runs(EffectJournal journal, Timers timers, Driver driver, Duration leaseTtl) {
+    private DurableRuns runs(EffectJournal journal, Timers timers, ParkDriver driver, Duration leaseTtl) {
+        return runs(journal, timers, driver, leaseTtl, SELF);
+    }
+
+    private DurableRuns runs(EffectJournal journal, Timers timers, ParkDriver driver, Duration leaseTtl,
+                             String owner) {
         var runs = DurableRuns.of(new AtmosphereFramework().getAtmosphereConfig());
-        var spine = new DurableRunSpine(journal, new DurableRunConfig(true, leaseTtl, true), SELF, null,
+        var spine = new DurableRunSpine(journal, new DurableRunConfig(true, leaseTtl, true), owner, null,
                 (tick, period) -> () -> { });
         spines.add(spine);
         runs.install(spine);
@@ -256,7 +261,6 @@ class ParkNodePresenceTest {
     @Test
     void aWakeOfARunDrivenToItsEndSinceIsDroppedAndItsLeaseGivenBack() throws Exception {
         var journal = new SharedJournal();
-        var step = parked(journal, "r-done", SELF, Instant.now().plus(Duration.ofHours(1)));
         var timers = new Timers();
         var driver = new Driver();
         var runs = runs(journal, timers, driver, Duration.ofMinutes(1));
@@ -264,6 +268,10 @@ class ParkNodePresenceTest {
         // end and retained on another node sharing the journal.
         assertTrue(runs.parkedRuns().hold("r-done", ParkedRuns.State.WAKING, PATH, null,
                 "hin_000000000000000000000001", Instant.now().plus(Duration.ofHours(1))));
+        // The park is written once the run is held here: the pass the park timers start
+        // on their own thread leaves a run held here alone, while a park it found unheld
+        // it would hold itself.
+        var step = parked(journal, "r-done", SELF, Instant.now().plus(Duration.ofHours(1)));
         assertTrue(journal.commitIfPending("r-done", step, "{\"answer\":\"ship\"}"));
         var closed = EffectKeys.humanInputParkClosed(step);
         journal.appendPending("r-done", EffectKind.HUMAN_INPUT, closed, "closed");
@@ -276,6 +284,229 @@ class ParkNodePresenceTest {
         assertEquals(List.of(), driver.drives, "its body is not driven again");
         assertTrue(journal.claimLease("r-done", "node-c", Duration.ofMinutes(1)), "its lease was given back");
         assertTrue(timers.calls.contains("cancel:r-done"), "its timer is cancelled: " + timers.calls);
+    }
+
+    @Test
+    void aRefusedResumeOfARunParkedByAnotherLiveNodeLeavesItToThatNode() throws Exception {
+        var journal = new SharedJournal();
+        journal.alive.put("node-a", true);
+        parked(journal, "r-a", "node-a", Instant.now().plus(Duration.ofHours(1)));
+        parked(journal, "r-gone", "node-gone", Instant.now().plus(Duration.ofHours(1)));
+        var timers = new Timers();
+        var driver = new Driver();
+        var runs = runs(journal, timers, driver, Duration.ofMinutes(1));
+
+        // The control: a refused resume of a run whose node is gone restores it here.
+        runs.parkWakes().resumeRefused("r-gone");
+        await(() -> driver.drives.contains("r-gone:restore"), "the orphaned run is restored: " + driver.drives);
+
+        runs.parkWakes().resumeRefused("r-a");
+        Thread.sleep(200);
+        assertFalse(driver.drives.contains("r-a:restore"), "not driven here: " + driver.drives);
+        assertFalse(runs.parkedRuns().holds("r-a"), "not held here");
+        assertTrue(journal.claimLease("r-a", "probe", Duration.ofMillis(1)), "its lease was not taken");
+    }
+
+    @Test
+    void aTimerFireOfARunHeldHereButParkedSinceByAnotherLiveNodeLetsGoOfIt() throws Exception {
+        var journal = new SharedJournal();
+        journal.alive.put("node-a", true);
+        var deadline = Instant.now().plus(Duration.ofHours(1));
+        parked(journal, "r-moved", "node-a", deadline);
+        var timers = new Timers();
+        var driver = new Driver();
+        var runs = runs(journal, timers, driver, Duration.ofMinutes(1));
+        assertTrue(runs.parkedRuns().hold("r-moved", ParkedRuns.State.PARKED, PATH, null,
+                "hin_000000000000000000000001", deadline));
+
+        runs.parkWakes().fired(new ParkTimers.Armed("r-moved", PATH, Instant.now(), 0));
+
+        await(() -> !runs.parkedRuns().holds("r-moved"), "its hold here is let go of");
+        assertEquals(List.of(), driver.drives);
+        assertTrue(timers.calls.contains("cancel:r-moved"), "its timer here is cancelled: " + timers.calls);
+    }
+
+    @Test
+    void theReconcilePassLetsGoOfARunHeldHereThatAnotherLiveNodeParkedSince() throws Exception {
+        var journal = new SharedJournal();
+        journal.alive.put("node-a", true);
+        var deadline = Instant.now().plus(Duration.ofHours(1));
+        var timers = new Timers();
+        var driver = new Driver();
+        var runs = runs(journal, timers, driver, Duration.ofMinutes(1));
+        runs.parkedRuns().resize(1);
+        assertTrue(runs.parkedRuns().hold("r-moved", ParkedRuns.State.PARKED, PATH, null,
+                "hin_000000000000000000000001", deadline));
+        // The park is written once the run is held here: the pass the park timers start
+        // on their own thread leaves a run held here alone, while a park it found unheld
+        // it would hold itself.
+        parked(journal, "r-moved", "node-a", deadline);
+        parked(journal, "r-mine", SELF, deadline);
+
+        reconcileUntil(runs, () -> !runs.parkedRuns().holds("r-moved"), "its hold here is let go of");
+
+        assertTrue(timers.calls.contains("cancel:r-moved"), "its timer here is cancelled: " + timers.calls);
+        assertFalse(driver.drives.contains("r-moved:restore"), driver.drives.toString());
+        reconcileUntil(runs, () -> driver.drives.contains("r-mine:restore"),
+                "its place under the cap is free again, for this node's own park: " + driver.drives);
+    }
+
+    @Test
+    void ofTwoNodesRestoringTheSameRunAtOnceOnlyOneDrivesIt() throws Exception {
+        var journal = new SharedJournal();
+        journal.alive.put("node-a", true);
+        journal.alive.put(SELF, true);
+        var deadline = Instant.now().plus(Duration.ofHours(1));
+        var step = EffectKeys.humanInput("r-both", "confirm", "alice", 0);
+        var drivers = new ArrayList<ParkingDriver>();
+        var nodes = new ArrayList<DurableRuns>();
+        for (var owner : List.of("node-a", SELF)) {
+            var driver = new ParkingDriver(journal, step);
+            drivers.add(driver);
+            nodes.add(runs(journal, new Timers(), driver, Duration.ofMinutes(1), owner));
+        }
+        // Both passed their reconcile pass before either drove the run.
+        for (var node : nodes) {
+            assertTrue(node.parkedRuns().hold("r-both", ParkedRuns.State.RESTORING, PATH, null,
+                    "hin_000000000000000000000001", deadline));
+        }
+        // The park is written once the run is held here: the pass the park timers start
+        // on their own thread leaves a run held here alone, while a park it found unheld
+        // it would hold itself.
+        // A park naming no node, or one that is gone: both nodes may restore it.
+        assertEquals(step, parked(journal, "r-both", null, deadline));
+
+        nodes.get(0).parkWakes().wake("r-both");
+        await(() -> drivers.get(0).drives.size() == 1, "node A drives it and parks it again as its own");
+        nodes.get(1).parkWakes().wake("r-both");
+        await(() -> !nodes.get(1).parkedRuns().holds("r-both"), "node B lets go of it");
+
+        assertEquals(List.of(), drivers.get(1).drives, "node B does not drive it again");
+        assertTrue(journal.claimLease("r-both", "probe", Duration.ofMillis(1)), "node B gave its lease back");
+    }
+
+    @Test
+    void theHeartbeatKeepsRenewingThroughAnErrorAndOnlyItsStopEndsIt() throws Exception {
+        var journal = new SharedJournal() {
+            final java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+
+            @Override
+            public void announceNode(String owner, Duration ttl) {
+                if (calls.incrementAndGet() == 2) {
+                    throw new AssertionError("an Error in the journal");
+                }
+                super.announceNode(owner, ttl);
+            }
+        };
+        var timers = new Timers();
+        var runs = runs(journal, timers, new Driver(), Duration.ofMillis(600));
+
+        await(() -> journal.calls.get() >= 4, "renewed after the Error: " + journal.calls.get());
+        assertTrue(runs.uninstallParkTimers(timers));
+        assertFalse(journal.isNodeAlive(SELF));
+    }
+
+    @Test
+    void aRenewalThatBlocksInTheJournalNeitherBlocksTheStopNorOutlivesIt() throws Exception {
+        var block = new java.util.concurrent.CountDownLatch(1);
+        var blocked = new java.util.concurrent.CountDownLatch(1);
+        var journal = new SharedJournal() {
+            final java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+
+            @Override
+            public void announceNode(String owner, Duration ttl) {
+                if (calls.incrementAndGet() == 2) {
+                    blocked.countDown();
+                    try {
+                        block.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                super.announceNode(owner, ttl);
+            }
+        };
+        var timers = new Timers();
+        var runs = runs(journal, timers, new Driver(), Duration.ofMillis(600));
+        assertTrue(blocked.await(10, java.util.concurrent.TimeUnit.SECONDS), "a renewal blocks in the journal");
+
+        var stop = Thread.ofVirtual().start(() -> runs.uninstallParkTimers(timers));
+        stop.join(Duration.ofSeconds(5));
+        assertFalse(stop.isAlive(), "the stop does not wait for the blocked renewal");
+        assertFalse(journal.isNodeAlive(SELF), "withdrawn");
+
+        block.countDown();
+        await(() -> journal.presence.get(journal.presence.size() - 1).equals("withdraw:" + SELF),
+                "the renewal that landed after the stop is withdrawn again: " + journal.presence);
+        assertFalse(journal.isNodeAlive(SELF));
+    }
+
+    @Test
+    void aLeaseThatCannotBeGivenBackOnADroppedWakeIsNotAFailedStart() throws Exception {
+        var journal = new SharedJournal() {
+            @Override
+            public void releaseLease(String runId, String owner) {
+                throw new IllegalStateException("database unreachable");
+            }
+        };
+        var timers = new Timers();
+        var driver = new Driver();
+        var runs = runs(journal, timers, driver, Duration.ofMinutes(1));
+        assertTrue(runs.parkedRuns().hold("r-done", ParkedRuns.State.WAKING, PATH, null,
+                "hin_000000000000000000000001", Instant.now().plus(Duration.ofHours(1))));
+        // The park is written once the run is held here: the pass the park timers start
+        // on their own thread leaves a run held here alone, while a park it found unheld
+        // it would hold itself.
+        var step = parked(journal, "r-done", SELF, Instant.now().plus(Duration.ofHours(1)));
+        assertTrue(journal.commitIfPending("r-done", step, "{\"answer\":\"ship\"}"));
+        var closed = EffectKeys.humanInputParkClosed(step);
+        journal.appendPending("r-done", EffectKind.HUMAN_INPUT, closed, "closed");
+        journal.commit("r-done", closed, "{}");
+
+        runs.parkWakes().wake("r-done");
+
+        await(() -> !runs.parkedRuns().holds("r-done"), "its hold is dropped");
+        assertTrue(timers.calls.contains("cancel:r-done"), "dropped as ended: " + timers.calls);
+        assertTrue(timers.calls.stream().noneMatch(call -> call.startsWith("arm:")),
+                "not armed again as a wake that failed to start: " + timers.calls);
+    }
+
+    /**
+     * An endpoint whose drive parks the run again on its question, as the
+     * node driving it ({@code HumanInputPark} records the parking node), and
+     * gives its lease back.
+     */
+    private static final class ParkingDriver implements ParkDriver {
+        final List<String> drives = new CopyOnWriteArrayList<>();
+        private final EffectJournal journal;
+        private final String step;
+
+        ParkingDriver(EffectJournal journal, String step) {
+            this.journal = journal;
+            this.step = step;
+        }
+
+        @Override
+        public boolean drive(DurableRunContext context, EffectRecord.PromptSeed seed, String requestId,
+                             boolean restore, Consumer<DriveEnd> ended) {
+            drives.add(context.runId() + (restore ? ":restore" : ":wake"));
+            var park = EffectKeys.humanInputPark(step);
+            var record = ParkRecord.decode(journal.lookupCommitted(context.runId(), park).orElseThrow()
+                    .resultPayload());
+            journal.commit(context.runId(), park, record.withOwner(context.owner()).encode());
+            journal.releaseLease(context.runId(), context.owner());
+            ended.accept(DriveEnd.PARKED);
+            return true;
+        }
+
+        @Override
+        public boolean drivenElsewhere(String runId, boolean restore) {
+            return false;
+        }
+
+        @Override
+        public void forget(String runId) {
+        }
     }
 
     /** An in-memory journal that lists its steps and keeps no presence (the SPI defaults). */
