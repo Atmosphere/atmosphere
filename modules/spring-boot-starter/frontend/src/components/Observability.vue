@@ -2,7 +2,7 @@
 import { onUnmounted, ref, watch } from 'vue'
 import {
   METER_GROUPS, formatStat, headline, meterFromPrometheus, parsePrometheus,
-  percentileMeters, statsFromActuator, tagValues,
+  percentileFromActuator, percentileMeters, statsFromActuator, tagValues,
   type ActuatorMeter, type Meter, type MeterGroup, type MeterSpec, type MeterStats,
 } from '../lib/metrics'
 
@@ -95,15 +95,52 @@ async function actuatorMeter(base: string, spec: MeterSpec, index: string[]): Pr
   // measure() output carries COUNT/TOTAL_TIME/MAX and never a percentile
   // snapshot. Fold in whichever companions exist; absent, the column is dropped.
   for (const name of percentileMeters(index, spec.name)) {
-    const companion = await getJson(`${base}/${encodeURIComponent(name)}`)
-    if (!companion || series.length === 0) continue
-    const stats = statsFromActuator(companion as ActuatorMeter)
-    const value = stats.value ?? stats.max
-    if (typeof value !== 'number') continue
-    const key = name.slice(spec.name.length + 1)
-    series[0].stats.quantiles = { ...series[0].stats.quantiles, [key]: value }
+    if (series.length === 0) break
+    const suffix = name.slice(spec.name.length + 1)
+    if (suffix === 'percentile') {
+      await foldPhiPercentiles(base, name, series)
+      continue
+    }
+    for (const s of series) {
+      const companion = await getJson(actuatorUrl(base, name, s.tags))
+      if (!companion) continue
+      const value = percentileFromActuator(companion as ActuatorMeter)
+      if (value === null) continue
+      s.stats.quantiles = { ...s.stats.quantiles, [suffix]: value }
+    }
   }
   return { name: spec.name, kind: spec.kind, series, models }
+}
+
+/** `/<name>` with one `?tag=key:value` per entry, as actuator filters a meter. */
+function actuatorUrl(base: string, name: string, tags: Record<string, string>): string {
+  const query = Object.entries(tags)
+    .map(([k, v]) => `tag=${encodeURIComponent(`${k}:${v}`)}`)
+    .join('&')
+  return `${base}/${encodeURIComponent(name)}${query ? `?${query}` : ''}`
+}
+
+/**
+ * Read Micrometer's `<name>.percentile` gauges one `phi` at a time, per row.
+ *
+ * The untagged companion is the sum of every phi gauge (actuator merges the
+ * series a query matches), so it is read only for its `phi` values; each row
+ * then queries its own tags plus one phi, and keys the result by the phi value
+ * — `0.95`, the spelling the Prometheus format's `quantile` label uses.
+ */
+async function foldPhiPercentiles(base: string, name: string, series: Meter['series']) {
+  const root = await getJson(`${base}/${encodeURIComponent(name)}`)
+  if (!root) return
+  const phis = tagValues(root as ActuatorMeter, 'phi').slice(0, MAX_SPLIT_VALUES)
+  for (const s of series) {
+    for (const phi of phis) {
+      const doc = await getJson(actuatorUrl(base, name, { ...s.tags, phi }))
+      if (!doc) continue
+      const value = percentileFromActuator(doc as ActuatorMeter)
+      if (value === null) continue
+      s.stats.quantiles = { ...s.stats.quantiles, [phi]: value }
+    }
+  }
 }
 
 /** Collapse a meter's series into display rows under its split tag. */
@@ -185,10 +222,22 @@ function quantileLabel(key: string): string {
   return Number.isFinite(asNumber) ? `p${Math.round(asNumber * 100)}` : key
 }
 
-function quantileEntries(stats: MeterStats): Array<{ label: string; value: number }> {
-  return Object.entries(stats.quantiles ?? {})
-    .map(([k, v]) => ({ label: quantileLabel(k), value: v }))
-    .sort((a, b) => a.label.localeCompare(b.label))
+/**
+ * The quantile columns of a panel: every label any row carries, so a row that
+ * lacks one (its value was not a single series) shows a dash under the right
+ * header instead of shifting its cells left.
+ */
+function quantileColumns(rows: PanelRow[]): string[] {
+  const labels = new Set<string>()
+  for (const row of rows) {
+    for (const key of Object.keys(row.stats.quantiles ?? {})) labels.add(quantileLabel(key))
+  }
+  return [...labels].sort((a, b) => a.localeCompare(b))
+}
+
+function quantileValue(stats: MeterStats, label: string): number | undefined {
+  const entry = Object.entries(stats.quantiles ?? {}).find(([k]) => quantileLabel(k) === label)
+  return entry?.[1]
 }
 
 /** Timers and summaries carry max/count columns alongside their mean. */
@@ -240,8 +289,8 @@ onUnmounted(() => {
                 <th v-if="hasSpread(panel.spec)">max</th>
                 <th v-if="hasSpread(panel.spec)">total</th>
                 <th v-if="hasSpread(panel.spec)">samples</th>
-                <th v-for="q in quantileEntries(panel.rows[0].stats)" :key="q.label">
-                  {{ q.label }}
+                <th v-for="label in quantileColumns(panel.rows)" :key="label">
+                  {{ label }}
                 </th>
               </tr>
             </thead>
@@ -265,8 +314,9 @@ onUnmounted(() => {
                   {{ typeof row.stats.count === 'number'
                     ? formatStat(row.stats.count, 'count') : '—' }}
                 </td>
-                <td v-for="q in quantileEntries(row.stats)" :key="q.label">
-                  {{ formatStat(q.value, panel.spec.unit) }}
+                <td v-for="label in quantileColumns(panel.rows)" :key="label">
+                  {{ typeof quantileValue(row.stats, label) === 'number'
+                    ? formatStat(quantileValue(row.stats, label)!, panel.spec.unit) : '—' }}
                 </td>
               </tr>
             </tbody>

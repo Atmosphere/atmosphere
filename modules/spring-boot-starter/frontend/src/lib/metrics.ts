@@ -293,6 +293,25 @@ export function percentileMeters(index: string[], base: string): string[] {
     n.startsWith(prefix) && /^(p\d{1,3}|percentile)$/.test(n.slice(prefix.length)))
 }
 
+/**
+ * The value of one percentile gauge from an actuator document, or `null` when
+ * the document is not a single series.
+ *
+ * Micrometer publishes a Timer's percentiles as gauges under
+ * `<name>.percentile`, one per `phi` tag value. Actuator merges every series a
+ * query matches and sums their VALUE, so an untagged read is p50 + p90 + p95 +
+ * p99, and a `phi`-tagged read still sums across any other tag (two models,
+ * two providers). A sum of percentiles is not a percentile, so the value is
+ * kept only when no remaining tag carries more than one value — the query then
+ * matched exactly one gauge.
+ */
+export function percentileFromActuator(meter: ActuatorMeter): number | null {
+  const merged = (meter.availableTags ?? []).some(t => (t?.values?.length ?? 0) > 1)
+  if (merged) return null
+  const stats = statsFromActuator(meter)
+  return typeof stats.value === 'number' ? stats.value : null
+}
+
 /** Format a duration in seconds the way a latency panel should read. */
 export function formatSeconds(seconds: number): string {
   if (!Number.isFinite(seconds)) return '—'

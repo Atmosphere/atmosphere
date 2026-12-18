@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   METER_GROUPS, formatSeconds, formatStat, formatUsd, headline, meterFromPrometheus,
-  parsePrometheus, percentileMeters, promBaseName, statsFromActuator, tagValues,
+  parsePrometheus, percentileFromActuator, percentileMeters, promBaseName, statsFromActuator, tagValues,
 } from './metrics'
 
 describe('actuator statistic selection', () => {
@@ -184,6 +184,41 @@ describe('percentile companions', () => {
   it('returns nothing when the registry publishes no percentiles', () => {
     expect(percentileMeters(['atmosphere.ai.response.duration'],
       'atmosphere.ai.response.duration')).toEqual([])
+  })
+})
+
+describe('percentile values', () => {
+  const gauge = (value: number, tags: Array<{ tag: string; values: string[] }>) => ({
+    name: 'atmosphere.ai.prompt.duration.percentile',
+    measurements: [{ statistic: 'VALUE', value }],
+    availableTags: tags,
+  })
+
+  it('reads a phi-tagged gauge that matched one series', () => {
+    expect(percentileFromActuator(gauge(1.54, [{ tag: 'model', values: ['demo'] }])))
+      .toBe(1.54)
+  })
+
+  it('refuses a gauge actuator summed across phi or model values', () => {
+    // The untagged companion: p50 + p90 + p95 + p99, not a percentile.
+    expect(percentileFromActuator(gauge(6.17,
+      [{ tag: 'phi', values: ['0.5', '0.9', '0.95', '0.99'] }]))).toBeNull()
+    expect(percentileFromActuator(gauge(3.1,
+      [{ tag: 'model', values: ['a', 'b'] }]))).toBeNull()
+  })
+
+  it('keeps every Prometheus quantile of a timer apart, per series', () => {
+    // Quarkus serves Prometheus text: each quantile is its own labelled sample,
+    // so nothing is summed and the keys match the actuator path's phi values.
+    const text = ['0.5', '0.9', '0.95', '0.99'].map((q, i) =>
+      `atmosphere_ai_prompt_duration_seconds{model="demo",quantile="${q}",} ${[0.82, 1.42, 1.54, 2.39][i]}`)
+      .concat('atmosphere_ai_prompt_duration_seconds_max{model="demo",} 1.59')
+      .join('\n')
+    const meter = meterFromPrometheus(parsePrometheus(text), 'atmosphere.ai.prompt.duration', 'timer')
+    expect(meter.series).toHaveLength(1)
+    expect(meter.series[0].stats.quantiles)
+      .toEqual({ '0.5': 0.82, '0.9': 1.42, '0.95': 1.54, '0.99': 2.39 })
+    expect(meter.series[0].stats.max).toBe(1.59)
   })
 })
 
