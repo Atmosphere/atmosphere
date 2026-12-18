@@ -202,6 +202,16 @@ public final class ParkWakes {
             if (previous != null && previous != inputs) {
                 previous.parkedSettler(null);
             }
+            // The answers to the questions this node's parked runs wait on may
+            // land on another node: with the cluster relay on, this node hears
+            // them before any request reaches one of its endpoints (a node that
+            // restarted). The application's shutdown removes the relay.
+            try {
+                org.atmosphere.ai.human.ClusterHumanInputRelay.forApplication(config);
+            } catch (RuntimeException e) {
+                logger.warn("Cluster human input relay could not be installed ({}); answers given on another "
+                        + "node are not heard here", e.toString(), e);
+            }
         }
         startPresence();
         var stop = new CountDownLatch(1);

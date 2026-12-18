@@ -620,6 +620,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         // and once per application).
         org.atmosphere.ai.approval.ClusterApprovalRelay.forApplication(
                 resource.getAtmosphereConfig(), AiStreamingSession::tryResolveAnySession);
+        // The same for the answers to its HumanDesk questions.
+        org.atmosphere.ai.human.ClusterHumanInputRelay.forApplication(resource.getAtmosphereConfig());
 
         // WebSocket frames arrive as POST requests via SimpleHttpProtocol; the framework
         // creates a temporary resource for each frame with the handler's default
@@ -1376,8 +1378,12 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * the question pending, one that could not be recorded now ({@code BUSY})
      * leaves it pending to be sent again, and one to a question that ended
      * already ({@code ALREADY_ANSWERED}) is not recorded: each is answered on
-     * the connection with {@link #humanInputErrorFrame}. An unknown id is
-     * logged and dropped.
+     * the connection with {@link #humanInputErrorFrame}. An answer to no
+     * question pending here ({@code UNKNOWN}) is relayed to the node holding
+     * it when the application turns the cluster relay on
+     * ({@link org.atmosphere.ai.human.ClusterHumanInputRelay}); otherwise it is
+     * logged at WARN and answered with an error frame: the question, if it is
+     * pending at all, is on another node, which the answer must reach.
      *
      * @return {@code false}, with nothing resolved, when the connection's request
      * can no longer be read (a long-polling poll that returned after the answer
@@ -1403,6 +1409,19 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         // answer wakes it: a woken run may end before the answer returns.
         var followedBefore = parkedRun.isPresent() && followsRun(resource, parkedRun.get());
         var outcome = inputs.answer(message, answerer);
+        if (outcome == org.atmosphere.ai.human.HumanInputs.AnswerOutcome.UNKNOWN && requestId != null
+                && org.atmosphere.ai.human.ClusterHumanInputRelay.forApplication(resource.getAtmosphereConfig())
+                        .map(relay -> relay.publish(message, answerer))
+                        .orElse(false)) {
+            // Not pending here: the node holding the question takes it.
+            logger.debug("Human input answer for {} on {}: not pending here; relayed to the cluster", requestId,
+                    resource.uuid());
+            return true;
+        }
+        if (outcome == org.atmosphere.ai.human.HumanInputs.AnswerOutcome.UNKNOWN) {
+            logger.warn("Human input answer for {} on {}: no such question is pending on this node and the "
+                    + "cluster relay is off; not recorded", requestId, resource.uuid());
+        }
         var reason = switch (outcome) {
             case REFUSED -> "Human input answer refused: not authorized to answer this question";
             case MALFORMED -> "Human input answer refused: it does not read as the expected answer";
@@ -1410,7 +1429,10 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                     + org.atmosphere.ai.human.HumanInputs.MAX_ANSWER_BYTES + " bytes";
             case ALREADY_ANSWERED -> "Human input answer not recorded: the question was answered or expired already";
             case BUSY -> "Human input answer not recorded: the run could not record it now; send it again";
-            case ACCEPTED, UNKNOWN, NOT_HUMAN_INPUT -> null;
+            case UNKNOWN -> "Human input answer not recorded: no such question is pending on this node; it "
+                    + "ended already, or it is pending on another node (send the answer to that node, or turn "
+                    + "on the cluster relay)";
+            case ACCEPTED, NOT_HUMAN_INPUT -> null;
         };
         if (reason == null) {
             logger.debug("Human input answer on {}: {}", resource.uuid(), outcome);

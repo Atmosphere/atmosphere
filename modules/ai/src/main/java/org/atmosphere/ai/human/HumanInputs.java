@@ -399,6 +399,20 @@ public final class HumanInputs {
      * @return how it was taken; only {@link AnswerOutcome#ACCEPTED} ends a question
      */
     public AnswerOutcome answer(String message, Answerer answerer) {
+        return answer(message, answerer, false);
+    }
+
+    /**
+     * {@link #answer} for an answer another node relayed
+     * ({@link ClusterHumanInputRelay}): every node of the cluster is offered
+     * it, and all but the one holding the question find it unknown, which is
+     * logged at DEBUG rather than WARN.
+     */
+    AnswerOutcome answerRelayed(String message, Answerer answerer) {
+        return answer(message, answerer, true);
+    }
+
+    private AnswerOutcome answer(String message, Answerer answerer, boolean relayed) {
         Objects.requireNonNull(answerer, "answerer");
         if (!isHumanInputMessage(message)) {
             return AnswerOutcome.NOT_HUMAN_INPUT;
@@ -412,7 +426,11 @@ public final class HumanInputs {
         }
         var entry = pending.get(requestId);
         if (entry == null) {
-            logger.warn("Human input answer for {}, which is not pending here; ignored", requestId);
+            if (relayed) {
+                logger.debug("Relayed human input answer for {}, which is not pending here; ignored", requestId);
+            } else {
+                logger.warn("Human input answer for {}, which is not pending here; ignored", requestId);
+            }
             return AnswerOutcome.UNKNOWN;
         }
         if (entry.parked != null && !Instant.now().isBefore(entry.parked.deadline())) {

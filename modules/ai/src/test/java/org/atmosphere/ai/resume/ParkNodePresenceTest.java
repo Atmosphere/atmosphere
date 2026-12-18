@@ -287,6 +287,27 @@ class ParkNodePresenceTest {
     }
 
     @Test
+    void theParkTimersOfAnApplicationWithTheClusterRelayOnHearAnswersGivenOnAnotherNode() {
+        var config = new AtmosphereFramework().getAtmosphereConfig();
+        org.atmosphere.ai.AiEnvironment.create(config,
+                key -> org.atmosphere.ai.AiConfig.APPROVAL_CLUSTER_RELAY_PROPERTY.equals(key) ? "true" : null);
+        var runs = DurableRuns.of(config);
+        var spine = new DurableRunSpine(new SharedJournal(), new DurableRunConfig(true, Duration.ofMinutes(1), true),
+                SELF, null, (tick, period) -> () -> { });
+        spines.add(spine);
+        runs.install(spine);
+        var timers = new Timers();
+        assertFalse(config.properties().get(org.atmosphere.ai.human.ClusterHumanInputRelay.class.getName())
+                instanceof org.atmosphere.ai.human.ClusterHumanInputRelay, "no endpoint installed it");
+
+        runs.installParkTimers(timers);
+
+        assertTrue(config.properties().get(org.atmosphere.ai.human.ClusterHumanInputRelay.class.getName())
+                instanceof org.atmosphere.ai.human.ClusterHumanInputRelay, "the park timers installed it");
+        assertTrue(runs.uninstallParkTimers(timers));
+    }
+
+    @Test
     void aRefusedResumeOfARunParkedByAnotherLiveNodeLeavesItToThatNode() throws Exception {
         var journal = new SharedJournal();
         journal.alive.put("node-a", true);
