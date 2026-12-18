@@ -179,7 +179,9 @@ and swallowed; they never abort the store operation.
 ## Encryption at Rest (`CheckpointCipher`)
 
 `SqliteCheckpointStore` and `SqliteEffectJournal` (the durable-runs effect
-journal) each take an optional `CheckpointCipher`. The default,
+journal) each take an optional `CheckpointCipher`, as do `PostgresCheckpointStore`
+and `PostgresEffectJournal` in `atmosphere-checkpoint-postgres`, which encrypt the
+same columns. The default,
 `CheckpointCipher.NONE`, stores values in clear, and each store logs a startup
 WARN saying so. `AesGcmCheckpointCipher` (AES-256-GCM, a fresh random IV per
 value, stored as `enc:v1:<base64>`) takes a 32-byte key, raw or base64

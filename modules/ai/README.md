@@ -537,14 +537,14 @@ once); only the uncommitted tail executes live.
 ```properties
 # Defaults shown; enabled=false (off) unless you set it true
 atmosphere.durable-runs.enabled=true
-atmosphere.durable-runs.journal=sqlite          # sqlite (crash-durable) | memory
+atmosphere.durable-runs.journal=sqlite          # sqlite (crash-durable) | postgres (shared by nodes) | memory
 atmosphere.durable-runs.path=${java.io.tmpdir}/atmosphere-runs.db
 atmosphere.durable-runs.lease-ttl=5m
 atmosphere.durable-runs.retain-on-success=false # keep history of OK runs (audit)
 atmosphere.durable-runs.max-runs=10000
 atmosphere.durable-runs.max-effects-per-run=2000
 # Unset by default (payloads stored in clear, with a startup WARN). To encrypt the
-# sqlite journal's payloads at rest, supply base64 of a 32-byte AES-256 key at launch:
+# sqlite or postgres journal's payloads at rest, supply base64 of a 32-byte AES-256 key at launch:
 #atmosphere.durable-runs.encryption-key=${RUNS_JOURNAL_KEY}
 ```
 
@@ -554,8 +554,8 @@ Quarkus uses the same keys under the `quarkus.atmosphere.durable-runs.*` prefix
 other durable-runs keys, which are fixed at build time: supply it at launch (an
 environment variable or a secret source), not in `application.properties`.
 
-**Encryption at rest.** With `encryption-key` set, the bundled SQLite journal
-encrypts its `result_payload` column with AES-256-GCM (`AesGcmCheckpointCipher`
+**Encryption at rest.** With `encryption-key` set, the bundled SQLite journal (and
+the PostgreSQL one, `journal=postgres`) encrypts its `result_payload` column with AES-256-GCM (`AesGcmCheckpointCipher`
 from `atmosphere-checkpoint`). That column holds every committed payload
 (prompt and run seeds, LLM rounds, tool results, raw model turns, memory-write
 markers, agent-call results, human answers) and the reason recorded for a failed effect. The
@@ -592,9 +592,32 @@ in-memory journal and logs that the deployment is **not** crash-durable
 (Spring bean / CDI bean) for crash survival, or keep `journal=memory` for
 same-process idempotency only.
 
+**Several nodes (`journal=postgres`).** The SQLite journal is one node's file, so a
+run that node released (parked on a `HumanDesk` question) or left behind (it
+crashed) can be driven on only by that node. `journal=postgres` keeps the journal in
+a PostgreSQL database every node of the application shares:
+`PostgresEffectJournal` from `atmosphere-checkpoint-postgres`, over the
+application's `DataSource` bean (Spring Boot) or its default datasource (Quarkus),
+with the JDBC driver the application supplies. Each node's reconcile pass pages the
+shared journal's pending and committed human-input steps, so a run parked by a node
+that went away is found and driven on by another node that runs the run's endpoint.
+The reconcile pass also lists the runs parked by nodes that are still up; what it does
+with them is decided by what the node holds locally and by the run's lease, not by the
+journal, and has not been tested across two live nodes. It has the SQLite journal's
+contract and semantics; leases, `commitIfPending` and appends are guarded by
+PostgreSQL row locks, so two nodes never both hold a run's lease or both commit its
+step (see the class Javadoc and `modules/checkpoint-postgres/README.md`). Unlike
+`journal=sqlite`, it never falls back: a missing module or datasource, or a journal
+that fails to open, fails startup. The durable timers (approval expiry, park timers)
+stay on each node, in a SQLite file at `<path>.timers`, so parking also needs the
+`org.xerial:sqlite-jdbc` driver (without it the timers do not start, with a WARN, and
+no run parks); the reconcile pass arms a
+parked run's timer again on the node that drives it. The nodes' clocks must agree
+well within `lease-ttl`, since a lease expires by the clock of the node that wrote it.
+
 Both bundled journals also implement three optional `EffectJournal` methods:
 `commitIfPending` commits a step only if it is not committed already, as one
-atomic step (one conditional `UPDATE` in SQLite), and `pendingSteps(kind, limit,
+atomic step (one conditional `UPDATE` in SQLite and in PostgreSQL), and `pendingSteps(kind, limit,
 cursor)` and `committedSteps(kind, limit, cursor)` page through the pending, or
 the committed, steps of one kind in runs not marked terminal (at most 500 per
 page; SQLite reads them through partial indexes, the committed ones for the
