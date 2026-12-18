@@ -1299,7 +1299,13 @@ public class AiPipeline {
         } catch (Exception e) {
             turnEvent.status = "error";
             turnEvent.errorType = e.getClass().getSimpleName();
-            metrics.recordError(model != null ? model : "unknown", "stream_error");
+            // A runtime that threw has usually ended the session already
+            // (AbstractAgentRuntime does), through the metrics layer, which
+            // counted that end: the failure is counted here only when the
+            // session is still open, as the caller then ends it under that layer.
+            if (!effectiveTarget.isClosed()) {
+                metrics.recordError(model != null ? model : "unknown", "stream_error");
+            }
             throw e;
         } finally {
             turnEvent.commit();

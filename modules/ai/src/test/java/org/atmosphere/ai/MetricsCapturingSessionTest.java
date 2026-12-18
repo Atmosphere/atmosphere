@@ -86,6 +86,40 @@ class MetricsCapturingSessionTest {
     }
 
     @Test
+    void aDispatchIsMeteredOnceWhateverTerminalCallsFollow() {
+        var metrics = mockMetrics();
+        var delegate = mockDelegate();
+        var session = new MetricsCapturingSession(delegate, metrics, "gpt-4");
+        session.complete();
+        session.error(new RuntimeException("timeout error"));
+        session.complete("again");
+        verify(metrics, Mockito.times(1)).recordLatency(eq("gpt-4"), any(), any());
+        verify(metrics, never()).recordError(any(), any());
+        verify(delegate).complete();
+        verify(delegate).complete("again");
+    }
+
+    @Test
+    void aTurnMeteredBelowLeavesPromptLatencyAndErrorToItButFeedsTheCallMeters() {
+        var metrics = mockMetrics();
+        var delegate = mockDelegate();
+        var session = new MetricsCapturingSession(delegate, metrics, "gpt-4", "built-in", true);
+        session.send("text");
+        session.usage(new TokenUsage(10, 5, 0, 15, "gpt-4"));
+        session.emit(new AiEvent.ToolStart("search", java.util.Map.of()));
+        session.emit(new AiEvent.ToolResult("search", "found"));
+        session.complete();
+        session.error(new RuntimeException("timeout error"));
+        verify(metrics, never()).recordLatency(any(), any(), any());
+        verify(metrics, never()).recordStreamingTextUsage(any(), Mockito.anyInt(), Mockito.anyInt());
+        verify(metrics, never()).recordError(any(), any());
+        verify(metrics).recordTokenUsage(eq("built-in"), eq("gpt-4"), eq("gpt-4"),
+                eq(10L), eq(5L), eq(0L), eq(15L));
+        verify(metrics).recordToolCall(eq("gpt-4"), eq("search"), any(), eq(true));
+        verify(delegate).complete();
+    }
+
+    @Test
     void errorClassifiesRateLimit() {
         var metrics = mockMetrics();
         var delegate = mockDelegate();

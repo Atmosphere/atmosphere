@@ -2283,9 +2283,13 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
 
             // Wrap with TracingCapturingSession for top-level observability.
             // This captures metrics for ALL session usage paths (stream(), send(), complete()).
+            // It meters the turn once, for the metrics layer of the dispatch
+            // above it leaves the turn's meters to it; it reports to JFR too,
+            // as that layer does when it meters a call itself.
             traced = delegate;
             if (metrics != AiMetrics.NOOP) {
-                traced = new TracingCapturingSession(delegate, metrics, model);
+                traced = new TracingCapturingSession(delegate,
+                        org.atmosphere.ai.jfr.CompositeAiMetrics.withJfr(metrics), model);
             }
 
             // Session tape: wrap the traced leaf so the tape becomes

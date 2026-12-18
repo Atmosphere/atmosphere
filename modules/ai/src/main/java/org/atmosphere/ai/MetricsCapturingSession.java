@@ -23,6 +23,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * A {@link StreamingSession} decorator that captures timing and streaming text usage
@@ -33,6 +34,14 @@ import java.util.Map;
  * {@code DispatchDecorators}), so it is also where the cost and tool-call
  * meters are fed — putting them anywhere else would recreate the
  * one-mode-only observability drift (Mode Parity, Invariant #7).</p>
+ *
+ * <p>When the dispatch writes to an {@code @Prompt} turn that a
+ * {@link TracingCapturingSession} already meters, the prompt count, the
+ * latency timers, the streaming text count and the error belong to that
+ * session, which sees the whole turn; this layer then records only the token,
+ * cost and tool-call meters, so a turn is counted once. Otherwise it records
+ * them itself, once: the first terminal call ends the dispatch for the
+ * meters.</p>
  */
 class MetricsCapturingSession extends DelegatingStreamingSession {
 
@@ -64,17 +73,33 @@ class MetricsCapturingSession extends DelegatingStreamingSession {
     private volatile Instant firstStreamingTextTime;
     private int promptStreamingTexts;
     private int completionStreamingTexts;
+    /** Whether a {@link TracingCapturingSession} under this layer meters the turn. */
+    private final boolean turnMeteredBelow;
+    /** Set by the first terminal call, so the dispatch's end is recorded once. */
+    private final AtomicBoolean ended = new AtomicBoolean();
 
     MetricsCapturingSession(StreamingSession delegate, AiMetrics metrics, String model) {
         this(delegate, metrics, model, null);
     }
 
     MetricsCapturingSession(StreamingSession delegate, AiMetrics metrics, String model, String providerName) {
+        this(delegate, metrics, model, providerName, false);
+    }
+
+    /**
+     * @param turnMeteredBelow whether a {@link TracingCapturingSession} under
+     *                         {@code delegate} meters the turn: the prompt
+     *                         count, latency, streaming text count and error
+     *                         are then left to it
+     */
+    MetricsCapturingSession(StreamingSession delegate, AiMetrics metrics, String model, String providerName,
+                            boolean turnMeteredBelow) {
         super(delegate);
         this.metrics = metrics;
         this.model = model != null ? model : "unknown";
         this.providerName = providerName;
         this.startTime = Instant.now();
+        this.turnMeteredBelow = turnMeteredBelow;
     }
 
     @Override
@@ -177,7 +202,9 @@ class MetricsCapturingSession extends DelegatingStreamingSession {
 
     @Override
     public void error(Throwable t) {
-        metrics.recordError(model, classifyError(t));
+        if (!turnMeteredBelow && ended.compareAndSet(false, true)) {
+            metrics.recordError(model, classifyError(t));
+        }
         delegate.error(t);
     }
 
@@ -229,6 +256,9 @@ class MetricsCapturingSession extends DelegatingStreamingSession {
     }
 
     private void recordMetrics() {
+        if (turnMeteredBelow || !ended.compareAndSet(false, true)) {
+            return;
+        }
         var now = Instant.now();
         var ttft = firstStreamingTextTime != null
                 ? Duration.between(startTime, firstStreamingTextTime)

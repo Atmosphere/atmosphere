@@ -222,8 +222,13 @@ final class DispatchDecorators {
         }
 
         if (spec.metrics() != AiMetrics.NOOP) {
+            // An @Prompt turn's TracingCapturingSession, under the turn's
+            // AiStreamingSession, already counts the prompt and times it;
+            // this layer then feeds only the per-call meters (tokens, cost,
+            // tool calls), so the turn is counted once.
             target = new MetricsCapturingSession(target, spec.metrics(),
-                    spec.metricsModel(), spec.runtimeName());
+                    spec.metricsModel(), spec.runtimeName(),
+                    TracingCapturingSession.under(base).isPresent());
             layers.add("metrics");
         }
 

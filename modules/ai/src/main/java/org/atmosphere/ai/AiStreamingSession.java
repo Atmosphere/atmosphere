@@ -1583,7 +1583,7 @@ public class AiStreamingSession implements StreamingSession {
         }
     }
 
-    /** The session this one writes to; read by {@link IntentDispatch#noModelCall}. */
+    /** The session this one writes to; read by {@link TracingCapturingSession#under}. */
     StreamingSession delegate() {
         return delegate;
     }
@@ -2559,7 +2559,6 @@ public class AiStreamingSession implements StreamingSession {
         } catch (Exception e) {
             turnEvent.status = "error";
             turnEvent.errorType = e.getClass().getSimpleName();
-            metrics.recordError(model != null ? model : "unknown", "stream_error");
             if (e instanceof AiProviderException.RateLimited limited) {
                 // An expected refusal: the session's own line says so, no stack here.
                 logger.debug("Streaming turn rate limited: {}", limited.getMessage());
@@ -2568,6 +2567,8 @@ public class AiStreamingSession implements StreamingSession {
             }
             // A runtime that threw has usually ended the session already
             // (AbstractAgentRuntime does): end it here only if it has not.
+            // Either way the turn ends through its session, whose meter counts
+            // that end once: the failure is not counted a second time here.
             if (!streamingTarget.isClosed()) {
                 streamingTarget.error(e);
             }
@@ -2603,9 +2604,9 @@ public class AiStreamingSession implements StreamingSession {
         } catch (RuntimeException e) {
             turnEvent.status = "error";
             turnEvent.errorType = e.getClass().getSimpleName();
-            metrics.recordError(model != null ? model : "unknown", "stream_error");
             AbstractAgentRuntime.fireError(context, e);
             logger.error("Streaming error replaying a recorded model turn", e);
+            // As on a live turn, the session's meter counts the end once.
             if (!target.isClosed()) {
                 target.error(e);
             }

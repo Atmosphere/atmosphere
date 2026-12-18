@@ -3261,7 +3261,7 @@ var metrics = new MicrometerAiMetrics(meterRegistry, "spring-ai");
 
 | Metric | Type | Description |
 |--------|------|-------------|
-| `atmosphere.ai.prompts.total` | Counter | Total prompt requests |
+| `atmosphere.ai.prompts.total` | Counter | Prompts answered: one per `@Prompt` turn on `@AiEndpoint`, one per dispatch on `AiPipeline` |
 | `atmosphere.ai.streaming_texts.total` | Counter | Total streaming text chunks |
 | `atmosphere.ai.errors.total` | Counter | Errors by type (`rate_limit`, `timeout`, `server_error`, `unavailable`, `auth`, `context_length`, `content_filter`, `invalid_request`, `stream_error`, `unknown`) |
 | `atmosphere.ai.prompt.duration` | Timer | Time from prompt to first streaming text (TTFT), with p50/p95/p99 |
@@ -3340,6 +3340,14 @@ All values are confirmed runtime values. The attributes are written only when
 - **Streaming text count** — number of `send()` calls
 - **Error classification** — delegates to `ProviderErrorClassifier`: a typed `AiProviderException` reports its `errorType()` (`rate_limit`, `timeout`, `server_error`, `unavailable`, `auth`, `context_length`, `content_filter`, `invalid_request`); raw exceptions are classified by message heuristics, falling back to `unknown`
 - **Active session tracking** — calls `sessionStarted()`/`sessionEnded()` for gauge updates
+
+`AiEndpointHandler` wraps every `@Prompt` turn in one when `AiMetrics` is not
+`NOOP`, so the turn's prompt count, latency timers, streaming text count and
+error are recorded there, once per turn, also when the `@Prompt` method answers
+without calling the runtime. The `MetricsCapturingSession` of a `session.stream(...)`
+dispatch in that turn then records only the per-call meters (tokens, cost, tool
+calls). On `AiPipeline`, which has no tracing session, `MetricsCapturingSession`
+records all of them, once per dispatch.
 
 ```java
 var session = new TracingCapturingSession(delegate, metrics, "gpt-4");
