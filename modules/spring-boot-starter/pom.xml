@@ -286,6 +286,14 @@
             <scope>test</scope>
         </dependency>
 
+        <!-- Boot's OpenTelemetry SDK auto-configuration, so the tracing
+             auto-configuration is tested against the bean Boot creates. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-opentelemetry</artifactId>
+            <scope>test</scope>
+        </dependency>
+
         <!-- Used by LongTermMemoryHttpE2eTest to drive a real
              HTTP roundtrip against a persistent LongTermMemory backend
              and assert the framework's onDisconnect fires through the
