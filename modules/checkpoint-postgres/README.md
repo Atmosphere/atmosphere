@@ -6,8 +6,7 @@ Two PostgreSQL stores:
   PostgreSQL but is written against portable SQL, so the same code runs on
   Postgres and on H2's PostgreSQL-compatibility mode (which its tests use).
 - `PostgresEffectJournal`, the durable-runs `EffectJournal` that several nodes
-  share (see below). It needs PostgreSQL 9.5 or later and is tested against a
-  real PostgreSQL.
+  share (see below). It is tested on PostgreSQL 16.
 
 ## Maven Coordinates
 
@@ -68,13 +67,27 @@ var journal = new PostgresEffectJournal(dataSource, "runs_prod", 10_000, 2_000,
   Boot, a `CheckpointCipher` bean). With no module or datasource, or a journal
   that fails to open, startup fails: there is no fallback to another journal.
   The node's durable timers stay in a SQLite file at `<durable-runs.path>.timers`,
-  which needs `org.xerial:sqlite-jdbc` on the classpath for runs to park.
+  which needs `org.xerial:sqlite-jdbc` on the classpath for runs to park. That
+  file is the node's own: `durable-runs.path` must be on local disk and differ
+  from every other node's. A mistyped `durable-runs.journal` (anything but
+  `sqlite`, `postgres` or `memory`) fails startup. On Quarkus the journal's
+  calls run on threads of their own, outside any JTA transaction of the
+  request thread, and the deployment registers the journal for native
+  reflection.
 - **Tables.** `<prefix>` (the history), `<prefix>_run_meta`,
-  `<prefix>_run_lease` and `<prefix>_meta` (whether the payloads are encrypted);
-  the prefix is `effect_journal` by default, a simple identifier of at most 32
-  characters. The schema is created and versioned on construction through
-  `SchemaMigrations` (component `<prefix>`), under a session-level advisory lock
-  so nodes starting at once create it one after the other.
+  `<prefix>_run_lease`, `<prefix>_meta` (whether the payloads are encrypted, and
+  a value encrypted under the key that checks it) and `<prefix>_node` (the
+  presence of the nodes); the prefix is `effect_journal` by default, a simple
+  identifier of at most 32 characters that is not a reserved word, not the
+  schema-version table, and does not end in `_run`, `_meta`, `_lease` or `_node`
+  (its tables would be another prefix's). The schema is created and versioned on
+  construction through `SchemaMigrations` (component `<prefix>`), under a
+  session-level advisory lock so nodes starting at once create it one after the
+  other. The lock is taken with `pg_try_advisory_lock`, retried for at most 60
+  seconds, after which the node fails to start rather than wait forever. A
+  session-level lock needs one database session from lock to unlock, so a pooler
+  in transaction mode (PgBouncer `pool_mode=transaction`) in front of the journal
+  is not supported.
 - **Concurrency.** Each operation is one transaction at `READ COMMITTED`, set
   for the transaction and restored after. `claimLease` is one
   `INSERT ... ON CONFLICT (run_id) DO UPDATE ... WHERE expires_at <= now OR owner = me`,
@@ -85,13 +98,34 @@ var journal = new PostgresEffectJournal(dataSource, "runs_prod", 10_000, 2_000,
   second finds the lease taken or the step committed. `appendPending` locks the
   run's `run_meta` row (`SELECT ... FOR UPDATE`), which serializes the appends of
   one run across nodes: `seq` stays gap-free and the cap holds.
-- **Clocks.** A lease expires by the clock of the node that wrote it: the nodes
-  need clocks that agree well within the lease time.
+- **Nodes.** Each node announces itself in `<prefix>_node` with a time to live
+  (the lease time), renews it while it runs and withdraws on a clean shutdown.
+  A node's reconcile pass leaves a run parked by another node that is alive to
+  that node (it neither drives nor holds it, nor counts it against
+  `max-parked-runs`), and restores it once that node's presence expired or was
+  withdrawn. The answer to a parked question, or its deadline, still wakes the
+  run on whichever node receives it: the lease keeps it to one driver.
+- **Clocks.** A lease and a node's presence expire by the clock of the node
+  that wrote them (the journal's `Clock`, never the database's): the nodes need
+  clocks that agree well within the lease time.
+- **Retention.** Eviction past `maxRuns` is serialized across nodes by a
+  transaction-level advisory lock and deletes a run only while it is terminal,
+  so nodes evicting at once never remove a live run or more runs than are past
+  the bound.
 - **Encryption at rest.** As `SqliteEffectJournal`: the `result_payload` column
   is encrypted; opening a database marked encrypted with no cipher fails with
-  `SqliteEffectJournal.CipherRequiredException`; a wrong key fails the read.
+  `SqliteEffectJournal.CipherRequiredException`, and so does a payload write by
+  a node with no cipher once another node marked the database. The first node
+  with a key stores a constant encrypted under it (never the key) in
+  `<prefix>_meta`; a node whose key does not decrypt it fails at construction
+  with `PostgresEffectJournal.KeyMismatchException`, before it writes anything.
 - **Ownership.** The journal borrows a connection per operation and never
   closes the `DataSource`. It owns nothing else and has no `close()`.
+- **Transactions.** Each operation is a transaction of the journal's own,
+  committed or rolled back before its connection goes back. The `DataSource`
+  must hand out plain connections, not transaction-aware ones (a JTA-enlisting
+  pool, a Spring `TransactionAwareDataSourceProxy`) whose transaction the
+  journal would take over.
 
 ## Schema versioning
 
@@ -123,7 +157,8 @@ Java 21+, a JSR-221 `DataSource`. `PostgresCheckpointStore` is tested against H2
 in PostgreSQL mode. `PostgresEffectJournal` is tested against PostgreSQL 16 in a
 Testcontainers container: the shared `EffectJournal` contract
 (`AbstractEffectJournalContractTest` in `atmosphere-ai-test`, which the SQLite
-journal runs too), two nodes racing for a run's lease and step, appends and
-schema creation, encryption at rest, and a run parked by one node driven on by
-another. Those tests are skipped when Docker is unavailable, and fail under `CI`
-instead.
+journal runs too), two nodes racing for a run's lease and step, appends,
+retention and schema creation, encryption at rest and key checks, a run parked
+by one node driven on by another once that node is gone, and a run parked by a
+live node left to it. Those tests are skipped when Docker is unavailable, and
+fail under `CI` instead.

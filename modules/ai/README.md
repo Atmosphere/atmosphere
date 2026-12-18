@@ -601,23 +601,30 @@ application's `DataSource` bean (Spring Boot) or its default datasource (Quarkus
 with the JDBC driver the application supplies. Each node's reconcile pass pages the
 shared journal's pending and committed human-input steps, so a run parked by a node
 that went away is found and driven on by another node that runs the run's endpoint.
-The reconcile pass also lists the runs parked by nodes that are still up; what it does
-with them is decided by what the node holds locally and by the run's lease, not by the
-journal, and has not been tested across two live nodes. It has the SQLite journal's
+The nodes announce themselves in the shared journal and renew that presence while
+they run: a run parked by a node that is still up is left to it (not driven, not
+held, not counted against `max-parked-runs`) until its presence expires or it shuts
+down, while the answer to its question, or its deadline, wakes it on whichever node
+receives it. It has the SQLite journal's
 contract and semantics; leases, `commitIfPending` and appends are guarded by
 PostgreSQL row locks, so two nodes never both hold a run's lease or both commit its
 step (see the class Javadoc and `modules/checkpoint-postgres/README.md`). Unlike
 `journal=sqlite`, it never falls back: a missing module or datasource, or a journal
-that fails to open, fails startup. The durable timers (approval expiry, park timers)
-stay on each node, in a SQLite file at `<path>.timers`, so parking also needs the
+that fails to open, fails startup (as does a `journal` value other than `sqlite`,
+`postgres` or `memory`, on either host). The datasource must hand out plain
+connections, not transaction-aware ones: on Quarkus the journal's calls run on threads
+of their own, outside any JTA transaction of the request thread. The durable timers (approval expiry, park timers)
+stay on each node, in a SQLite file at `<path>.timers` (so `path` must be local to
+the node and differ from every other node's), so parking also needs the
 `org.xerial:sqlite-jdbc` driver (without it the timers do not start, with a WARN, and
 no run parks); the reconcile pass arms a
 parked run's timer again on the node that drives it. The nodes' clocks must agree
 well within `lease-ttl`, since a lease expires by the clock of the node that wrote it.
 
-Both bundled journals also implement three optional `EffectJournal` methods:
-`commitIfPending` commits a step only if it is not committed already, as one
-atomic step (one conditional `UPDATE` in SQLite and in PostgreSQL), and `pendingSteps(kind, limit,
+The three bundled journals (in-memory, SQLite, PostgreSQL) also implement three
+optional `EffectJournal` methods: `commitIfPending` commits a step only if it is not
+committed already, as one atomic step (one conditional `UPDATE` in SQLite and in
+PostgreSQL), and `pendingSteps(kind, limit,
 cursor)` and `committedSteps(kind, limit, cursor)` page through the pending, or
 the committed, steps of one kind in runs not marked terminal (at most 500 per
 page; SQLite reads them through partial indexes, the committed ones for the
