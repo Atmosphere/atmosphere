@@ -76,7 +76,6 @@ public abstract class AbstractEffectJournalContractTest {
      */
     protected abstract EffectJournal createJournal(int maxRuns, int maxEffectsPerRun, Clock clock);
 
-    /** The {@link EffectJournal#name()} the store reports. */
     /**
      * Whether the journal keeps the presence of the nodes that share it
      * ({@link EffectJournal#tracksNodes()}): {@code false} for a journal of
@@ -86,6 +85,7 @@ public abstract class AbstractEffectJournalContractTest {
         return false;
     }
 
+    /** The {@link EffectJournal#name()} the store reports. */
     protected abstract String expectedName();
 
     /** How many runs the store retains. */
