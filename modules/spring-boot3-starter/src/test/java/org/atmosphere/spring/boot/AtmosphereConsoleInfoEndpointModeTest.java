@@ -19,12 +19,16 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 import org.atmosphere.a2a.test.FakeA2aHandler;
+import org.atmosphere.admin.AtmosphereAdmin;
 import org.atmosphere.agent.test.FakeAtmosphereAgentHandler;
+import org.atmosphere.ai.tape.InMemoryTapeStore;
+import org.atmosphere.ai.tape.TapeSupport;
 import org.atmosphere.ai.test.FakeAtmosphereAiHandler;
 import org.atmosphere.config.managed.ManagedAtmosphereHandler;
 import org.atmosphere.cpr.AtmosphereFramework;
 import org.atmosphere.cpr.AtmosphereHandler;
 import org.atmosphere.cpr.AtmosphereHandlerWrapper;
+import org.atmosphere.mcp.runtime.McpHandler;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.ApplicationContext;
 import org.springframework.mock.env.MockEnvironment;
@@ -277,6 +281,45 @@ class AtmosphereConsoleInfoEndpointModeTest {
         assertThat(result).containsEntry("hasInteractions", false);
         assertThat(result).containsEntry("hasVerifier", false);
         assertThat(result).containsEntry("hasCheckpoints", false);
+    }
+
+    @Test
+    void registeredMcpHandlerIsReportedAsTheMcpEndpoint() {
+        var mcp = new McpHandler(null);
+        try {
+            var handlers = new LinkedHashMap<String, AtmosphereHandlerWrapper>();
+            handlers.put("/atmosphere/ai-chat", wrapperFor(new FakeAtmosphereAiHandler()));
+            handlers.put("/atmosphere/mcp", wrapperFor(mcp));
+            assertThat(newEndpoint(new AtmosphereProperties(), handlers).info())
+                    .containsEntry("mcpEndpoint", "/atmosphere/mcp");
+            assertThat(newEndpoint(new AtmosphereProperties(),
+                    Map.of("/atmosphere/ai-chat", wrapperFor(new FakeAtmosphereAiHandler()))).info())
+                    .doesNotContainKey("mcpEndpoint");
+        } finally {
+            mcp.destroy();
+        }
+    }
+
+    @Test
+    void anInstalledTapeIsReportedOnlyWithTheAdminPlaneThatServesIt() {
+        // The Tape tab reads /api/admin/tape/*, mapped only with AtmosphereAdmin.
+        var recorder = TapeSupport.install(new InMemoryTapeStore());
+        try {
+            assertThat(newEndpoint(new AtmosphereProperties(), Map.of()).info())
+                    .containsEntry("hasTape", false);
+            var framework = mock(AtmosphereFramework.class);
+            when(framework.getAtmosphereHandlers()).thenReturn(Map.of());
+            var context = mock(ApplicationContext.class);
+            when(context.getClassLoader()).thenReturn(getClass().getClassLoader());
+            when(context.getEnvironment()).thenReturn(new MockEnvironment());
+            when(context.getBeanNamesForType(any(Class.class), anyBoolean(), anyBoolean()))
+                    .thenAnswer(invocation -> AtmosphereAdmin.class.equals(invocation.getArgument(0))
+                            ? new String[] {"atmosphereAdmin"} : new String[0]);
+            assertThat(new AtmosphereConsoleInfoEndpoint(new AtmosphereProperties(), framework, context)
+                    .info()).containsEntry("hasTape", true);
+        } finally {
+            TapeSupport.uninstall(recorder);
+        }
     }
 
     @Test

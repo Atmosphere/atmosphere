@@ -161,7 +161,8 @@ public class AtmosphereConsoleInfoEndpoint {
         // (AtmosphereAdmin), and atmosphere-admin is optional here. false lets
         // the console skip its governance/agents/lineage probes instead of
         // 404-spamming an application without the plane.
-        result.put("hasAdmin", hasBean("org.atmosphere.admin.AtmosphereAdmin"));
+        var hasAdmin = hasBean("org.atmosphere.admin.AtmosphereAdmin");
+        result.put("hasAdmin", hasAdmin);
         result.put("hasWorkspace", false);
         // RAG injection-safety: reported only when a ContextProvider was actually
         // wrapped at endpoint registration (Runtime Truth — Invariant #5), with
@@ -189,8 +190,10 @@ public class AtmosphereConsoleInfoEndpoint {
         // runtime (not merely on the classpath) — the truthful signal that gates
         // the console Tape tab (Runtime Truth — Invariant #5). Probed reflectively
         // because atmosphere-ai is optional: a direct TapeSupport.installed() call
-        // would NoClassDefFoundError on samples without the tape package.
-        result.put("hasTape", hasInstalledTape());
+        // would NoClassDefFoundError on samples without the tape package. The
+        // tab reads /api/admin/tape/*, which AtmosphereAdminEndpoint serves only
+        // with the admin plane, so an installed tape without it reads false.
+        result.put("hasTape", hasAdmin && hasInstalledTape());
         return result;
     }
 
