@@ -125,6 +125,41 @@ public class AtmosphereMetricsTest {
     }
 
     @Test
+    public void installingAgainWithTheSameRegistryCountsEachEventOnce() throws Exception {
+        var first = registry.find("atmosphere.connections.total").counter();
+        var again = AtmosphereMetrics.install(config.framework(), registry);
+        var andAgain = AtmosphereMetrics.install(config.framework(), registry);
+        assertSame(again, andAgain, "a second install on the same framework and registry returns the first");
+
+        var latch = new CountDownLatch(1);
+        var ar = createResource(latch);
+        broadcaster.addAtmosphereResource(ar);
+        broadcaster.broadcast("hello").get();
+        latch.await(5, TimeUnit.SECONDS);
+
+        assertEquals(1.0, first.count(), "one connection is counted once");
+        assertEquals(1.0, registry.find("atmosphere.connections.active").gauge().value(),
+                "one open connection is one");
+        assertEquals(1.0, registry.find("atmosphere.messages.broadcast").counter().count(),
+                "one broadcast is counted once");
+        assertEquals(1L, registry.find("atmosphere.broadcast.timer").timer().count(),
+                "one broadcast is timed once");
+    }
+
+    @Test
+    public void installingOnAnotherRegistryInstallsAgain() {
+        var other = new SimpleMeterRegistry();
+        try {
+            var onOther = AtmosphereMetrics.install(config.framework(), other);
+            assertNotSame(onOther, AtmosphereMetrics.install(config.framework(), registry),
+                    "each registry gets its own instance");
+            assertNotNull(other.find("atmosphere.connections.total").counter());
+        } finally {
+            other.close();
+        }
+    }
+
+    @Test
     public void testConnectionRemovalDecrementsGauge() throws Exception {
         var latch = new CountDownLatch(1);
         var ar = createResource(latch);

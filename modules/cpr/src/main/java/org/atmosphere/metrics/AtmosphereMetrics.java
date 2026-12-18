@@ -51,6 +51,9 @@ public final class AtmosphereMetrics {
 
     private static final Logger logger = LoggerFactory.getLogger(AtmosphereMetrics.class);
 
+    /** The application property holding the instance {@link #install} put on a framework. */
+    private static final String INSTALLED_KEY = AtmosphereMetrics.class.getName() + ".installed";
+
     private final MeterRegistry registry;
     private final AtomicInteger activeConnections = new AtomicInteger();
     private final AtomicInteger activeBroadcasters = new AtomicInteger();
@@ -96,18 +99,32 @@ public final class AtmosphereMetrics {
     /**
      * Install metrics collection on the given framework.
      *
+     * <p>Installing again on the same framework with the same registry returns
+     * the instance already installed and adds nothing: the Spring Boot and
+     * Quarkus integrations install it themselves, so an application that also
+     * calls this method would otherwise count every event twice.</p>
+     *
      * @param framework the Atmosphere framework instance
      * @param registry  the Micrometer meter registry
      * @return the metrics instance (for testing or manual removal)
      */
     public static AtmosphereMetrics install(AtmosphereFramework framework, MeterRegistry registry) {
-        var metrics = new AtmosphereMetrics(registry);
+        var installed = framework.getAtmosphereConfig().properties();
+        synchronized (installed) {
+            if (installed.get(INSTALLED_KEY) instanceof AtmosphereMetrics existing
+                    && existing.registry == registry) {
+                logger.debug("Atmosphere metrics already installed on {}", registry.getClass().getSimpleName());
+                return existing;
+            }
+            var metrics = new AtmosphereMetrics(registry);
 
-        framework.addBroadcasterListener(metrics.new MetricsBroadcasterListener());
-        framework.frameworkListener(metrics.new MetricsFrameworkListener());
+            framework.addBroadcasterListener(metrics.new MetricsBroadcasterListener());
+            framework.frameworkListener(metrics.new MetricsFrameworkListener());
+            installed.put(INSTALLED_KEY, metrics);
 
-        logger.info("Atmosphere metrics installed on {}", registry.getClass().getSimpleName());
-        return metrics;
+            logger.info("Atmosphere metrics installed on {}", registry.getClass().getSimpleName());
+            return metrics;
+        }
     }
 
     /**
