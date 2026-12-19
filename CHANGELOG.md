@@ -7,6 +7,208 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.81] - 2026-12-19
+
+### Added
+
+- relay a human-input answer to the node holding its question
+- add an effect journal that runs each call on a thread of its own
+- select the PostgreSQL effect journal with durable-runs.journal=postgres
+- add PostgresEffectJournal so several nodes share durable runs
+- run admin workflows on the selected engine, refuse unfit plan manifests with 400
+- add a plan-IR workflow engine beside the graph engine, and ManifestCodec
+- verify @Orchestration plans at startup and run them by name
+- run verified plans on the fleet with AgentFleet.execute and PlanOutcome
+- delegate, fan-out and human gate plan nodes with exhaustive verification
+- hosts park durable runs by default and clients follow a parked run
+- a durable run parks on a long question and wakes on its answer
+- the effect journal lists pending steps and commits only what is not committed
+- the ask_human tool, atmosphere.js answers and a Console card for typed questions
+- a @Prompt body asks a person a typed question through HumanDesk
+- an application logs at startup the steps its durable runs record per endpoint
+- a durable run records each model turn and replays it on resume, on every runtime
+- a durable turn's agent calls are steps a resume replays from the journal
+- a resumed durable run invokes its @Prompt body again on every runtime
+- record the @Prompt input of a durable run on every runtime so it can be resumed
+- @Coordinator responseAsOn types its A2A and AG-UI surfaces like @Agent's
+- @Agent responseAsOn picks the A2A, AG-UI and OpenAI surfaces that answer typed
+- fleet.parallel(Gather, ...) returns once its rule is decided, cancelling losers
+- @Inject AgentDirectory on both Quarkus lines
+- @AiEndpoint and @Coordinator are callable in-process through AgentDirectory
+- AgentDirectory, so Java code calls an application's @Agents in-process by name
+- typed, governed in-process agent calls with a pull cursor
+- add the Quarkus 4 line as atmosphere-quarkus4-* extensions
+- Spring AI 2.1 DecisionModel adapter, registered per application
+
+### Fixed
+
+- never show a percentile estimate above the timer's max
+- count each message a broadcaster delivers to a resource once
+- console hasTape needs the admin plane that serves the tape routes
+- console info reports endpoint, room, actuator, metrics and admin as on Boot 4
+- read each actuator percentile under its own phi tag
+- meter a cancelled call once its cancelled terminal is written, on every session
+- a cancelled AiPipeline call counts one error, as a cancelled @Prompt turn does
+- installing AtmosphereMetrics again on the same registry counts nothing twice
+- install atmosphere tracing after Boot creates the OpenTelemetry bean
+- register the atmosphere meters after Boot's MeterRegistry exists
+- record each @Prompt turn's prompt count, latency and error once
+- attach the journal-name Javadoc to expectedName()
+- warn when the answer relay has no cluster transport or cannot publish
+- hand a run over cleanly to the live node that parked it
+- on a timer fire for a run held nowhere here, drop only that timer
+- install the answer relay from the park timers only once the host set the application up
+- leave a run to its live parking node on every path that would drive it
+- refuse an unknown durable-runs journal and keep the PostgreSQL journal out of JTA
+- refuse an unknown durable-runs journal and keep the DataSource past the spine
+- keep node presence, check the key, bound the schema lock
+- probe for an unstamped store only in the connection's schema, by its exact name
+- leave a run parked by another live node to it, recording the parking node
+- close an admin workflow engine wired after the framework was destroyed
+- cap plan manifests at the fleet dispatch bound, harden engine lifecycle
+- every received frame, a server heartbeat included, resets the inactivity timeout
+- register Atmosphere ServiceLoader providers for native images
+- a stateless tasks/get of a completed task answers with its result
+- a durable fan-out branch is recorded before the gather sees its result
+- replay committed plan steps before availability, narrow roster by app policy
+- honour agent.* in every check, strict reference paths and quoted guards
+- a reference path whose name holds a closing bracket is malformed
+- close open Dependabot alerts in npm lockfiles, adk and embabel
+- a connection following a parked run is not replayed the woken run again when it ends first
+- a broadcast write no longer refreshes a WebSocket's idle clock
+- bound Retry-After, floor it at CENTRAL_DELAY, show throttled GAVs under FAIL
+- blog-claim Central check retries 429/5xx and reports INCONCLUSIVE (exit 3)
+- a closing session cancels the tasks it owns instead of leaving them running
+- a task answers only the client that created it
+- hand the Maven settings file to forked test JVMs so Quarkus tests resolve offline
+- cancel a parked Vert.x request when its HTTP/2 connection drops
+- a cancelled turn ends complete, not with the interrupt as an error
+- an MCP App's frame cannot leave its app, and the bridge answers only its proxy
+- the effect journal encrypts its payloads under the checkpoint cipher
+- a memory write is not committed under a record left for another exchange
+- the host that created a durable-run spine closes it, ending live lease renewals
+- a resume that cannot resolve its endpoint gives the run's lease back and stops renewing it
+- a resumed drive that lost its lease releases nothing when it is given back
+- a journal error checking the lease at a drive's end still marks the run terminal
+- only the call that ends a durable drive finishes or releases it
+- a governed route still reaches the wrapped fleet's route, so a journal records it
+- governed fleet routes through its interceptors and keeps parallel results per call
+- a durable resume writes each model turn's exchange to conversation memory once
+- a lease renewal the journal fails is retried, a second completeDrive is a no-op
+- a live durable drive renews its lease until it ends; one that lost it leaves the run alone
+- the durable-runs startup log lists the steps each endpoint can record, not ones it did
+- an endpoint replay that fails counts the stream error a live endpoint turn does
+- a recorded model turn keeps no usage from its complete event, so a replay reports none
+- a resume from the request seed replays the rounds of the model turn that recorded it
+- an endpoint's model-turn digest covers the message before RAG context, as the pipeline's
+- a model turn is not committed under a record another request left pending or failed
+- a resumed FirstWhere gather evaluates its condition once per replayed result
+- a resumed gather its replayed branches decide calls none of its losers again
+- a step that ends after its drive ended is noted at DEBUG, not as a lost lease
+- a drive that lost its run's lease records nothing of a step that ends
+- a durable scope renews only the lease it still holds, never one freed by a takeover
+- an admin resume of a run live on this node leaves it to the drive that holds it
+- a resumed @Prompt body runs in the conversation of the run's first drive
+- an unreadable seed of a durable run leaves it resumable from its other seed
+- a resume of a run already driven on this node reattaches to it and runs nothing again
+- log an expired session at debug instead of warn (#2816)
+- each application has its own run registry, installed per application by Spring
+- durable-run spine, approval expiry and resumable endpoints belong to their application
+- per-application registries leave the property bag with their application's shutdown
+- @Agent and @Coordinator @Prompt get their injectables over A2A and AG-UI
+- persisted conversation memory compacts with the configured strategy and keeps tool turns
+- an application can turn on the cluster approval relay; it was never installed
+- the admin REST API is no longer 404 on the Quarkus 4 line
+- a cancelled or timed-out agent call now stops its dispatch
+- a WebSocket frame sent right after the handshake is no longer lost
+- a cancel no longer blocks on Spring AI 2.1's stream close behind a stalled read
+- number and write a captured run event under the session's frame order
+- handoff and approval frames keep the seq their run capture gave them
+- name an unreachable checkpoint server instead of printing curl's error
+
+### Changed
+
+- name the first version that knows plan steps in the mixed-version journal note
+- cite the durable-run spine install as the autoconfiguration now spells it
+- wait for the fired turn's subscription to be disposed before counting it
+- attest the 4.0.81 sample sweep at 155bb1386b
+- spring-boot-chat relies on the starter to install its metrics
+- allow Micrometer's SimpleMeterRegistry in Javadoc references
+- reattach the durable-runs build step's Javadoc to it
+- answers relay only through the AI endpoint; pipelines stay node-local
+- the cluster relay knob also relays answers to human-input questions
+- answers reach a parked run on any node only through the cluster relay
+- two live nodes never both drive a parked run
+- describe node presence, the key check and per-node timers
+- put the SQLite driver on the test classpath for the park timers
+- document the PostgreSQL effect journal and durable-runs.journal=postgres
+- run the admin extension's boot tests with JBoss LogManager as the JUL manager
+- name the MCP write-tools key Spring binds, every coordination event and native provider
+- scope workflow audit entries, note when the engine property is read
+- document the workflow engine setting, plan refusals and plan endpoints
+- wait for the park give-up's timer cancel and the asked turn's settle before asserting them
+- fail the Quarkus native smoke test when ServiceLoader finds no AgentRuntime provider
+- wait for both broadcast receivers to subscribe before sending in WAsync test
+- an empty plan's run environment holds only its input
+- the gate inside the retried conditional is labelled step-4
+- record the re-run of the two reworded release cases
+- firstWhere's draft branch passes whether it kept its result or was superseded
+- add trigger evals for the release, sweep, carnet, bilan and remote-work skills
+- AGENTS.md states each gate once and leaves the details to its failure message
+- correct stale facts in AGENTS.md and settle when to ask
+- start heartbeats and room ticks before the other members connect
+- publish the CLI to SDKMAN through the State API with sdkman-release-action
+- repoint durable-runs-wired claim evidence at the per-application DurableRuns
+- resolve Maven through Google's mirror in both release workflows, merged via -gs
+- drain the silent member's pending writes before backdating its idle clock
+- move main to 4.0.81-SNAPSHOT after the 4.0.80 release
+- a security fix ships at once as a hotfix of the last release, nothing else
+- move main to 4.0.80-SNAPSHOT after the 4.0.79 release
+- move main alone for a released version; stash leftovers before rebase
+- a hotfix ships from a release branch, gated by the entries it fixes
+- release a patch from a release branch with the same gates and channels as release-4x
+- the Playwright install sets the packages.microsoft.com apt source aside
+- ScriptedRuntime's doc comment sits on its class again
+- a gather's replay test resumes once both branches are committed
+- a changed Quarkus runtime module builds its deployment sibling with it
+- what an older node does with newer durable steps; when the same-node window opens
+- pin governed parallel rewrite and missing-result keys and the default route
+- nodes on 4.0.77 or earlier cannot read runs with the new durable step kinds
+- every branch of writeMemoryOnce is pinned on both dispatch paths
+- a drive leaves a run alone only once it has seen its lease lost; same-node window stated
+- the real-thread lease renewal test runs on the hand clock, so a late tick still renews
+- durable-run tests that model a dead node renew no lease in the background
+- a lease lost during a model turn is logged at WARN and the turn runs live on resume
+- a crash resume's replayed model turn writes the shared conversation memory again
+- pin model-turn replay on SQLite, guardrail-blocked and usage-free turns, late endpoint log
+- model-turn replay, its at-rest exposure and limits, and the durable-steps startup log
+- the resumed-gather test fails its branch only after the other one committed
+- a custom journal without its own renewLease falls back to claimLease
+- the late-step log test watches a run of its own
+- the redrive's writer gets the first drive's research; a step extends the lease
+- durable steps the journal cannot record or the delegate fails fall back
+- async and handled agent calls commit and replay; a cancelled handle never commits
+- the step digest guards the principal; changed calls are new steps
+- what a durable coordinator turn replays and what stays live
+- cover racing resumes, the resumed conversation, unreadable seeds and durable turn edges
+- AiEndpointHandler starts a run in one method told how its durable drive ends
+- DurableRunContext counts step occurrences per kind with one generic cursor
+- StepOutcome.hibernate says the workflow resumes at the next step
+- firstWhere's test accepts the draft branch's settle-or-supersede race
+- resolve Maven Central through Google's mirror, which does not rate-limit runners
+- the sample jobs share one resolved Maven repository instead of each downloading it
+- a cloud build stops waiting before the sandbox's limit and the next run attaches
+- Maven retries a Central 429/503 up to ten times, on a 10 s retry interval
+- a Playwright install retry waits for the apt-get its cut-off attempt left
+- the cloud build runs detached, so a session's command limit cannot stop it
+- the cloud build falls back to the sandbox's mvn when the wrapper cannot start
+- remote-work/* scratch branches carry a change to the cloud build
+- send copied files to the cloud build as copies, not whole files
+- pre-push trusts a recorded cloud VERDICT for the exact tree it built
+- sync the remote-work scripts to the shared source 2edc4b8
+- stub the long-polling test's suspended flag without racing the handler's thread
+- Spring Boot 4.2.0 and Spring AI 2.1.0, Micrometer 1.18.0 and Netty 4.2.20 with them
+
 ## [4.0.80] - 2026-12-15
 
 ### Fixed
