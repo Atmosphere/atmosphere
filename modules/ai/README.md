@@ -944,10 +944,10 @@ a `PROMPT_INPUT` seed is not resumable there), and runs the run's model turns an
 agent calls again live, writing their exchanges to the conversation memory
 again. Reading a whole run on such a node (`EffectJournal.fold`, which that
 framework itself does not call) fails on a step of a kind it does not know: the
-SQLite journal reads each step's kind back by name. A node on 4.0.80 or
-earlier does not know `PLAN_STEP` (the marker of a step of a plan a fleet runs
-with `AgentFleet.execute`) either: reading a whole run that holds one fails the
-same way. Upgrade every node that shares a journal.
+SQLite journal reads each step's kind back by name. Only a node on 4.0.81 or
+later knows `PLAN_STEP` (the marker of a step of a plan a fleet runs with
+`AgentFleet.execute`): on an older node, reading a whole run that holds one fails
+the same way. Upgrade every node that shares a journal.
 
 A node on a version before the journal's encryption support reads an encrypted
 payload as the ciphertext string (`enc:v1:…`) and does not fail: it replays a
