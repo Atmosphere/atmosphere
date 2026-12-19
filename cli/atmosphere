@@ -613,7 +613,16 @@ install_source() {
         cd "$tmp_dir/repo"
         # Include the sample plus the jarless Maven wrapper dir; root-level files
         # (mvnw, mvnw.cmd) come along automatically in cone-mode sparse checkout.
-        git sparse-checkout set "samples/$sample" ".mvn/wrapper" 2>/dev/null
+        # This step fetches the blobs (the clone is --filter=blob:none), so it
+        # is where a flaky network shows up: retry once, then report git's own
+        # error rather than letting `set -e` exit with git's status and no output.
+        if ! sparse_err=$(git sparse-checkout set "samples/$sample" ".mvn/wrapper" 2>&1); then
+            warn "Fetching sample '$sample' failed; retrying once..."
+            if ! sparse_err=$(git sparse-checkout set "samples/$sample" ".mvn/wrapper" 2>&1); then
+                cd "$OLDPWD"
+                die "Could not fetch sample '$sample' at ref '$SOURCE_REF' from https://github.com/Atmosphere/atmosphere.git: $(printf '%s' "$sparse_err" | tail -n 1). Check your network and run the command again."
+            fi
+        fi
 
         if [ -d "samples/$sample" ]; then
             cp -r "samples/$sample" "$OLDPWD/$target_dir"
