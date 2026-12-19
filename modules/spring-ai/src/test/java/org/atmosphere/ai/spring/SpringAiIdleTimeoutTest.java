@@ -85,6 +85,12 @@ class SpringAiIdleTimeoutTest {
             assertEquals(0, session.completions.get());
             assertEquals("tick", session.text());
         }
+        // A fire writes the timeout before it cancels, and the cancel disposes on
+        // a thread of its own: the turn can end before its subscription is gone.
+        var deadline = System.nanoTime() + SETTLE.toNanos();
+        while (disposals.get() < 2 && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
         assertEquals(2, disposals.get(), "each turn's fire disposed its subscription once");
     }
 
