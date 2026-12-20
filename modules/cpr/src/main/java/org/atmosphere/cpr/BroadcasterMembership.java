@@ -18,7 +18,9 @@ package org.atmosphere.cpr;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Encapsulates the resource membership concern for a {@link DefaultBroadcaster}.
@@ -32,6 +34,10 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 public class BroadcasterMembership {
 
     private final ConcurrentLinkedQueue<AtmosphereResource> resources = new ConcurrentLinkedQueue<>();
+    // How many queue entries equal each resource (by uuid), so that membership tests and the
+    // size do not walk the queue: a ConcurrentLinkedQueue's contains, remove and size are linear.
+    private final ConcurrentHashMap<AtmosphereResource, Integer> counts = new ConcurrentHashMap<>();
+    private final AtomicInteger size = new AtomicInteger();
 
     /**
      * Add an {@link AtmosphereResource} to the membership.
@@ -39,6 +45,8 @@ public class BroadcasterMembership {
      * @param r the resource to add
      */
     public void add(AtmosphereResource r) {
+        counts.merge(r, 1, Integer::sum);
+        size.incrementAndGet();
         resources.add(r);
     }
 
@@ -49,7 +57,41 @@ public class BroadcasterMembership {
      * @return true if the resource was removed
      */
     public boolean remove(AtmosphereResource r) {
-        return resources.remove(r);
+        if (!counts.containsKey(r) || !resources.remove(r)) {
+            return false;
+        }
+        forget(r, 1);
+        return true;
+    }
+
+    /**
+     * Remove every entry that is this very instance (not merely equal to it).
+     *
+     * @param r the resource to remove
+     * @return true if at least one entry was removed
+     */
+    public boolean removeIdentity(AtmosphereResource r) {
+        if (!counts.containsKey(r)) {
+            return false;
+        }
+        int[] removed = {0};
+        resources.removeIf(member -> {
+            if (member == r) {
+                removed[0]++;
+                return true;
+            }
+            return false;
+        });
+        if (removed[0] == 0) {
+            return false;
+        }
+        forget(r, removed[0]);
+        return true;
+    }
+
+    private void forget(AtmosphereResource r, int n) {
+        counts.computeIfPresent(r, (k, c) -> c > n ? c - n : null);
+        size.addAndGet(-n);
     }
 
     /**
@@ -59,7 +101,7 @@ public class BroadcasterMembership {
      * @return true if the resource is a member
      */
     public boolean contains(AtmosphereResource r) {
-        return resources.contains(r);
+        return r != null && counts.containsKey(r);
     }
 
     /**
@@ -77,7 +119,7 @@ public class BroadcasterMembership {
      * @return the size
      */
     public int size() {
-        return resources.size();
+        return Math.max(0, size.get());
     }
 
     /**
@@ -85,6 +127,8 @@ public class BroadcasterMembership {
      */
     public void clear() {
         resources.clear();
+        counts.clear();
+        size.set(0);
     }
 
     /**
@@ -93,7 +137,11 @@ public class BroadcasterMembership {
      * @return the first resource, or null if empty
      */
     public AtmosphereResource poll() {
-        return resources.poll();
+        AtmosphereResource r = resources.poll();
+        if (r != null) {
+            forget(r, 1);
+        }
+        return r;
     }
 
     /**
