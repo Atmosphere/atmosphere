@@ -277,7 +277,7 @@ public class DefaultBroadcaster implements Broadcaster {
                 }
             }
 
-            resources.clear();
+            membership.clear();
             // Never delivered: release whoever waits on them, pooled or not.
             for (Deliver delayed : delayedTasks.keySet()) {
                 cancelDelayedTask(delayed);
@@ -1465,7 +1465,7 @@ public class DefaultBroadcaster implements Broadcaster {
             return futureDone(msg);
         }
 
-        int callee = resources.isEmpty() ? 1 : resources.size();
+        int callee = resources.isEmpty() ? 1 : membership.size();
 
         var f = new BroadcasterFuture<>(newMsg, callee);
         dispatchMessages(new Deliver(newMsg, f, msg));
@@ -1565,7 +1565,7 @@ public class DefaultBroadcaster implements Broadcaster {
         Object newMsg = filter(msg);
         if (newMsg == null) return futureDone(msg);
 
-        var f = new BroadcasterFuture<>(newMsg, resources.size());
+        var f = new BroadcasterFuture<>(newMsg, membership.size());
         if (!broadcastOnResume.offer(new Deliver(newMsg, f, msg))) {
             logger.warn("broadcastOnResume queue full for Broadcaster {}", getID());
             f.cancel(true);
@@ -1655,10 +1655,10 @@ public class DefaultBroadcaster implements Broadcaster {
             }
 
             // To avoid excessive synchronization, we allow resources.size() to get larger that maxSuspendResource
-            if (maxSuspendResource.get() > 0 && resources.size() >= maxSuspendResource.get()) {
+            if (maxSuspendResource.get() > 0 && membership.size() >= maxSuspendResource.get()) {
                 // Resume the first in.
                 if (policy == POLICY.FIFO) {
-                    AtmosphereResource resource = resources.poll();
+                    AtmosphereResource resource = membership.poll();
                     if (resource != null) {
                         try {
                             logger.warn("Too many resource. Forcing resume of {} ", resource.uuid());
@@ -1676,7 +1676,7 @@ public class DefaultBroadcaster implements Broadcaster {
                 logger.warn("AtmosphereResource {} is not suspended. If cached messages exists, this may cause unexpected situation. Suspend first", r.uuid());
             }
 
-            if (!backwardCompatible && resources.contains(r)) {
+            if (!backwardCompatible && membership.contains(r)) {
                 boolean duplicate = r.transport() != AtmosphereResource.TRANSPORT.WEBSOCKET
                         || ((AtmosphereResourceImpl) r).getRequest(false).getAttribute(INJECTED_ATMOSPHERE_RESOURCE) != null;
 
@@ -1747,7 +1747,7 @@ public class DefaultBroadcaster implements Broadcaster {
                     null;
             if (!backwardCompatible && parentUUID != null) {
                 AtmosphereResource p = config.resourcesFactory().findResource(parentUUID).orElse(null);
-                if (p != null && !resources.contains(p)) {
+                if (p != null && !membership.contains(p)) {
                     notifyAndAdd(p);
                 } else if (p == null) {
                     notifyAndAdd(r);
@@ -1763,7 +1763,7 @@ public class DefaultBroadcaster implements Broadcaster {
     }
 
     protected void notifyAndAdd(AtmosphereResource r) {
-        resources.add(r);
+        membership.add(r);
         r.addBroadcaster(this);
         notifyOnAddAtmosphereResourceListener(r);
     }
@@ -1935,10 +1935,10 @@ public class DefaultBroadcaster implements Broadcaster {
             return this;
         }
 
-        boolean removed = byIdentity ? resources.removeIf(member -> member == r) : resources.remove(r);
+        boolean removed = byIdentity ? membership.removeIdentity(r) : membership.remove(r);
         // After an identity removal, a resource still a member under the uuid is the
         // client's next poll: the uuid's cache entry, write queue and write lock stay its own.
-        boolean uuidStillMember = removed && byIdentity && resources.contains(r);
+        boolean uuidStillMember = removed && byIdentity && membership.contains(r);
         if (removed) {
             if (r.isSuspended() && !uuidStillMember) {
                 logger.trace("Excluded from {} : {}", getID(), r.uuid());
