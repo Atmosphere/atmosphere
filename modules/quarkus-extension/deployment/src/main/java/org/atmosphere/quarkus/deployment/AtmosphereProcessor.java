@@ -40,6 +40,7 @@ import io.quarkus.deployment.builditem.ShutdownContextBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.NativeImageResourceBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.ReflectiveClassBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.RuntimeInitializedClassBuildItem;
+import io.quarkus.deployment.builditem.nativeimage.ServiceProviderBuildItem;
 import io.quarkus.smallrye.health.deployment.spi.HealthBuildItem;
 import io.quarkus.undertow.deployment.IgnoredServletContainerInitializerBuildItem;
 import io.quarkus.undertow.deployment.ServletBuildItem;
@@ -72,6 +73,8 @@ class AtmosphereProcessor {
 
     private static final String FEATURE = "atmosphere";
     private static final String AI_ENVIRONMENT = "org.atmosphere.ai.AiEnvironment";
+
+    private static final String PLAN_POLICY = "org.atmosphere.verifier.policy.Policy";
 
     // Source of truth: AtmosphereAnnotations.coreAnnotationNames(), augmented with
     // optional annotations resolved by string so the extension keeps no hard
@@ -367,6 +370,35 @@ class AtmosphereProcessor {
         } catch (ClassNotFoundException ex) {
             logger.trace("commons-pool2 not on classpath; skip pool class registration", ex);
         }
+    }
+
+    /**
+     * Registers the providers of every service interface an Atmosphere module looks
+     * up with {@link java.util.ServiceLoader}.
+     *
+     * <p>Quarkus turns off GraalVM's own {@code ServiceLoader} registration, so a
+     * provider nobody registers is absent from a native image and the lookup comes
+     * back empty without an error: the AI registry falls back to its built-in
+     * runtime, the plan verifiers to their defaults, a guardrail or a journal to
+     * none. Each module names its interfaces
+     * ({@link org.atmosphere.nativeimage.NativeImageMetadataProvider#serviceInterfaces()}),
+     * and every provider of them on the application's classpath is registered,
+     * the application's own included.</p>
+     */
+    @BuildStep
+    void registerServiceProviders(BuildProducer<ServiceProviderBuildItem> serviceProviders) {
+        var metadata = org.atmosphere.nativeimage.NativeImageMetadata.collect(
+                Thread.currentThread().getContextClassLoader());
+        var registered = new ArrayList<String>();
+        for (String serviceInterface : metadata.serviceInterfaces()) {
+            var item = ServiceProviderBuildItem.allProvidersFromClassPath(serviceInterface);
+            if (!item.providers().isEmpty()) {
+                serviceProviders.produce(item);
+                registered.add(serviceInterface + " " + item.providers());
+            }
+        }
+        logger.info("Atmosphere ServiceLoader providers registered for native image: {}",
+                registered);
     }
 
     @BuildStep
@@ -898,6 +930,42 @@ class AtmosphereProcessor {
     }
 
     /**
+     * Registers for native-image reflection what the durable-runs producer
+     * reaches reflectively for {@code quarkus.atmosphere.durable-runs.journal=postgres},
+     * when {@code atmosphere-checkpoint-postgres} is on the classpath: the
+     * PostgreSQL journal's constructors, the cipher its key builds
+     * ({@code AesGcmCheckpointCipher.fromBase64}, {@code CheckpointCipher}),
+     * and the classes of this node's durable timers (their SQLite store,
+     * service, approval expiry and park timers, and the SQLite JDBC driver
+     * the producer initializes). Without the module nothing is registered.
+     */
+    @BuildStep
+    void registerPostgresJournalReflection(BuildProducer<ReflectiveClassBuildItem> reflectiveClasses) {
+        if (!isClassPresent(POSTGRES_EFFECT_JOURNAL)) {
+            return;
+        }
+        reflectiveClasses.produce(ReflectiveClassBuildItem.builder(POSTGRES_JOURNAL_REFLECTIVE_TYPES)
+                .constructors()
+                .methods()
+                .reason("quarkus.atmosphere.durable-runs.journal=postgres (atmosphere-checkpoint-postgres present)")
+                .build());
+    }
+
+    static final String POSTGRES_EFFECT_JOURNAL = "org.atmosphere.checkpoint.postgres.PostgresEffectJournal";
+
+    /** What the durable-runs producer reaches reflectively for the PostgreSQL journal. */
+    static final String[] POSTGRES_JOURNAL_REFLECTIVE_TYPES = {
+            POSTGRES_EFFECT_JOURNAL,
+            "org.atmosphere.checkpoint.CheckpointCipher",
+            "org.atmosphere.checkpoint.AesGcmCheckpointCipher",
+            "org.atmosphere.checkpoint.DurableTimerStore",
+            "org.atmosphere.checkpoint.SqliteDurableTimerStore",
+            "org.atmosphere.checkpoint.DurableTimerService",
+            "org.atmosphere.checkpoint.DurableApprovalExpiry",
+            "org.atmosphere.checkpoint.DurableParkTimers",
+            "org.sqlite.JDBC"};
+
+    /**
      * Quarkus parity for the Spring Boot starter's {@code DurableRunSpineInstaller}
      * (in {@code AtmosphereAiAutoConfiguration}). Requires {@code atmosphere-ai} on
      * the classpath ({@code DurableRunSpineHolder} lives there). When present the
@@ -979,6 +1047,21 @@ class AtmosphereProcessor {
         beans.produce(AdditionalBeanBuildItem.unremovableOf(
                 "org.atmosphere.quarkus.runtime.AtmosphereAiEnvironmentProducer"));
         unremovable.produce(UnremovableBeanBuildItem.beanTypes(DotName.createSimple(AI_ENVIRONMENT)));
+    }
+
+    /**
+     * Keeps the application's plan policy bean (an
+     * {@code org.atmosphere.verifier.policy.Policy}) when
+     * {@code atmosphere-verifier} is on the classpath: no bean injects it,
+     * the framework looks it up before it initializes
+     * ({@code AtmosphereBootstrap.bridgePlanPolicy}).
+     */
+    @BuildStep
+    void keepPlanPolicyBean(BuildProducer<UnremovableBeanBuildItem> unremovable) {
+        if (!isClassPresent(PLAN_POLICY)) {
+            return;
+        }
+        unremovable.produce(UnremovableBeanBuildItem.beanTypes(DotName.createSimple(PLAN_POLICY)));
     }
 
     /**

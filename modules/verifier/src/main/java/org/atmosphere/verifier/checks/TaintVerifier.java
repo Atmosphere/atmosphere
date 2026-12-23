@@ -17,9 +17,15 @@ package org.atmosphere.verifier.checks;
 
 import org.atmosphere.ai.tool.ToolRegistry;
 import org.atmosphere.verifier.ast.ConditionalNode;
+import org.atmosphere.verifier.ast.DelegateNode;
+import org.atmosphere.verifier.ast.FanOutNode;
+import org.atmosphere.verifier.ast.HumanGateNode;
+import org.atmosphere.verifier.ast.SymRef;
+import org.atmosphere.verifier.ast.SymRefPath;
 import org.atmosphere.verifier.ast.ToolCallNode;
 import org.atmosphere.verifier.ast.Workflow;
 import org.atmosphere.verifier.ast.WorkflowStep;
+import org.atmosphere.verifier.policy.CallNames;
 import org.atmosphere.verifier.policy.Policy;
 import org.atmosphere.verifier.policy.TaintRule;
 import org.atmosphere.verifier.spi.PlanVerifier;
@@ -76,6 +82,17 @@ import java.util.Set;
  * a violation — the predicate that selects an arm is never trusted to keep
  * a leak from firing.</p>
  *
+ * <h3>Delegates, fan-outs and paths</h3>
+ * <p>A {@link DelegateNode} is a call named {@code agent.skill}: it can be
+ * a source or a sink of a rule exactly like a tool, and a rule whose source
+ * or sink is {@code agent.*} applies to every delegate of that agent
+ * ({@link CallNames}). Each branch of a
+ * {@link FanOutNode} is processed over its own copy of the taint state at
+ * the fan-out (branches never see each other's output), and the fan-out's
+ * binding carries the union of every branch's outgoing taint. A reference
+ * that is a path ({@code @emails.body}) carries the taint of its head
+ * binding, so navigating into a value never launders it.</p>
+ *
  * <p>This verifier reasons over symbolic <em>references</em>, not over the
  * contents of any value: the plan AST has no string-concatenation or
  * arithmetic nodes, so there is no sub-value flow for a reference-level
@@ -127,21 +144,43 @@ public final class TaintVerifier implements PlanVerifier {
         for (int i = 0; i < steps.size(); i++) {
             WorkflowStep step = steps.get(i);
             String stepPath = prefix + "[" + i + "]";
-            var node = step.node();
-            if (node instanceof ToolCallNode call) {
-                processCall(call, stepPath, rules, bindingTaint, violations);
-            } else if (node instanceof ConditionalNode cond) {
-                Map<String, Set<String>> thenTaint = deepCopy(bindingTaint);
-                taintSteps(cond.thenSteps(), rules, thenTaint, stepPath + ".then", violations);
-                Map<String, Set<String>> elseTaint = deepCopy(bindingTaint);
-                taintSteps(cond.elseSteps(), rules, elseTaint, stepPath + ".otherwise", violations);
-                mergeInto(bindingTaint, thenTaint);
-                mergeInto(bindingTaint, elseTaint);
+            switch (step.node()) {
+                case ToolCallNode call ->
+                        processCall(PlanWalk.Call.of(call), stepPath, rules, bindingTaint, violations);
+                case DelegateNode delegate ->
+                        processCall(PlanWalk.Call.of(delegate), stepPath, rules, bindingTaint, violations);
+                case FanOutNode fanOut -> {
+                    Set<String> gathered = new HashSet<>();
+                    for (int j = 0; j < fanOut.branches().size(); j++) {
+                        DelegateNode branch = fanOut.branches().get(j);
+                        Map<String, Set<String>> branchTaint = deepCopy(bindingTaint);
+                        processCall(PlanWalk.Call.of(branch), PlanWalk.branchPath(stepPath, j),
+                                rules, branchTaint, violations);
+                        gathered.addAll(branchTaint.getOrDefault(branch.resultBinding(), Set.of()));
+                    }
+                    bindingTaint.put(fanOut.resultBinding(), gathered);
+                }
+                case ConditionalNode cond -> {
+                    Map<String, Set<String>> thenTaint = deepCopy(bindingTaint);
+                    taintSteps(cond.thenSteps(), rules, thenTaint, stepPath + ".then", violations);
+                    Map<String, Set<String>> elseTaint = deepCopy(bindingTaint);
+                    taintSteps(cond.elseSteps(), rules, elseTaint, stepPath + ".otherwise", violations);
+                    mergeInto(bindingTaint, thenTaint);
+                    mergeInto(bindingTaint, elseTaint);
+                }
+                case HumanGateNode gate -> {
+                    // A gate moves no data.
+                }
             }
         }
     }
 
-    private void processCall(ToolCallNode call,
+    /** The taint a reference carries: its head binding's. */
+    private static Set<String> taintOf(SymRef ref, Map<String, Set<String>> bindingTaint) {
+        return bindingTaint.getOrDefault(SymRefPath.head(ref.ref()), Set.of());
+    }
+
+    private void processCall(PlanWalk.Call call,
                              String stepPath,
                              List<TaintRule> rules,
                              Map<String, Set<String>> bindingTaint,
@@ -152,7 +191,7 @@ public final class TaintVerifier implements PlanVerifier {
         // BEFORE propagation so a tool that is both a source for one rule
         // and a sink for another is checked on its inbound flow first.
         for (TaintRule rule : rules) {
-            if (!call.toolName().equals(rule.sinkTool())) {
+            if (!CallNames.matches(rule.sinkTool(), call.toolName(), call.delegate())) {
                 continue;
             }
             Object sinkValue = call.arguments().get(rule.sinkParam());
@@ -161,7 +200,7 @@ public final class TaintVerifier implements PlanVerifier {
             }
             String basePath = stepPath + ".arguments." + rule.sinkParam();
             SymRefs.forEach(sinkValue, basePath, (ref, path) -> {
-                Set<String> taintsOnSink = bindingTaint.getOrDefault(ref.ref(), Set.of());
+                Set<String> taintsOnSink = taintOf(ref, bindingTaint);
                 if (taintsOnSink.contains(rule.sourceTool())) {
                     violations.add(new Violation(
                             CATEGORY,
@@ -181,10 +220,10 @@ public final class TaintVerifier implements PlanVerifier {
         Set<String> outgoing = new HashSet<>();
         for (Object value : call.arguments().values()) {
             SymRefs.forEach(value, "", (ref, path) ->
-                    outgoing.addAll(bindingTaint.getOrDefault(ref.ref(), Set.of())));
+                    outgoing.addAll(taintOf(ref, bindingTaint)));
         }
         for (TaintRule rule : rules) {
-            if (call.toolName().equals(rule.sourceTool())) {
+            if (CallNames.matches(rule.sourceTool(), call.toolName(), call.delegate())) {
                 outgoing.add(rule.sourceTool());
             }
         }

@@ -56,6 +56,7 @@ import org.atmosphere.config.AtmosphereAnnotation;
 import org.atmosphere.coordinator.annotation.AgentRef;
 import org.atmosphere.coordinator.annotation.Coordinator;
 import org.atmosphere.coordinator.annotation.Fleet;
+import org.atmosphere.coordinator.annotation.Orchestration;
 import org.atmosphere.coordinator.evaluation.ResultEvaluator;
 import org.atmosphere.coordinator.fleet.AgentActivityListener;
 import org.atmosphere.coordinator.fleet.AgentFleet;
@@ -71,12 +72,23 @@ import org.atmosphere.coordinator.fleet.ResilientAgentProxy;
 import org.atmosphere.coordinator.journal.CoordinationJournal;
 import org.atmosphere.coordinator.journal.JournalFormat;
 import org.atmosphere.coordinator.journal.JournalingAgentFleet;
+import org.atmosphere.coordinator.plan.NamedPlan;
+import org.atmosphere.coordinator.plan.Orchestrations;
+import org.atmosphere.coordinator.plan.PlanSupport;
 import org.atmosphere.coordinator.transport.A2aAgentTransport;
 import org.atmosphere.coordinator.transport.AgentTransport;
 import org.atmosphere.coordinator.transport.LocalAgentTransport;
 import org.atmosphere.cpr.AtmosphereFramework;
 import org.atmosphere.cpr.AtmosphereFrameworkListenerAdapter;
 import org.atmosphere.cpr.AtmosphereInterceptor;
+import org.atmosphere.verifier.ast.ConditionalNode;
+import org.atmosphere.verifier.ast.DelegateNode;
+import org.atmosphere.verifier.ast.FanOutNode;
+import org.atmosphere.verifier.ast.HumanGateNode;
+import org.atmosphere.verifier.ast.ToolCallNode;
+import org.atmosphere.verifier.ast.Workflow;
+import org.atmosphere.verifier.ast.WorkflowStep;
+import org.atmosphere.verifier.policy.ControlFlowMode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -142,6 +154,15 @@ public class CoordinatorProcessor implements Processor<Object> {
     public static final String COORDINATION_JOURNAL_PROPERTY =
             "org.atmosphere.coordinator.journal";
 
+    /**
+     * Framework property holding the application's plan
+     * {@link org.atmosphere.verifier.policy.Policy}: what
+     * {@code AgentFleet.execute} merges with the coordinator's roster to
+     * verify a plan. Absent, a plan is verified against the roster alone, in
+     * the linear control-flow mode.
+     */
+    public static final String PLAN_POLICY_PROPERTY = "org.atmosphere.verifier.policy";
+
     private final Map<String, Set<String>> dependencyGraph = new ConcurrentHashMap<>();
 
     /**
@@ -200,6 +221,9 @@ public class CoordinatorProcessor implements Processor<Object> {
             // WebSocket path and in-process calls always do. Checked before
             // anything is built.
             var typedSurfaces = typedSurfaces(annotation, coordinatorName);
+            // @Orchestration methods: shape and names, checked before anything
+            // is built; their plans are verified once the roster is known.
+            var orchestrationMethods = orchestrationMethods(annotatedClass, coordinatorName);
 
             // Harness preset: one-shot install per framework (same marker
             // pattern as the @AiEndpoint path — Mode Parity). Gates the
@@ -288,6 +312,14 @@ public class CoordinatorProcessor implements Processor<Object> {
             // Step 7: Validate fleet
             detectCircularDependencies(coordinatorName, proxies.keySet());
 
+            // Step 7b: Verify the @Orchestration plans against the roster (an
+            // optional agent included) and the application's plan policy, by
+            // the verifier chain the fleet runs them with. A refused plan fails
+            // the registration before anything is registered.
+            var planPolicy = resolvePlanPolicy(framework, coordinatorName);
+            var orchestrations = verifyOrchestrations(orchestrationMethods, instance, coordinatorName,
+                    proxies.keySet(), PlanSupport.of(coordinatorName, planPolicy, null));
+
             // Harness DELEGATION — registered only after the @Fleet presence,
             // duplicate-ref and cycle validations above, so the console never
             // reports delegation ACTIVE for a coordinator that failed to
@@ -300,9 +332,14 @@ public class CoordinatorProcessor implements Processor<Object> {
             var evaluators = resolveEvaluators(aiEnvironment);
             var journalResolution = resolveJournal(framework);
             var journal = journalResolution.journal();
+            // The application's desk: the @Prompt method's HumanDesk parameter
+            // and the human gates of the plans the fleet executes ask through it.
+            var humanDesk = org.atmosphere.ai.human.HumanDesk.of(framework.getAtmosphereConfig());
             AgentFleet fleet = new DefaultAgentFleet(proxies, evaluators,
                     DefaultAgentFleet.DEFAULT_PARALLEL_TIMEOUT_MS, activityListeners,
-                    fleetAnnotation.maxParallel());
+                    fleetAnnotation.maxParallel())
+                    .withPlanSupport(PlanSupport.of(coordinatorName, planPolicy, humanDesk)
+                            .withPlans(orchestrations));
             // Governance wraps INSIDE journaling (journal(intercepting(base)))
             // so a policy denial is recorded in the journaled event stream as
             // the failed dispatch it is — Decision.Deny's documented audit
@@ -355,8 +392,7 @@ public class CoordinatorProcessor implements Processor<Object> {
                     org.atmosphere.ai.invoke.AgentDirectory.of(framework.getAtmosphereConfig()));
             // A @Prompt method may declare a HumanDesk to ask a human a typed
             // question, through this application's pending questions.
-            injectables.put(org.atmosphere.ai.human.HumanDesk.class,
-                    org.atmosphere.ai.human.HumanDesk.of(framework.getAtmosphereConfig()));
+            injectables.put(org.atmosphere.ai.human.HumanDesk.class, humanDesk);
             if (responseType != null) {
                 injectables.put(Class.class, responseType);
             }
@@ -498,9 +534,14 @@ public class CoordinatorProcessor implements Processor<Object> {
                 protocols.add("in-process");
             }
 
+            // The verified plans, listed for the application.
+            if (!orchestrations.isEmpty()) {
+                Orchestrations.of(framework.getAtmosphereConfig()).register(coordinatorName, orchestrations);
+            }
+
             // Step 11: Log fleet topology
             logTopology(coordinatorName, path, annotation.version(), proxies,
-                    fleetAnnotation, protocols);
+                    fleetAnnotation, protocols, orchestrations);
 
         } catch (RuntimeException e) {
             throw e;
@@ -905,11 +946,144 @@ public class CoordinatorProcessor implements Processor<Object> {
         return false;
     }
 
+    // --- @Orchestration ---
+
+    /** An {@code @Orchestration} method and the name and mode it declares. */
+    record OrchestrationMethod(Method method, String name, ControlFlowMode controlFlow) {
+    }
+
+    /**
+     * The {@code @Orchestration} methods {@code annotatedClass} declares:
+     * each takes no parameter and returns a {@link Workflow}, and no two have
+     * one name. Pure reflection: nothing is called or registered.
+     *
+     * @throws IllegalStateException naming the method of another shape, or
+     *                               the name two methods share
+     */
+    static List<OrchestrationMethod> orchestrationMethods(Class<?> annotatedClass, String coordinatorName) {
+        var found = new ArrayList<OrchestrationMethod>();
+        var names = new LinkedHashMap<String, Method>();
+        var methods = annotatedClass.getDeclaredMethods();
+        // getDeclaredMethods has no order; sort so the plans are listed and logged the same way each time.
+        java.util.Arrays.sort(methods, java.util.Comparator.comparing(Method::getName));
+        for (var method : methods) {
+            var annotation = method.getAnnotation(Orchestration.class);
+            if (annotation == null || method.isBridge() || method.isSynthetic()) {
+                continue;
+            }
+            var where = annotatedClass.getName() + "." + method.getName() + "()";
+            if (method.getParameterCount() != 0 || method.getReturnType() != Workflow.class) {
+                throw new IllegalStateException("@Coordinator '" + coordinatorName + "': @Orchestration method "
+                        + annotatedClass.getName() + "." + method.getName()
+                        + " must take no parameter and return " + Workflow.class.getName());
+            }
+            var name = annotation.name().isEmpty() ? method.getName() : annotation.name();
+            if (name.isBlank()) {
+                throw new IllegalStateException("@Coordinator '" + coordinatorName + "': @Orchestration method "
+                        + where + " has a blank name");
+            }
+            var previous = names.putIfAbsent(name, method);
+            if (previous != null) {
+                throw new IllegalStateException("@Coordinator '" + coordinatorName + "': @Orchestration '" + name
+                        + "' is declared by both " + annotatedClass.getName() + "." + previous.getName()
+                        + "() and " + where);
+            }
+            found.add(new OrchestrationMethod(method, name, annotation.controlFlow()));
+        }
+        return found;
+    }
+
+    /**
+     * Calls each {@code @Orchestration} method once on {@code instance} and
+     * verifies its plan as the fleet will run it: against the application's
+     * policy narrowing the roster, or the roster alone when there is none
+     * ({@link PlanSupport#policyFor}), in the
+     * method's control-flow mode, by the verifier chain of {@code support}.
+     *
+     * @return the verified plans
+     * @throws IllegalStateException naming the method that threw or returned
+     *                               {@code null}, or the plan that is refused
+     *                               with every reason
+     */
+    static List<NamedPlan> verifyOrchestrations(List<OrchestrationMethod> methods, Object instance,
+                                                String coordinatorName, Set<String> roster,
+                                                PlanSupport support) {
+        var verified = new ArrayList<NamedPlan>(methods.size());
+        for (var declared : methods) {
+            var method = declared.method();
+            var where = method.getDeclaringClass().getName() + "." + method.getName() + "()";
+            Workflow plan;
+            try {
+                if (!method.trySetAccessible()) {
+                    throw new IllegalStateException("@Coordinator '" + coordinatorName
+                            + "': @Orchestration method " + where + " is not accessible");
+                }
+                var target = java.lang.reflect.Modifier.isStatic(method.getModifiers()) ? null : instance;
+                plan = (Workflow) method.invoke(target);
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                var cause = e.getCause();
+                if (cause instanceof Error error) {
+                    throw error;
+                }
+                throw new IllegalStateException("@Coordinator '" + coordinatorName + "': @Orchestration method "
+                        + where + " threw " + cause, cause);
+            } catch (IllegalAccessException e) {
+                throw new IllegalStateException("@Coordinator '" + coordinatorName + "': @Orchestration method "
+                        + where + " cannot be called", e);
+            }
+            if (plan == null) {
+                throw new IllegalStateException("@Coordinator '" + coordinatorName + "': @Orchestration method "
+                        + where + " returned null");
+            }
+            var policy = support.policyFor(roster).withControlFlow(declared.controlFlow());
+            var refusals = support.refusals(plan, roster, policy);
+            if (!refusals.isEmpty()) {
+                throw new IllegalStateException("@Coordinator '" + coordinatorName + "': @Orchestration '"
+                        + declared.name() + "' (" + where + ") is refused: " + String.join("; ", refusals));
+            }
+            verified.add(new NamedPlan(declared.name(), plan, declared.controlFlow()));
+        }
+        return verified;
+    }
+
+    /** The number of steps of {@code steps}, the steps of every conditional arm included. */
+    private static int stepCount(List<WorkflowStep> steps) {
+        int count = 0;
+        for (var step : steps) {
+            count++;
+            if (step.node() instanceof ConditionalNode conditional) {
+                count += stepCount(conditional.thenSteps()) + stepCount(conditional.elseSteps());
+            }
+        }
+        return count;
+    }
+
+    /** The agents {@code steps} delegate to, in the order they first appear. */
+    private static void agentsUsed(List<WorkflowStep> steps, Set<String> agents) {
+        for (var step : steps) {
+            switch (step.node()) {
+                case DelegateNode delegate -> agents.add(delegate.agent());
+                case FanOutNode fanOut -> fanOut.branches().forEach(branch -> agents.add(branch.agent()));
+                case ConditionalNode conditional -> {
+                    agentsUsed(conditional.thenSteps(), agents);
+                    agentsUsed(conditional.elseSteps(), agents);
+                }
+                case HumanGateNode gate -> {
+                    // No agent.
+                }
+                case ToolCallNode call -> {
+                    // Refused before it is listed.
+                }
+            }
+        }
+    }
+
     // --- Topology logging ---
 
     private void logTopology(String coordinatorName, String endpointPath, String version,
                              Map<String, AgentProxy> proxies,
-                             Fleet fleetAnnotation, List<String> protocols) {
+                             Fleet fleetAnnotation, List<String> protocols,
+                             List<NamedPlan> plans) {
         var refMap = new LinkedHashMap<String, AgentRef>();
         for (var ref : fleetAnnotation.value()) {
             refMap.put(resolveAgentName(ref, coordinatorName), ref);
@@ -934,6 +1108,12 @@ public class CoordinatorProcessor implements Processor<Object> {
                     proxy.weight(),
                     ref != null && ref.required() ? "required" : "optional",
                     typeInfo));
+        }
+        for (var plan : plans) {
+            var agents = new java.util.LinkedHashSet<String>();
+            agentsUsed(plan.plan().steps(), agents);
+            sb.append(String.format("  orchestration '%s' verified (%d steps, %s, agents: %s)%n",
+                    plan.name(), stepCount(plan.plan().steps()), plan.controlFlow(), agents));
         }
         logger.info(sb.toString().stripTrailing());
     }
@@ -1161,6 +1341,25 @@ public class CoordinatorProcessor implements Processor<Object> {
                         owned.journal.getClass().getName(), e.getMessage(), e);
             }
         }
+    }
+
+    /**
+     * The plan policy the application published under
+     * {@link #PLAN_POLICY_PROPERTY}, or {@code null}; a value of another type
+     * is ignored with a warning.
+     */
+    static org.atmosphere.verifier.policy.Policy resolvePlanPolicy(AtmosphereFramework framework,
+                                                                   String coordinatorName) {
+        var published = framework.getAtmosphereConfig().properties().get(PLAN_POLICY_PROPERTY);
+        if (published == null) {
+            return null;
+        }
+        if (published instanceof org.atmosphere.verifier.policy.Policy policy) {
+            return policy;
+        }
+        logger.warn("Coordinator '{}': {} holds a {}, not a Policy; plans are verified against the "
+                + "fleet roster alone", coordinatorName, PLAN_POLICY_PROPERTY, published.getClass().getName());
+        return null;
     }
 
     /**

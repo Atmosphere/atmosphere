@@ -31,6 +31,7 @@ import java.util.Set;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
 /**
@@ -66,6 +67,15 @@ final class GatherRun {
      */
     static Gathered gather(AgentFleet fleet, Gather rule,
                            Function<AgentCall[], Map<String, AgentExecution>> dispatch, AgentCall... calls) {
+        return gather(fleet, fleet::isCancelled, rule, dispatch, calls);
+    }
+
+    /**
+     * {@link #gather(AgentFleet, Gather, Function, AgentCall...)} looking at
+     * {@code cancelled} for the run's cancellation instead of the fleet's.
+     */
+    static Gathered gather(AgentFleet fleet, BooleanSupplier cancelled, Gather rule,
+                           Function<AgentCall[], Map<String, AgentExecution>> dispatch, AgentCall... calls) {
         Objects.requireNonNull(rule, "rule");
         if (calls == null || calls.length == 0) {
             throw new IllegalArgumentException("parallel(Gather, ...) requires at least one AgentCall");
@@ -84,8 +94,8 @@ final class GatherRun {
         for (var call : calls) {
             fleet.agent(call.agentName());
         }
-        if (fleet.isCancelled() || Thread.currentThread().isInterrupted()) {
-            return notDispatched(calls, fleet.isCancelled()
+        if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) {
+            return notDispatched(calls, cancelled.getAsBoolean()
                     ? "the run was cancelled" : "the calling thread was interrupted");
         }
 
@@ -120,7 +130,7 @@ final class GatherRun {
                 endReason = "the calling thread was interrupted";
                 break;
             }
-            if (fleet.isCancelled()) {
+            if (cancelled.getAsBoolean()) {
                 endReason = "the run was cancelled";
                 break;
             }

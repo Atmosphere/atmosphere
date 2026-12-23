@@ -43,6 +43,8 @@ import org.atmosphere.coordinator.fleet.DefaultAgentFleet;
 import org.atmosphere.coordinator.fleet.DefaultAgentProxy;
 import org.atmosphere.coordinator.journal.InMemoryCoordinationJournal;
 import org.atmosphere.coordinator.journal.JournalingAgentFleet;
+import org.atmosphere.coordinator.plan.NamedPlan;
+import org.atmosphere.coordinator.plan.PlanSupport;
 import org.atmosphere.coordinator.transport.AgentTransport;
 import org.atmosphere.cpr.AtmosphereConfig;
 import org.atmosphere.cpr.AtmosphereFramework;
@@ -58,6 +60,8 @@ import org.atmosphere.cpr.Broadcaster;
 import org.atmosphere.cpr.DefaultBroadcaster;
 import org.atmosphere.cpr.DefaultBroadcasterFactory;
 import org.atmosphere.util.ExecutorsFactory;
+import org.atmosphere.verifier.ast.Workflow;
+import org.atmosphere.verifier.policy.ControlFlowMode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -149,18 +153,74 @@ class CoordinatorBodyRedriveTest {
                 && r.status() == EffectStatus.COMMITTED).count() == 2, "the writer's call is committed too");
     }
 
+    /**
+     * The same research-then-write flow declared as a verified plan the
+     * {@code @Prompt} body runs by name: the turn dies while the writer is
+     * being called, after the research step committed; on the node that
+     * takes the run over the plan runs again, the research step is replayed
+     * from the journal and only the writer is called.
+     */
+    @Test
+    void aNamedPlanResumesAfterItsFirstDelegateWithoutCallingItAgain() throws Exception {
+        var firstAgents = new Agents("node-a", true);
+        var handler = crashedNode.deployOrchestrated(firstAgents);
+        assertTrue(handler.dispatchPrompt(crashedNode.connection("alice"), "AI fitness apps"));
+        var runId = PlanEndpoint.awaitCrash();
+        assertEquals(List.of("research-agent", "writer-agent"), firstAgents.calls,
+                "the first drive died while the writer was being called");
+        assertEquals(1, journal.fold(runId).stream().filter(r -> r.kind() == EffectKind.AGENT_CALL
+                && r.status() == EffectStatus.COMMITTED).count(), "only the research call was committed");
+        // Past the crashed node's lease.
+        Thread.sleep(20);
+
+        var resumedAgents = new Agents("node-b", false);
+        var resumedHandler = takingOver.deployOrchestrated(resumedAgents);
+        takingOver.reconnect(resumedHandler, "reconnected-1", "alice", runId);
+
+        awaitThat(() -> PlanEndpoint.INVOCATIONS.size() == 2 && PlanEndpoint.written.size() == 1,
+                "the reconnect ran the @Prompt body, and its plan, again to its end");
+        var again = PlanEndpoint.INVOCATIONS.get(1);
+        assertEquals(runId, again.runId(), "the body runs again under the crashed run's id");
+        assertTrue(again.replayMode(), "its session carries the run's replay-mode scope");
+        assertEquals(List.of("writer-agent"), resumedAgents.calls,
+                "the committed research call is replayed, only the writer is called");
+        assertEquals("completed: report on research-agent answered 'AI fitness apps' on node-a",
+                PlanEndpoint.written.get(0),
+                "the plan completed and its writer got the research result of the first drive");
+        awaitThat(() -> journal.fold(runId).stream().filter(r -> r.kind() == EffectKind.AGENT_CALL
+                && r.status() == EffectStatus.COMMITTED).count() == 2, "the writer's call is committed too");
+        awaitThat(() -> journal.fold(runId).stream().filter(r -> r.kind() == EffectKind.PLAN_STEP
+                && r.status() == EffectStatus.COMMITTED).count() == 2, "both plan steps are settled");
+    }
+
     /** Agents answering from their arguments and the node they run on, recording each dispatch. */
     static final class Agents implements AgentTransport {
         final List<String> calls = new CopyOnWriteArrayList<>();
         private final String node;
+        /** Whether this node dies while the writer is being called, the way a crashed process leaves it. */
+        private final boolean crashOnWriter;
 
         Agents(String node) {
+            this(node, false);
+        }
+
+        Agents(String node, boolean crashOnWriter) {
             this.node = node;
+            this.crashOnWriter = crashOnWriter;
         }
 
         @Override
         public AgentResult send(String agentName, String skill, Map<String, Object> args) {
             calls.add(agentName);
+            if (crashOnWriter && agentName.equals("writer-agent")) {
+                PlanEndpoint.crashed.countDown();
+                try {
+                    PlanEndpoint.released.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return new AgentResult(agentName, skill, "the node is gone", Map.of(), Duration.ZERO, false);
+            }
             var text = agentName.equals("writer-agent")
                     ? "report on " + args.get("research")
                     : agentName + " answered '" + args.get("q") + "' on " + node;
@@ -191,8 +251,8 @@ class CoordinatorBodyRedriveTest {
 
         static final List<Invocation> INVOCATIONS = new CopyOnWriteArrayList<>();
         static final List<String> written = new CopyOnWriteArrayList<>();
-        private static volatile CountDownLatch crashed = new CountDownLatch(1);
-        private static volatile CountDownLatch released = new CountDownLatch(1);
+        static volatile CountDownLatch crashed = new CountDownLatch(1);
+        static volatile CountDownLatch released = new CountDownLatch(1);
 
         static void reset() {
             released.countDown();
@@ -229,6 +289,36 @@ class CoordinatorBodyRedriveTest {
         }
     }
 
+    /** Research, then write, as a plan the fleet runs by name. */
+    @AiEndpoint(path = PATH)
+    public static final class OrchestratedEndpoint {
+
+        static final String PLAN = "research-then-write";
+
+        static NamedPlan plan() {
+            return new NamedPlan(PLAN, Workflow.of("Research, then write")
+                    .delegate("research-agent", "web_search", Map.of("q", Workflow.ref("input.q")), "research")
+                    .delegate("writer-agent", "write_report", Map.of("research", Workflow.ref("research")), "report")
+                    .build(), ControlFlowMode.LINEAR_ONLY);
+        }
+
+        @Prompt
+        public void onPrompt(String message, AgentFleet fleet, StreamingSession session) {
+            var scope = DurableRunContext.of(session);
+            PlanEndpoint.INVOCATIONS.add(new PlanEndpoint.Invocation(session.runId().orElseThrow(),
+                    scope != null && scope.replayMode()));
+            var outcome = fleet.execute(PLAN, Map.of("q", message), session);
+            if (PlanEndpoint.INVOCATIONS.size() == 1) {
+                // The crashed node's drive, released when the test ends.
+                return;
+            }
+            var text = (outcome.completed() ? "completed: " : "failed: ")
+                    + outcome.binding("report", String.class).orElse(outcome.reason());
+            PlanEndpoint.written.add(text);
+            session.stream(text);
+        }
+    }
+
     /** One application serving the endpoint durably, its runs journaled in a shared journal. */
     private static final class Node implements AutoCloseable {
         private final AtmosphereConfig config;
@@ -254,17 +344,27 @@ class CoordinatorBodyRedriveTest {
 
         /** The endpoint with the fleet a coordinator gets: journaling over the default fleet. */
         AiEndpointHandler deploy(Agents agents) throws Exception {
+            return deploy(agents, new PlanEndpoint(), PlanSupport.none());
+        }
+
+        /** The endpoint whose fleet runs {@link OrchestratedEndpoint#plan()} by name, as a coordinator's does. */
+        AiEndpointHandler deployOrchestrated(Agents agents) throws Exception {
+            return deploy(agents, new OrchestratedEndpoint(),
+                    PlanSupport.of("ceo", null, null).withPlans(List.of(OrchestratedEndpoint.plan())));
+        }
+
+        private AiEndpointHandler deploy(Agents agents, Object endpoint, PlanSupport planSupport) throws Exception {
             var proxies = new LinkedHashMap<String, AgentProxy>();
             for (var name : List.of("research-agent", "writer-agent")) {
                 proxies.put(name, new DefaultAgentProxy(name, "1.0.0", 1, true, agents));
             }
-            AgentFleet fleet = new JournalingAgentFleet(new DefaultAgentFleet(proxies),
+            AgentFleet fleet = new JournalingAgentFleet(new DefaultAgentFleet(proxies).withPlanSupport(planSupport),
                     new InMemoryCoordinationJournal(), "ceo");
-            var handler = new AiEndpointHandler(new PlanEndpoint(),
-                    PlanEndpoint.class.getDeclaredMethod("onPrompt", String.class, AgentFleet.class,
+            var handler = new AiEndpointHandler(endpoint,
+                    endpoint.getClass().getDeclaredMethod("onPrompt", String.class, AgentFleet.class,
                             StreamingSession.class),
                     30_000L, "", PATH, new EchoRuntime(), List.<AiInterceptor>of(), null,
-                    AnnotatedLifecycle.scan(PlanEndpoint.class), new org.atmosphere.ai.tool.DefaultToolRegistry(),
+                    AnnotatedLifecycle.scan(endpoint.getClass()), new org.atmosphere.ai.tool.DefaultToolRegistry(),
                     List.of(), List.of(), org.atmosphere.ai.AiMetrics.NOOP, List.of(), null,
                     Map.<Class<?>, Object>of(AgentFleet.class, fleet));
             handler.init(config);

@@ -217,22 +217,63 @@ public final class SchemaMigrations {
     }
 
     /**
-     * Whether {@code table} exists, via JDBC metadata. Tries the literal name
-     * plus upper/lower-case foldings so unquoted identifiers match on SQLite
-     * (as-is), H2 (upper-cased), and Postgres (lower-cased).
+     * Whether {@code table} exists in the connection's current schema, via
+     * JDBC metadata. Tries the literal name plus upper/lower-case foldings so
+     * unquoted identifiers match on SQLite (as-is), H2 (upper-cased), and
+     * Postgres (lower-cased). The names are search patterns, so their
+     * {@code _} and {@code %} are escaped: a table of another store whose name
+     * differs only there, or one of the same name in another schema of the
+     * database, is not taken for this store's.
      */
     private static boolean tableExists(Connection connection, String table) throws SQLException {
         var meta = connection.getMetaData();
+        var escape = meta.getSearchStringEscape();
+        var schema = currentSchema(connection);
+        var schemaPattern = schema != null ? escapePattern(schema, escape) : null;
         var candidates = new String[] {
                 table, table.toUpperCase(Locale.ROOT), table.toLowerCase(Locale.ROOT)};
         for (var candidate : candidates) {
-            try (var rs = meta.getTables(null, null, candidate, new String[] {"TABLE"})) {
+            try (var rs = meta.getTables(null, schemaPattern, escapePattern(candidate, escape),
+                    new String[] {"TABLE"})) {
                 if (rs.next()) {
                     return true;
                 }
             }
         }
         return false;
+    }
+
+    /**
+     * The connection's current schema, or {@code null} when the driver has
+     * none (SQLite) or cannot tell: every schema is searched then.
+     */
+    private static String currentSchema(Connection connection) {
+        try {
+            return connection.getSchema();
+        } catch (SQLException | AbstractMethodError e) {
+            logger.trace("The driver does not report the current schema; every schema is searched", e);
+            return null;
+        }
+    }
+
+    /**
+     * {@code name} as a metadata search pattern matching only itself: its
+     * {@code _} and {@code %} wildcards, and the escape itself, escaped with
+     * {@code escape}; as it is when the driver has no escape.
+     */
+    private static String escapePattern(String name, String escape) {
+        if (escape == null || escape.isEmpty()) {
+            return name;
+        }
+        var out = new StringBuilder(name.length() + 8);
+        for (int i = 0; i < name.length(); i++) {
+            var c = name.charAt(i);
+            if (c == '_' || c == '%' || escape.indexOf(c) >= 0) {
+                out.append(escape);
+            }
+            out.append(c);
+        }
+        return out.toString();
     }
 
     /** The connection's JDBC URL for error messages, never throwing. */

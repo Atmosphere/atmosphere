@@ -67,6 +67,22 @@ public interface BroadcasterListener {
     void onMessage(Broadcaster b, Deliver deliver);
 
     /**
+     * Invoked once for each message the {@link Broadcaster} handed to an
+     * {@link AtmosphereResource}'s handler without the write failing: a broadcast
+     * message written to one of its members, and each message the
+     * {@link BroadcasterCache} replayed to a client that reconnected. A resource that
+     * is a member of several broadcasters hears a message once, from the broadcaster
+     * that delivered it. A message the broadcaster could not write (the resource
+     * was resumed, cancelled or closing, or the handler threw) is not reported.
+     *
+     * @param b       the Broadcaster that delivered the message
+     * @param r       the AtmosphereResource the message was written to
+     * @param message the message, after the broadcaster's filters
+     */
+    default void onDelivered(Broadcaster b, AtmosphereResource r, Object message) {
+    }
+
+    /**
      * Throw this exception to interrupt the {@link org.atmosphere.cpr.Broadcaster#destroy()} operation.
      */
     final class BroadcastListenerException extends RuntimeException {

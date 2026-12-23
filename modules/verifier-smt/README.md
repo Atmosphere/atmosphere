@@ -226,9 +226,13 @@ so only the dependency set changes.
 - **Theory:** linear integer arithmetic over tool-call arguments and symbolic
   bindings. Real/rational and bit-vector reasoning are not wired today.
 - **Plan shape:** the verifier AST (`PlanNode`) covers linear tool-call
-  sequences and `ConditionalNode` branches (loops are not modeled yet). The SMT
-  layer proves value relationships across straight-line plans and both arms of a
-  conditional (`AbstractJavaSmtChecker` recurses into `thenSteps`/`elseSteps`).
+  sequences, `ConditionalNode` branches, `DelegateNode` agent skills,
+  `FanOutNode` concurrent delegates and `HumanGateNode` approvals (loops are not
+  modeled yet). The SMT layer proves value relationships across straight-line
+  plans, both arms of a conditional (`AbstractJavaSmtChecker` recurses into
+  `thenSteps`/`elseSteps`) and every fan-out branch; a delegate matches an
+  invariant named `agent.skill`. A symbolic path such as `@limits.max` is one
+  solver variable keyed on the whole path.
   Loop/iteration nodes would be the natural next invariant class — and Z3 (vs
   SMTInterpol) earns a larger margin there.
 - **Nested SymRefs:** only top-level argument values are lowered; deeply nested

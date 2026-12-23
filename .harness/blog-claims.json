@@ -74,7 +74,7 @@
       "claim": "Durable agent runs are wired into the live request path (spine consumed by the endpoint handler, installed by autoconfig)",
       "evidence": [
         { "path": "modules/ai/src/main/java/org/atmosphere/ai/processor/AiEndpointHandler.java", "symbol": "DurableRuns.of(config).spine()" },
-        { "path": "modules/spring-boot-starter/src/main/java/org/atmosphere/spring/boot/AtmosphereAiAutoConfiguration.java", "symbol": "DurableRuns.of(framework.getAtmosphereConfig()).install(installedSpine)" }
+        { "path": "modules/spring-boot-starter/src/main/java/org/atmosphere/spring/boot/AtmosphereAiAutoConfiguration.java", "symbol": "durableRuns.install(installedSpine)" }
       ]
     }
   ]

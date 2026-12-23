@@ -986,6 +986,10 @@ public class AiPipeline {
                 request,
                 ConfidenceRouting.from(baseMetadata)));
         StreamingSession target = composed.target();
+        // The cancelled terminal is written under the metrics layer: writing
+        // it ends that layer as cancelled, so the call is metered as the
+        // cancelled @Prompt turn is (Invariant #7).
+        cancelSession.meteredBy(composed.metricsLayer());
         var budgetSession = composed.budgetSession();
         var structuredSchemaText = composed.structuredSchemaText();
         var confidenceCueText = composed.confidenceCueText();
@@ -1299,7 +1303,13 @@ public class AiPipeline {
         } catch (Exception e) {
             turnEvent.status = "error";
             turnEvent.errorType = e.getClass().getSimpleName();
-            metrics.recordError(model != null ? model : "unknown", "stream_error");
+            // A runtime that threw has usually ended the session already
+            // (AbstractAgentRuntime does), through the metrics layer, which
+            // counted that end: the failure is counted here only when the
+            // session is still open, as the caller then ends it under that layer.
+            if (!effectiveTarget.isClosed()) {
+                metrics.recordError(model != null ? model : "unknown", "stream_error");
+            }
             throw e;
         } finally {
             turnEvent.commit();

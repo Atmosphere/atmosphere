@@ -29,9 +29,11 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -73,6 +75,42 @@ class WAsyncChatIntegrationTest {
         }
         throw new AssertionError("Broadcaster " + path + " never held a long-polling subscriber within "
                 + timeoutMillis + "ms");
+    }
+
+    /**
+     * The uuids of the resources the broadcaster at {@code path} holds now, so a test
+     * can tell its own clients' resources from the ones earlier tests left behind.
+     */
+    private Set<String> subscriberUuids(String path) {
+        return framework.getBroadcasterFactory().findBroadcaster(path)
+                .map(b -> b.getAtmosphereResources().stream()
+                        .map(AtmosphereResource::uuid)
+                        .collect(Collectors.toSet()))
+                .orElseGet(Set::of);
+    }
+
+    /**
+     * Wait until the broadcaster at {@code path} holds a {@code transport} resource
+     * that is not in {@code before}. A client's OPEN event does not mean the server
+     * has subscribed its resource: an SSE client can see OPEN before its resource
+     * joins the broadcaster, and a broadcast sent in between is correctly not
+     * replayed to it. Waiting on a count is not enough either, since resources an
+     * earlier test left on the shared broadcaster can satisfy it.
+     */
+    private void awaitNewSubscriber(String path, AtmosphereResource.TRANSPORT transport,
+                                    Set<String> before, long timeoutMillis)
+            throws InterruptedException {
+        long deadline = System.currentTimeMillis() + timeoutMillis;
+        while (System.currentTimeMillis() < deadline) {
+            Optional<Broadcaster> b = framework.getBroadcasterFactory().findBroadcaster(path);
+            if (b.isPresent() && b.get().getAtmosphereResources().stream()
+                    .anyMatch(r -> r.transport() == transport && !before.contains(r.uuid()))) {
+                return;
+            }
+            Thread.sleep(50);
+        }
+        throw new AssertionError("Broadcaster " + path + " never held a new " + transport
+                + " subscriber within " + timeoutMillis + "ms");
     }
 
     @Test
@@ -263,6 +301,8 @@ class WAsyncChatIntegrationTest {
                 .reconnect(false)
                 .build();
 
+        var before = subscriberUuids("/atmosphere/chat");
+
         // Client 1: WebSocket
         var c1 = AtmosphereClient.newClient();
         var r1 = c1.newRequestBuilder()
@@ -303,6 +343,8 @@ class WAsyncChatIntegrationTest {
 
         assertThat(open1.await(10, TimeUnit.SECONDS)).as("Client 1 should connect").isTrue();
         assertThat(open2.await(10, TimeUnit.SECONDS)).as("Client 2 should connect").isTrue();
+        awaitNewSubscriber("/atmosphere/chat", AtmosphereResource.TRANSPORT.WEBSOCKET, before, 15_000);
+        awaitNewSubscriber("/atmosphere/chat", AtmosphereResource.TRANSPORT.SSE, before, 15_000);
 
         // Client 1 sends, both should receive
         s1.fire(mapper.writeValueAsString(new Message("Sender", "broadcast-test")));

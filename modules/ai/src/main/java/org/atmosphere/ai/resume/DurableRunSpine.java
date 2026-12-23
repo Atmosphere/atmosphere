@@ -387,7 +387,12 @@ public final class DurableRunSpine {
      * declining a parked run. Only the application's
      * {@link ParkedRuns} mints the {@code token}, for a run it holds waking
      * or restoring; the run's principal was checked when its answer was
-     * (Correctness Invariant #6).
+     * (Correctness Invariant #6). Once the lease is claimed the journal is
+     * read again: a run no park holds any more is not driven
+     * ({@link ResumeOutcome.None#notParked()}), nor is one whose park another
+     * node that is alive recorded ({@link ResumeOutcome.None#parkedElsewhere()}:
+     * that node holds it, and its answer or its timer wakes it there); either
+     * way the lease is given back.
      *
      * @param token the run to drive, from the application's parked runs
      */
@@ -465,6 +470,24 @@ public final class DurableRunSpine {
             logger.info("Durable run {}: still leased by a live driver; not resuming", runId);
             return ResumeOutcome.None.leased();
         }
+        if (!declineParked) {
+            var park = parkUnderLease(runId);
+            if (park != ParkUnderLease.OURS) {
+                // A wake decided on before the lease was claimed: the run may
+                // have been driven to its end since (on another node sharing the
+                // journal, its history retained), or parked again by another
+                // node that is alive (it restored the run first): not driven
+                // again here. A lease that cannot be given back lapses; that is
+                // no reason to count this wake as one that failed to start.
+                releaseLeaseQuietly(runId);
+                if (park == ParkUnderLease.NONE) {
+                    logger.info("Durable run {}: no longer held by its park; not woken", runId);
+                    return ResumeOutcome.None.notParked();
+                }
+                logger.info("Durable run {}: parked by another live node; not woken here", runId);
+                return ResumeOutcome.None.parkedElsewhere();
+            }
+        }
         var promptRecord = journal.lookupCommitted(runId, EffectKeys.promptInput(runId));
         var seedRecord = journal.lookupCommitted(runId, EffectKeys.runInput(runId));
         if (promptRecord.isEmpty() && seedRecord.isEmpty()) {
@@ -514,6 +537,63 @@ public final class DurableRunSpine {
         ctx.seedModelTurnBytes(committedModelTurnBytes(runId));
         logger.info("Durable run {}: resuming in replay mode ({})", runId, by);
         return new ResumeOutcome.Resume(ctx, seed, prompt);
+    }
+
+    /** What the journal says of a run's park, read with the run's lease held. */
+    private enum ParkUnderLease {
+        /** No park holds the run any more. */
+        NONE,
+        /** A park holds it, recorded by this node, by none, or by a node that is gone. */
+        OURS,
+        /** A park holds it, recorded by another node that is alive. */
+        ELSEWHERE
+    }
+
+    /**
+     * Whether a park still holds {@code runId} ({@link ParkRecord.Scan#live()}),
+     * and by which node, read again with its lease held. A park another node
+     * recorded is that node's while the journal says it is alive
+     * ({@link EffectJournal#isNodeAlive}); a journal that cannot tell is
+     * taken to say it is, so a run is never driven twice on a failed read.
+     * The lease is given back when the journal cannot be read, and the
+     * failure propagates.
+     */
+    private ParkUnderLease parkUnderLease(String runId) {
+        try {
+            var scan = ParkRecord.scan(journal.fold(runId)).filter(ParkRecord.Scan::live).orElse(null);
+            if (scan == null) {
+                return ParkUnderLease.NONE;
+            }
+            var parkedBy = scan.record().owner();
+            if (parkedBy == null || parkedBy.equals(owner)) {
+                return ParkUnderLease.OURS;
+            }
+            boolean alive;
+            try {
+                alive = journal.isNodeAlive(parkedBy);
+            } catch (RuntimeException e) {
+                logger.warn("Node {}: whether it is alive could not be read ({}); its parked run {} is left to it",
+                        parkedBy, e.toString(), runId);
+                alive = true;
+            }
+            return alive ? ParkUnderLease.ELSEWHERE : ParkUnderLease.OURS;
+        } catch (RuntimeException e) {
+            try {
+                journal.releaseLease(runId, owner);
+            } catch (RuntimeException releaseFailure) {
+                e.addSuppressed(releaseFailure);
+            }
+            throw e;
+        }
+    }
+
+    /** Give the lease of {@code runId} back; a failure is logged, and the lease lapses. */
+    private void releaseLeaseQuietly(String runId) {
+        try {
+            journal.releaseLease(runId, owner);
+        } catch (RuntimeException e) {
+            logger.warn("Durable run {}: its lease could not be given back ({}); it lapses", runId, e.toString());
+        }
     }
 
     /**
@@ -679,13 +759,17 @@ public final class DurableRunSpine {
 
         /**
          * Nothing to resume (disabled, no seed, lease still live, unreadable
-         * seed, or a park holds the run).
+         * seed, a park holds the run, or, for a wake, none does any more).
          */
         record None(String reason) implements ResumeOutcome {
 
             private static final String PARKED = "run parked";
 
             private static final String LEASED = "run still leased";
+
+            private static final String NOT_PARKED = "run no longer parked";
+
+            private static final String PARKED_ELSEWHERE = "run parked by another live node";
 
             /** Not resumed: a park holds the run ({@link DurableRunSpine#beginResume}). */
             public static None parked() {
@@ -708,6 +792,35 @@ public final class DurableRunSpine {
             /** Whether another owner held the run's lease ({@link #leased()}). */
             public boolean isLeased() {
                 return LEASED.equals(reason);
+            }
+
+            /**
+             * Not woken: once its lease was claimed, the run's journal showed
+             * no park holding it any more (it was driven to its end since, or
+             * its question withdrawn) ({@link DurableRunSpine#beginWake}); the
+             * lease was given back.
+             */
+            public static None notParked() {
+                return new None(NOT_PARKED);
+            }
+
+            /** Whether no park held the run any more ({@link #notParked()}). */
+            public boolean isNotParked() {
+                return NOT_PARKED.equals(reason);
+            }
+
+            /**
+             * Not woken: once its lease was claimed, the run's journal showed
+             * it parked by another node that is alive, which holds it
+             * ({@link DurableRunSpine#beginWake}); the lease was given back.
+             */
+            public static None parkedElsewhere() {
+                return new None(PARKED_ELSEWHERE);
+            }
+
+            /** Whether another live node parked the run ({@link #parkedElsewhere()}). */
+            public boolean isParkedElsewhere() {
+                return PARKED_ELSEWHERE.equals(reason);
             }
         }
 

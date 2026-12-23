@@ -29,7 +29,8 @@
  * <ul>
  *   <li>{@link org.atmosphere.verifier.ast} — Workflow AST records
  *       ({@code Workflow}, {@code WorkflowStep}, {@code ToolCallNode},
- *       {@code SymRef}).</li>
+ *       {@code ConditionalNode}, {@code DelegateNode}, {@code FanOutNode},
+ *       {@code HumanGateNode}, {@code SymRef}).</li>
  *   <li>{@link org.atmosphere.verifier.policy} — Policy declarative records
  *       ({@code Policy}, {@code TaintRule}, {@code SecurityAutomaton}).</li>
  *   <li>{@link org.atmosphere.verifier.spi} — {@code PlanVerifier} interface

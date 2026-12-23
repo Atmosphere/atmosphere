@@ -70,6 +70,33 @@ class FileCoordinationJournalTest {
     }
 
     @Test
+    void planStepEventsSurviveARestart(@TempDir Path tmp) throws Exception {
+        var file = tmp.resolve("journal.ndjson");
+        var entered = new CoordinationEvent.StepEntered("c3", "check/then/review", "delegate",
+                Instant.parse("2026-12-16T10:00:00Z"));
+        var settled = new CoordinationEvent.StepSettled("c3", "check/then/review", "failed: agent x unavailable",
+                Instant.parse("2026-12-16T10:00:01Z"));
+
+        var first = new FileCoordinationJournal(file);
+        first.start();
+        try {
+            first.record(entered);
+            first.record(settled);
+        } finally {
+            first.stop();
+        }
+
+        var second = new FileCoordinationJournal(file);
+        second.start();
+        try {
+            assertEquals(List.of(entered, settled), second.retrieve("c3"),
+                    "both plan step events are read back as they were recorded");
+        } finally {
+            second.stop();
+        }
+    }
+
+    @Test
     void malformedLineIsSkippedOnReplay(@TempDir Path tmp) throws Exception {
         var file = tmp.resolve("journal.ndjson");
 

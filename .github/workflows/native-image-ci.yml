@@ -26,6 +26,9 @@ on:
       - 'modules/spring-boot-starter/**'
       - 'modules/spring-boot3-starter/**'
       - 'modules/quarkus-extension/**'
+      - 'modules/coordinator/**'
+      - 'modules/verifier/**'
+      - 'modules/sandbox/**'
       - 'samples/spring-boot-chat/**'
       - 'samples/spring-boot-ai-chat/**'
       - 'samples/quarkus-chat/**'
@@ -48,6 +51,9 @@ on:
       - 'modules/spring-boot-starter/**'
       - 'modules/spring-boot3-starter/**'
       - 'modules/quarkus-extension/**'
+      - 'modules/coordinator/**'
+      - 'modules/verifier/**'
+      - 'modules/sandbox/**'
       - 'samples/spring-boot-chat/**'
       - 'samples/spring-boot-ai-chat/**'
       - 'samples/quarkus-chat/**'
@@ -345,6 +351,31 @@ jobs:
           sed -n '1,200p' "$LOG"
           exit 1
         fi
+
+        # Quarkus turns off GraalVM's automatic ServiceLoader registration
+        # (quarkus.native.auto-service-loader-registration defaults to false),
+        # so an Atmosphere SPI provider is in the image only if the extension
+        # registers it. A missing one is silent: the AI registry falls back to
+        # a built-in runtime, verifiers to their defaults, a guardrail to
+        # nothing. Resolving the runtimes through the admin API and reading
+        # the DEBUG discovery line tells a provider found by ServiceLoader
+        # from the fallback, which logs "No AgentRuntime on classpath".
+        echo "--- resolving AI runtimes through ServiceLoader ---"
+        if ! curl -sf --max-time 10 http://localhost:8080/api/admin/runtimes; then
+          echo "FAIL: GET /api/admin/runtimes did not answer"
+          sed -n '1,200p' "$LOG"
+          exit 1
+        fi
+        echo
+        sleep 1
+        if grep -q "No AgentRuntime on classpath" "$LOG" \
+            || ! grep -q "AgentRuntime discovered: " "$LOG"; then
+          echo "FAIL: ServiceLoader found no AgentRuntime provider in the native image."
+          grep -n "AgentRuntime" "$LOG" || true
+          exit 1
+        fi
+        grep "AgentRuntime discovered: " "$LOG"
+        echo "PASS: Atmosphere SPI providers are registered for ServiceLoader under Native Image"
 
     - name: Upload Native Binary
       if: failure()

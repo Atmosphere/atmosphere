@@ -55,6 +55,8 @@ import java.util.Set;
  *                                   capability verifier rejects any plan that
  *                                   names a tool whose required set has any
  *                                   member not in {@code grantedCapabilities};
+ *                                   a key {@code agent.*} applies to every
+ *                                   delegate of the agent ({@link CallNames});
  *                                   defensively copied; may be empty.
  * @param numericInvariants          numeric constraints proved by the
  *                                   SMT-backed {@code SmtChecker} over symbolic

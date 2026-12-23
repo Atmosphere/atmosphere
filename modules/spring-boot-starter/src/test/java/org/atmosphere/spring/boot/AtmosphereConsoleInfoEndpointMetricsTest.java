@@ -23,6 +23,7 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import org.atmosphere.cpr.AtmosphereFramework;
+import org.atmosphere.metrics.AtmosphereMetrics;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.actuate.endpoint.EndpointId;
@@ -46,7 +47,8 @@ import static org.mockito.Mockito.when;
  * {@code management.endpoints.web.exposure.include} is health-only — so a
  * bean-presence gate advertises a {@code /actuator/metrics} that answers 404 and
  * points the Observability tab at a dead URL. These tests hold the flag to what
- * the actuator genuinely serves (Runtime Truth — Invariant #5).</p>
+ * the actuator genuinely serves (Runtime Truth — Invariant #5), and to an
+ * {@link AtmosphereMetrics} bean, without which it serves no atmosphere.* meter.</p>
  */
 class AtmosphereConsoleInfoEndpointMetricsTest {
 
@@ -93,6 +95,18 @@ class AtmosphereConsoleInfoEndpointMetricsTest {
 
         assertThat(result).containsEntry("hasMetrics", false);
         assertThat(result).doesNotContainKey("metricsPath");
+    }
+
+    @Test
+    void reportsNoPlaneWhenNoAtmosphereMeterWasBound() {
+        // The actuator serves /actuator/metrics, but AtmosphereMetrics was never
+        // installed (no MeterRegistry when its auto-configuration was evaluated),
+        // so the endpoint lists no atmosphere.* meter for the tab to show.
+        var result = newEndpoint(new MockEnvironment(), "metrics", false).info();
+
+        assertThat(result).containsEntry("hasMetrics", false);
+        assertThat(result).doesNotContainKey("metricsPath");
+        assertThat(result).doesNotContainKey("metricsFormat");
     }
 
     @Test
@@ -166,9 +180,19 @@ class AtmosphereConsoleInfoEndpointMetricsTest {
     }
 
     /**
-     * A context whose actuator exposes exactly one endpoint under the given id.
+     * A context whose actuator exposes exactly one endpoint under the given id
+     * and whose atmosphere.* meters are bound.
      */
     private AtmosphereConsoleInfoEndpoint newEndpoint(MockEnvironment environment, String exposedId) {
+        return newEndpoint(environment, exposedId, true);
+    }
+
+    /**
+     * A context whose actuator exposes exactly one endpoint under the given id;
+     * {@code metricsBound} says whether an {@link AtmosphereMetrics} bean exists.
+     */
+    private AtmosphereConsoleInfoEndpoint newEndpoint(MockEnvironment environment, String exposedId,
+                                                      boolean metricsBound) {
         var endpoint = mock(ExposableWebEndpoint.class);
         when(endpoint.getEndpointId()).thenReturn(EndpointId.of(exposedId));
         when(endpoint.getRootPath()).thenReturn(exposedId);
@@ -177,11 +201,20 @@ class AtmosphereConsoleInfoEndpointMetricsTest {
         var context = mock(ApplicationContext.class);
         when(context.getClassLoader()).thenReturn(getClass().getClassLoader());
         when(context.getEnvironment()).thenReturn(environment);
-        // Only the WebEndpointsSupplier resolves; every other capability probe
-        // (interactions, verifier, checkpoints…) must still report absent.
+        // Only the WebEndpointsSupplier (and, when bound, AtmosphereMetrics)
+        // resolves; every other capability probe (interactions, verifier,
+        // checkpoints…) must still report absent.
         when(context.getBeanNamesForType(any(Class.class), anyBoolean(), anyBoolean()))
-                .thenAnswer(invocation -> WebEndpointsSupplier.class.equals(invocation.getArgument(0))
-                        ? new String[] { "webEndpointsSupplier" } : new String[0]);
+                .thenAnswer(invocation -> {
+                    var type = invocation.getArgument(0);
+                    if (WebEndpointsSupplier.class.equals(type)) {
+                        return new String[] { "webEndpointsSupplier" };
+                    }
+                    if (metricsBound && AtmosphereMetrics.class.equals(type)) {
+                        return new String[] { "atmosphereMetrics" };
+                    }
+                    return new String[0];
+                });
         when(context.getBean(WebEndpointsSupplier.class)).thenReturn(supplier);
 
         return new AtmosphereConsoleInfoEndpoint(new AtmosphereProperties(), framework(), context);

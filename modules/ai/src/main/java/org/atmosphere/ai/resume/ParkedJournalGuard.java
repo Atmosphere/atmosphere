@@ -94,6 +94,26 @@ final class ParkedJournalGuard implements EffectJournal {
     }
 
     @Override
+    public boolean tracksNodes() {
+        return journal.tracksNodes();
+    }
+
+    @Override
+    public void announceNode(String owner, Duration ttl) {
+        journal.announceNode(owner, ttl);
+    }
+
+    @Override
+    public boolean isNodeAlive(String owner) {
+        return journal.isNodeAlive(owner);
+    }
+
+    @Override
+    public void withdrawNode(String owner) {
+        journal.withdrawNode(owner);
+    }
+
+    @Override
     public boolean claimLease(String runId, String owner, Duration ttl) {
         return journal.claimLease(runId, owner, ttl);
     }

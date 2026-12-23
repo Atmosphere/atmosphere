@@ -43,9 +43,11 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplicat
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.web.servlet.ServletRegistrationBean;
 import org.springframework.context.ApplicationContext;
+import org.springframework.context.EnvironmentAware;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ClassPathScanningCandidateComponentProvider;
 import org.springframework.context.annotation.ImportRuntimeHints;
+import org.springframework.core.env.Environment;
 import org.springframework.core.type.filter.AnnotationTypeFilter;
 
 /**
@@ -59,13 +61,33 @@ import org.springframework.core.type.filter.AnnotationTypeFilter;
 @ConditionalOnProperty(name = "atmosphere.enabled", matchIfMissing = true)
 @EnableConfigurationProperties(AtmosphereProperties.class)
 @ImportRuntimeHints(AtmosphereRuntimeHints.class)
-public class AtmosphereAutoConfiguration {
+public class AtmosphereAutoConfiguration implements EnvironmentAware {
 
     private static final Logger logger = LoggerFactory.getLogger(AtmosphereAutoConfiguration.class);
+
+    static final String WEB_TRANSPORT_ENABLED_PROPERTY = "atmosphere.web-transport.enabled";
 
     // Source of truth: AtmosphereAnnotations.coreAnnotations()
     private static final List<Class<? extends Annotation>> ATMOSPHERE_ANNOTATIONS =
             AtmosphereAnnotations.coreAnnotations();
+
+    /**
+     * This starter has no WebTransport (HTTP/3) server, and
+     * {@link AtmosphereProperties} declares no {@code web-transport} group, so
+     * Spring would drop {@code atmosphere.web-transport.*} without a word. An
+     * application that enables it, such as one shared with the Spring Boot 4
+     * starter, is told that its clients connect without it.
+     */
+    @Override
+    public void setEnvironment(Environment environment) {
+        var enabled = environment.getProperty(WEB_TRANSPORT_ENABLED_PROPERTY);
+        if (enabled != null && "true".equalsIgnoreCase(enabled.trim())) {
+            logger.warn("{}=true is ignored: the Spring Boot 3 starter has no WebTransport (HTTP/3)"
+                    + " server, so clients connect over WebSocket or long-polling."
+                    + " WebTransport is served by atmosphere-spring-boot-starter on Spring Boot 4.",
+                    WEB_TRANSPORT_ENABLED_PROPERTY);
+        }
+    }
 
     @Bean
     @ConditionalOnMissingBean

@@ -1069,7 +1069,13 @@ public class DefaultBroadcaster implements Broadcaster {
                 if (willBeResumed && !r.atmosphereResourceEventListener().isEmpty()) {
                     listeners.addAll(r.atmosphereResourceEventListener());
                 }
+                var failure = event.throwable();
                 prepareInvokeOnStateChange(r, event);
+                // A handler that threw does not reach this catch: invokeOnStateChange hands
+                // it to onException, which records it on the event.
+                if (event.throwable() == failure) {
+                    notifyOnDelivered(r, token.msg);
+                }
             } catch (Error t) {
                 throw t;
             } catch (Throwable t) {
@@ -1198,7 +1204,15 @@ public class DefaultBroadcaster implements Broadcaster {
             try {
                 try {
                     rImpl.getRequest().setAttribute(CACHED, "true");
+                    var replayed = List.copyOf(filteredMessage);
+                    var failure = e.throwable();
                     prepareInvokeOnStateChange(r, e);
+                    // One write replays them all; each is a message delivered.
+                    if (e.throwable() == failure) {
+                        for (Object message : replayed) {
+                            notifyOnDelivered(r, message);
+                        }
+                    }
                 } catch (Throwable t) {
                     // An exception occurred
                     logger.error("Unable to write cached message {} for {}", e.getMessage(), r.uuid());
@@ -1884,6 +1898,10 @@ public class DefaultBroadcaster implements Broadcaster {
 
     protected void notifyOnMessage(Deliver deliver) {
         forEachListener(b -> b.onMessage(this, deliver));
+    }
+
+    protected void notifyOnDelivered(AtmosphereResource r, Object message) {
+        forEachListener(b -> b.onDelivered(this, r, message));
     }
 
     @Override

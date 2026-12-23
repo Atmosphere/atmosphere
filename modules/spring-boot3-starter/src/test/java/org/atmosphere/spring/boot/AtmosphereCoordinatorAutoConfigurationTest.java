@@ -21,6 +21,8 @@ import org.atmosphere.coordinator.journal.CoordinationJournalInspector;
 import org.atmosphere.coordinator.journal.CoordinationQuery;
 import org.atmosphere.coordinator.processor.CoordinatorProcessor;
 import org.atmosphere.cpr.AtmosphereFramework;
+import org.atmosphere.verifier.policy.ControlFlowMode;
+import org.atmosphere.verifier.policy.Policy;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
@@ -108,6 +110,97 @@ class AtmosphereCoordinatorAutoConfigurationTest {
                             .isZero();
                     assertThat(journal.stops).isZero();
                 });
+    }
+
+    @Test
+    void aSinglePolicyBeanIsTheCoordinatorsPlanPolicy() {
+        contextRunner
+                .withUserConfiguration(SinglePolicyConfig.class)
+                .run(context -> {
+                    var policy = context.getBean(Policy.class);
+                    var framework = context.getBean(AtmosphereFramework.class);
+                    assertThat(framework.getAtmosphereConfig().properties()
+                            .get(CoordinatorProcessor.PLAN_POLICY_PROPERTY))
+                            .as("the Policy bean is bridged before the coordinators register")
+                            .isSameAs(policy);
+                    assertThat(context.getBean(
+                            AtmosphereCoordinatorAutoConfiguration.CoordinatorPlanPolicyBridge.class).policy())
+                            .isSameAs(policy);
+                });
+    }
+
+    @Test
+    void ofSeveralPolicyBeansTheOneNamedOrchestrationPolicyIsBridged() {
+        contextRunner
+                .withUserConfiguration(SeveralPoliciesConfig.class)
+                .run(context -> {
+                    var framework = context.getBean(AtmosphereFramework.class);
+                    var bridged = framework.getAtmosphereConfig().properties()
+                            .get(CoordinatorProcessor.PLAN_POLICY_PROPERTY);
+                    assertThat(bridged).isSameAs(context.getBean("orchestrationPolicy"));
+                    assertThat(((Policy) bridged).controlFlow()).isEqualTo(ControlFlowMode.BRANCHING);
+                });
+    }
+
+    @Test
+    void noPolicyIsBridgedWhenSeveralLeaveTheChoiceOpen() {
+        contextRunner
+                .withUserConfiguration(AmbiguousPoliciesConfig.class)
+                .run(context -> {
+                    var framework = context.getBean(AtmosphereFramework.class);
+                    assertThat(framework.getAtmosphereConfig().properties()
+                            .get(CoordinatorProcessor.PLAN_POLICY_PROPERTY)).isNull();
+                    assertThat(context.getBean(
+                            AtmosphereCoordinatorAutoConfiguration.CoordinatorPlanPolicyBridge.class).policy())
+                            .isNull();
+                });
+    }
+
+    @Test
+    void noPolicyBeanNoBridge() {
+        contextRunner.run(context -> {
+            assertThat(context).doesNotHaveBean(
+                    AtmosphereCoordinatorAutoConfiguration.CoordinatorPlanPolicyBridge.class);
+            assertThat(context.getBean(AtmosphereFramework.class).getAtmosphereConfig().properties()
+                    .get(CoordinatorProcessor.PLAN_POLICY_PROPERTY)).isNull();
+        });
+    }
+
+    @Configuration
+    static class SinglePolicyConfig {
+
+        @Bean
+        Policy plans() {
+            return Policy.allowlist("plans", "search.*");
+        }
+    }
+
+    @Configuration
+    static class SeveralPoliciesConfig {
+
+        @Bean
+        Policy governance() {
+            return Policy.allowlist("governance");
+        }
+
+        @Bean
+        Policy orchestrationPolicy() {
+            return Policy.allowlist("orchestration").withControlFlow(ControlFlowMode.BRANCHING);
+        }
+    }
+
+    @Configuration
+    static class AmbiguousPoliciesConfig {
+
+        @Bean
+        Policy first() {
+            return Policy.allowlist("first");
+        }
+
+        @Bean
+        Policy second() {
+            return Policy.allowlist("second");
+        }
     }
 
     @Configuration

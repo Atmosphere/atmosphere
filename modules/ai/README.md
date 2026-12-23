@@ -520,9 +520,19 @@ node cannot resolve is re-broadcast on the `/__atmosphere/approvals` channel of 
 broadcaster factory, and the node that holds the approval resolves it. It needs a cluster
 broadcaster (Redis, Kafka or `ClusterBroadcastFilter`) to leave the node, it is resolved by
 approval id on whichever node holds it (so turn it on only where the cluster bus is trusted), and
-the application's shutdown removes it. Each application in a JVM has its own relay or none. An
-answer to a question a `@Prompt` body asked a human (`/__approval/hin_…`, see *Typed human input*)
-is never relayed: it must reach the node whose turn asked the question.
+the application's shutdown removes it. Each application in a JVM has its own relay or none. The
+same knob relays the answer to a question a `@Prompt` body asked a human (`/__approval/hin_…`, see
+*Typed human input*): an answer to no question pending on the node that receives it is published,
+with the answerer that node authenticated (principal, connection, roles), on
+`/__atmosphere/human-inputs` (`ClusterHumanInputRelay`), and the node holding the question takes it
+as an answer from that answerer, checking who may answer as for any answer (an `anonymous` run's
+question, answerable only on the connection that asked it, is refused there). A relayed answer is
+never published again, and the receiving node is not told how it was taken: its client sees the run
+go on, or not. Installing the relay on a channel with no cluster transport logs a WARN. With the
+relay off, such an answer is not recorded: the client gets an error frame with `code` `UNKNOWN`.
+Only an answer sent to an AI endpoint (`@AiEndpoint`, over WebSocket, SSE, streaming or
+long-polling) is relayed or answered with that error; an answer through an `AiPipeline` (A2A, AG-UI,
+`@Agent`, `@Coordinator`, `InProcessAgent`) is taken on its own node only, and otherwise not recorded.
 
 ## Durable Agent Runs (deterministic replay)
 
@@ -537,14 +547,14 @@ once); only the uncommitted tail executes live.
 ```properties
 # Defaults shown; enabled=false (off) unless you set it true
 atmosphere.durable-runs.enabled=true
-atmosphere.durable-runs.journal=sqlite          # sqlite (crash-durable) | memory
+atmosphere.durable-runs.journal=sqlite          # sqlite (crash-durable) | postgres (shared by nodes) | memory
 atmosphere.durable-runs.path=${java.io.tmpdir}/atmosphere-runs.db
 atmosphere.durable-runs.lease-ttl=5m
 atmosphere.durable-runs.retain-on-success=false # keep history of OK runs (audit)
 atmosphere.durable-runs.max-runs=10000
 atmosphere.durable-runs.max-effects-per-run=2000
 # Unset by default (payloads stored in clear, with a startup WARN). To encrypt the
-# sqlite journal's payloads at rest, supply base64 of a 32-byte AES-256 key at launch:
+# sqlite or postgres journal's payloads at rest, supply base64 of a 32-byte AES-256 key at launch:
 #atmosphere.durable-runs.encryption-key=${RUNS_JOURNAL_KEY}
 ```
 
@@ -554,8 +564,8 @@ Quarkus uses the same keys under the `quarkus.atmosphere.durable-runs.*` prefix
 other durable-runs keys, which are fixed at build time: supply it at launch (an
 environment variable or a secret source), not in `application.properties`.
 
-**Encryption at rest.** With `encryption-key` set, the bundled SQLite journal
-encrypts its `result_payload` column with AES-256-GCM (`AesGcmCheckpointCipher`
+**Encryption at rest.** With `encryption-key` set, the bundled SQLite journal (and
+the PostgreSQL one, `journal=postgres`) encrypts its `result_payload` column with AES-256-GCM (`AesGcmCheckpointCipher`
 from `atmosphere-checkpoint`). That column holds every committed payload
 (prompt and run seeds, LLM rounds, tool results, raw model turns, memory-write
 markers, agent-call results, human answers) and the reason recorded for a failed effect. The
@@ -592,9 +602,48 @@ in-memory journal and logs that the deployment is **not** crash-durable
 (Spring bean / CDI bean) for crash survival, or keep `journal=memory` for
 same-process idempotency only.
 
-Both bundled journals also implement three optional `EffectJournal` methods:
-`commitIfPending` commits a step only if it is not committed already, as one
-atomic step (one conditional `UPDATE` in SQLite), and `pendingSteps(kind, limit,
+**Several nodes (`journal=postgres`).** The SQLite journal is one node's file, so a
+run that node released (parked on a `HumanDesk` question) or left behind (it
+crashed) can be driven on only by that node. `journal=postgres` keeps the journal in
+a PostgreSQL database every node of the application shares:
+`PostgresEffectJournal` from `atmosphere-checkpoint-postgres`, over the
+application's `DataSource` bean (Spring Boot) or its default datasource (Quarkus),
+with the JDBC driver the application supplies. Each node's reconcile pass pages the
+shared journal's pending and committed human-input steps, so a run parked by a node
+that went away is found and driven on by another node that runs the run's endpoint.
+The nodes announce themselves in the shared journal and renew that presence while
+they run: a run parked by a node that is still up is left to it (not driven, not
+held, not counted against `max-parked-runs`) until its presence expires or it shuts
+down; its question is pending only on that node, which records the answer and
+expires the question at its deadline. Answers sent to an AI endpoint can arrive on any
+node when the cluster relay is enabled (`atmosphere.ai.approval.cluster-relay=true`,
+below) with a cluster broadcaster; otherwise route answers to the parking node (sticky
+sessions): another node answers the client with an error frame (`code` `UNKNOWN`) and
+records nothing. Answers through an `AiPipeline` (A2A, AG-UI, agents, coordinators,
+in-process) are taken on their own node only. A node that parked a run, was taken for
+gone and finds another node holding it lets go of it: the clients still following it
+there see its replay end with an error naming the other node. It has the SQLite journal's
+contract and semantics; leases, `commitIfPending` and appends are guarded by
+PostgreSQL row locks, so two nodes never both hold a run's lease or both commit its
+step (see the class Javadoc and `modules/checkpoint-postgres/README.md`). Unlike
+`journal=sqlite`, it never falls back: a missing module or datasource, or a journal
+that fails to open, fails startup (as does a `journal` value other than `sqlite`,
+`postgres` or `memory`, on either host). The datasource must hand out plain
+connections, not transaction-aware ones: on Quarkus the journal's calls run on threads
+of their own, outside any JTA transaction of the request thread (a request thread
+holding an enlisted connection then needs a second one from the pool: size it for
+that). The durable timers (approval expiry, park timers)
+stay on each node, in a SQLite file at `<path>.timers` (so `path` must be local to
+the node and differ from every other node's), so parking also needs the
+`org.xerial:sqlite-jdbc` driver (without it the timers do not start, with a WARN, and
+no run parks); the reconcile pass arms a
+parked run's timer again on the node that drives it. The nodes' clocks must agree
+well within `lease-ttl`, since a lease expires by the clock of the node that wrote it.
+
+The three bundled journals (in-memory, SQLite, PostgreSQL) also implement three
+optional `EffectJournal` methods: `commitIfPending` commits a step only if it is not
+committed already, as one atomic step (one conditional `UPDATE` in SQLite and in
+PostgreSQL), and `pendingSteps(kind, limit,
 cursor)` and `committedSteps(kind, limit, cursor)` page through the pending, or
 the committed, steps of one kind in runs not marked terminal (at most 500 per
 page; SQLite reads them through partial indexes, the committed ones for the
@@ -895,8 +944,10 @@ a `PROMPT_INPUT` seed is not resumable there), and runs the run's model turns an
 agent calls again live, writing their exchanges to the conversation memory
 again. Reading a whole run on such a node (`EffectJournal.fold`, which that
 framework itself does not call) fails on a step of a kind it does not know: the
-SQLite journal reads each step's kind back by name. Upgrade every node that
-shares a journal.
+SQLite journal reads each step's kind back by name. Only a node on 4.0.81 or
+later knows `PLAN_STEP` (the marker of a step of a plan a fleet runs with
+`AgentFleet.execute`): on an older node, reading a whole run that holds one fails
+the same way. Upgrade every node that shares a journal.
 
 A node on a version before the journal's encryption support reads an encrypted
 payload as the ciphertext string (`enc:v1:…`) and does not fail: it replays a
@@ -939,10 +990,10 @@ Quarkus integrations no longer install into them.
 its durable runs are on (`DurableRuns`): the journal, whether it is
 crash-durable, and the steps each deployed endpoint can record, as the endpoint
 wired them, for example
-`Durable runs on (journal sqlite, crash-durable): steps each endpoint can record {/chat=[RUN_INPUT, PROMPT_INPUT, LLM_ROUND, TOOL_CALL, APPROVAL, MODEL_TURN], /fleet=[PROMPT_INPUT, TOOL_CALL, APPROVAL, AGENT_CALL, MODEL_TURN]}`.
+`Durable runs on (journal sqlite, crash-durable): steps each endpoint can record {/chat=[RUN_INPUT, PROMPT_INPUT, LLM_ROUND, TOOL_CALL, APPROVAL, MODEL_TURN], /fleet=[PROMPT_INPUT, TOOL_CALL, APPROVAL, AGENT_CALL, MODEL_TURN, PLAN_STEP]}`.
 `LLM_ROUND` and `RUN_INPUT` are listed for an endpoint on the BuiltIn runtime
 only (recorded when its calls go through the OpenAI-compatible client),
-`AGENT_CALL` for one whose `@Prompt` method receives a coordinator's
+`AGENT_CALL` and `PLAN_STEP` for one whose `@Prompt` method receives a coordinator's
 `AgentFleet`, `HUMAN_INPUT` for one whose `@Prompt` method receives a `HumanDesk`,
 `MEMORY_WRITE` for one with a conversation memory. `TOOL_CALL` and `APPROVAL` are listed for every endpoint: its
 tools come from a registry that can change while it runs, or from an
@@ -2083,11 +2134,14 @@ public void onPrompt(String message, StreamingSession session, HumanDesk desk) {
   a reloaded page reattached): holding the connection is the authority, as for a
   tool approval. A refused answer is logged at WARN and the question keeps waiting.
   On `@AiEndpoint` the answerer receives an error frame
-  (`{"type":"error","code":"REFUSED"|"MALFORMED"|"TOO_LARGE","requestId":...,"recoverable":true}`);
+  (`{"type":"error","code":"REFUSED"|"MALFORMED"|"TOO_LARGE"|"UNKNOWN","requestId":...,"recoverable":true}`);
   nothing is written on the run's own session.
 - **Routing.** An answer to a `hin_` id is resolved on the node's own registry: it is
-  never run as a prompt, and never published by the cluster approval relay (a
-  question waits on the node whose turn asked it). An `AiPipeline` resolves it
+  never run as a prompt, and never handed to the tool-approval channel (a question
+  waits on the node whose turn asked it). An answer to no question pending on the
+  endpoint's node is relayed to the node holding it when the cluster relay is on
+  (`ClusterHumanInputRelay`, see *Approve on any node*), or else answered with an
+  error frame of `code` `UNKNOWN`. An `AiPipeline` resolves it
   through `tryResolveApproval(message, caller)`, the registry being the one of the
   `HumanDesk` among its tool injectables, or `setHumanInputs(...)`. The A2A
   (`@Agent`, `@Coordinator`) and AG-UI bridges hand it to their pipeline with no
@@ -2142,7 +2196,7 @@ public void onPrompt(String message, StreamingSession session, HumanDesk desk) {
   question live and unrecorded (WARN). While a question waits, the drive's lease
   renewal keeps the run on its node, as it does for an approval wait; an answer
   given after the drive lost its run is delivered to the body but not recorded.
-  On a journal that supports `commitIfPending` (both bundled ones), the answer is
+  On a journal that supports `commitIfPending` (the bundled ones), the answer is
   committed in one atomic step, so an answer never overwrites an ending committed
   before it. The record holds the answer itself, who gave it and a decline's
   reason; it is stored as the effect journal stores every payload (the bundled
@@ -3207,7 +3261,7 @@ var metrics = new MicrometerAiMetrics(meterRegistry, "spring-ai");
 
 | Metric | Type | Description |
 |--------|------|-------------|
-| `atmosphere.ai.prompts.total` | Counter | Total prompt requests |
+| `atmosphere.ai.prompts.total` | Counter | Prompts answered: one per `@Prompt` turn on `@AiEndpoint`, one per dispatch on `AiPipeline` |
 | `atmosphere.ai.streaming_texts.total` | Counter | Total streaming text chunks |
 | `atmosphere.ai.errors.total` | Counter | Errors by type (`rate_limit`, `timeout`, `server_error`, `unavailable`, `auth`, `context_length`, `content_filter`, `invalid_request`, `stream_error`, `unknown`) |
 | `atmosphere.ai.prompt.duration` | Timer | Time from prompt to first streaming text (TTFT), with p50/p95/p99 |
@@ -3286,6 +3340,16 @@ All values are confirmed runtime values. The attributes are written only when
 - **Streaming text count** — number of `send()` calls
 - **Error classification** — delegates to `ProviderErrorClassifier`: a typed `AiProviderException` reports its `errorType()` (`rate_limit`, `timeout`, `server_error`, `unavailable`, `auth`, `context_length`, `content_filter`, `invalid_request`); raw exceptions are classified by message heuristics, falling back to `unknown`
 - **Active session tracking** — calls `sessionStarted()`/`sessionEnded()` for gauge updates
+
+`AiEndpointHandler` wraps every `@Prompt` turn in one when `AiMetrics` is not
+`NOOP`, so the turn's prompt count, latency timers, streaming text count and
+error are recorded there, once per turn, also when the `@Prompt` method answers
+without calling the runtime. The `MetricsCapturingSession` of a `session.stream(...)`
+dispatch in that turn then records only the per-call meters (tokens, cost, tool
+calls). On `AiPipeline`, which has no tracing session, `MetricsCapturingSession`
+records all of them, once per dispatch. A dispatch its caller cancels counts
+one error and no answered prompt, as a cancelled `@Prompt` turn does, whether
+the runtime completes its session on the cancel or sends nothing.
 
 ```java
 var session = new TracingCapturingSession(delegate, metrics, "gpt-4");

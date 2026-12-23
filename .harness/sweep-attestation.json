@@ -1,38 +1,23 @@
 {
-  "sha": "c8d63f0594203be9d9970500c03f7e9b812ae3b6",
-  "version": "4.0.78-SNAPSHOT",
-  "date": "2026-11-22",
+  "sha": "155bb1386baa3cdac3db4922a3b9d349f3d141f2",
+  "version": "4.0.81-SNAPSHOT",
+  "date": "2026-12-18",
   "verdict": "clean",
   "ledgers": [
-    "sample-sweep-2026-11-20-laneA1",
-    "sample-sweep-2026-11-20-laneA2",
-    "sample-sweep-2026-11-20-laneB1",
-    "sample-sweep-2026-11-20-laneB2",
-    "sample-sweep-2026-11-20-expo",
-    "sample-sweep-2026-11-20-cli",
-    "sample-sweep-2026-11-21-retest-R1",
-    "sample-sweep-2026-11-21-retest-R2",
-    "sample-sweep-2026-11-21-retest-expo",
-    "sample-sweep-2026-11-21-retest-cli",
-    "sample-sweep-2026-11-22-retest2-R1",
-    "sample-sweep-2026-11-22-retest2-R2",
-    "sample-sweep-2026-11-22-retest2-R3",
-    "sample-sweep-2026-11-22-retest2-cli",
-    "sample-sweep-2026-11-22-retest3-R1",
-    "sample-sweep-2026-11-22-retest3-cli"
+    "sample-sweep-2026-12-18-4081",
+    "sample-sweep-2026-12-18-retest-final",
+    "sample-sweep-2026-12-18-full2"
   ],
   "skipped": [
-    "first pass drove all 33 samples + Expo + CLI on 5373890120; its four findings were fixed and re-driven on 53bd6eba9a (re-test #1) with every fix check holding",
-    "re-test #1's five follow-ups (streaming frame order, durable session ended on a leave, A2A skill input from named arguments, shaded annotation index, CLI refusal reasons) were fixed in 1d93a24a75 and re-driven in re-test #2 with all eight fix checks holding; its follow-ups (durable-sessions log line and abandon() docs, CLI show/list reasons, install.sh missing dir, list 404 wording) were fixed in 55d56e204f/1877e5fdaa/c8d63f0594 and re-driven in re-test #3 (durable-sessions + CLI)",
-    "samples outside every re-test blast-radius subset were driven on the first pass (5373890120) only: spring-boot-ai-classroom (browser), chat (WAR), spring-boot-one-dep-agent, spring-boot-ms-governance-chat, spring-boot-mcp-server, spring-boot-passivation-agent, spring-boot-channels-chat, spring-boot-otel-chat, quarkus-ai-chat, spring-boot-team-rooms, spring-boot-low-level-handlers, spring-boot-guarded-email-agent, spring-boot-admin-bundle, spring-boot-agui-chat, grpc-chat (the last five re-driven in re-test #1 at 53bd6eba9a)",
-    "Expo: last driven in re-test #1 at 53bd6eba9a; atmosphere.js/src and the Console bundle are unchanged since, so it is outside re-tests #2 and #3",
-    "concurrent-emitter frame-order fix (1d93a24a75) exercised end to end only on multi-agent-startup-team (6/6 turns, seq order recorded); the other runtimes were checked for no regression on single-emitter streams",
-    "Spring AI runtime against a real LLM not exercised: rag-chat resolves the Built-in runtime (as on every earlier pass), spring-ai-advisors uses SpringAiAgentRuntime with a deterministic echo ChatModel",
-    "coding-agent, browser-agent: Docker daemon down; sandbox / code_exec gated, fail-closed path verified",
+    "full pass drove all 33 samples + Expo + CLI on 78917292f0 (29 PASS, 3 PARTIAL on key/token gates, 1 FAIL: rag-chat Observability showed a percentile estimate above the timer's max); fixed in 155bb1386b and every sample on the Console-change re-test list (15) re-driven on 155bb1386b, all PASS, the cap observed on rag-chat and quarkus-ai-chat",
+    "atmosphere.messages.delivered checked against frames received on the five samples that expose metrics (spring-boot-chat Boot 4 and Boot 3, rag-chat, otel-chat, quarkus-ai-chat) on 78917292f0; Boot 3 re-checked on 155bb1386b",
+    "PostgreSQL effect journal: no sample uses it; covered by its module and Quarkus/Spring tests in the cloud build and CI only",
+    "AI metering: only the success path driven end to end; failed and cancelled prompt metering covered by AiTurnMetricsRecordedOnceTest, CancelledCallMeteredOnceTest and MetricsCapturingSessionTest",
+    "Expo, CLI and the Quarkus 4 line not re-run on 155bb1386b: that commit changes only the Console bundle, which they do not serve (Quarkus 4 admin jar checked to point at the new bundle)",
     "browser-agent: no COHERE_API_KEY (paid keys off-limits), graceful degradation verified only",
     "dentist-agent, channels-chat: external messaging channels need tokens; web channel only",
-    "durable-sessions: the sample has no rooms, so only broadcaster-subscription restore was driven; room restore covered by DurableSessionInterceptorTest; SSE/long-polling and the Redis store not driven",
-    "Expo offline banner: needs host network loss (forbidden); covered by atmosphere.js unit tests",
-    "CLI: new/compose/import scaffolds not compiled standalone; install.sh fetched the pinned 4.0.77 CLI; an unreachable server still shows curl's own connect error on checkpoint show/list; post-publish channel checks pending the release"
+    "Expo offline banner: needs host network loss (forbidden); room replay on reconnect needs a real device",
+    "otel-chat OTLP export: no collector running; spans produced, exporter connection refused",
+    "CLI: new templates compiled against released 4.0.80 (4.0.81 not on Central yet); run builds GitHub main at 72660c3a26 (samples/cli differ from HEAD only in Console bundle files); post-publish channel checks pending the release"
   ]
 }

@@ -214,7 +214,7 @@ class HumanInputEndpointTest {
     }
 
     @Test
-    void anUnknownQuestionIsDroppedNeitherPromptedNorRelayed() throws Exception {
+    void anUnknownQuestionIsNeverAPromptNorAToolApproval() throws Exception {
         var handler = deploy();
         var alice = node.connection("alice");
 

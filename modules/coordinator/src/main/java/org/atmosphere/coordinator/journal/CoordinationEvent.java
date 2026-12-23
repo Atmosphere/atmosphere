@@ -262,4 +262,41 @@ public sealed interface CoordinationEvent {
                     + (reason != null && !reason.isEmpty() ? " (" + reason + ")" : "");
         }
     }
+
+    /**
+     * A step of a plan run by {@code AgentFleet.execute} started.
+     * {@code stepPath} is the step's label path ({@code label}, or
+     * {@code conditional/then/label} inside a conditional's arm);
+     * {@code kind} is {@code delegate}, {@code fan-out}, {@code conditional}
+     * or {@code human-gate}.
+     */
+    record StepEntered(
+            String coordinationId,
+            String stepPath,
+            String kind,
+            Instant timestamp
+    ) implements CoordinationEvent {
+        @Override
+        public String toLogLine() {
+            return "STEP  " + stepPath + " (" + kind + ")";
+        }
+    }
+
+    /**
+     * A step of a plan run by {@code AgentFleet.execute} settled.
+     * {@code outcome} is {@code completed}, the arm a conditional took
+     * ({@code then} / {@code else}), {@code approved}, or {@code failed: }
+     * followed by why the step stopped the plan.
+     */
+    record StepSettled(
+            String coordinationId,
+            String stepPath,
+            String outcome,
+            Instant timestamp
+    ) implements CoordinationEvent {
+        @Override
+        public String toLogLine() {
+            return "STEP-SETTLED  " + stepPath + ": " + outcome;
+        }
+    }
 }

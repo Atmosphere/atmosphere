@@ -33,6 +33,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -81,8 +82,11 @@ import java.util.function.Supplier;
  * owns its {@link ApprovalRegistry} — it creates every approval it awaits
  * and no external lifecycle can complete or cancel them out from under a
  * run (Correctness Invariant #1).</p>
+ *
+ * <p>This is the graph engine ({@value WorkflowEngine#PROPERTY}={@value
+ * WorkflowEngine#GRAPH}); {@link PlanWorkflowEngine} is the default.</p>
  */
-public final class WorkflowRunner {
+public final class WorkflowRunner implements WorkflowEngine {
 
     private static final Logger logger = LoggerFactory.getLogger(WorkflowRunner.class);
 
@@ -96,8 +100,11 @@ public final class WorkflowRunner {
     public static final int MAX_NODES = 500;
 
     private final Supplier<Map<String, AgentFleet>> fleetsSupplier;
+    private final PlanCatalog catalog;
     private final ApprovalRegistry approvals = new ApprovalRegistry();
     private final Map<String, PendingApproval> awaiting = new ConcurrentHashMap<>();
+    /** Set by {@link #close} before it drains: a gate that registers after it is denied at once. */
+    private volatile boolean closed;
 
     /**
      * @param fleetsSupplier live view of the registered coordinator fleets,
@@ -106,6 +113,46 @@ public final class WorkflowRunner {
      */
     public WorkflowRunner(Supplier<Map<String, AgentFleet>> fleetsSupplier) {
         this.fleetsSupplier = fleetsSupplier != null ? fleetsSupplier : Map::of;
+        this.catalog = new PlanCatalog(this.fleetsSupplier);
+    }
+
+    @Override
+    public String name() {
+        return GRAPH;
+    }
+
+    /** The graph engine runs every manifest: nothing is refused before it is saved. */
+    @Override
+    public void check(WorkflowManifest manifest) {
+        // Every manifest runs here; unrecognized node types and conditions are
+        // handled when the run reaches them.
+    }
+
+    @Override
+    public List<OrchestrationPlan> orchestrations() {
+        return catalog.orchestrations();
+    }
+
+    @Override
+    public PlanVerification verify(WorkflowManifest manifest, String coordinatorName) {
+        return catalog.verify(manifest, coordinatorName);
+    }
+
+    @Override
+    public Optional<PlanVerification> verifyPlan(String coordinatorName, String planName) {
+        return catalog.verifyPlan(coordinatorName, planName);
+    }
+
+    /**
+     * Denies every approval gate still parked, and every gate a run reaches
+     * afterwards: each fails closed. Idempotent.
+     */
+    @Override
+    public void close() {
+        closed = true;
+        for (var pending : List.copyOf(awaiting.values())) {
+            resolveApproval(pending.approvalId(), false);
+        }
     }
 
     private Map<String, AgentFleet> fleets() {
@@ -118,12 +165,14 @@ public final class WorkflowRunner {
      * registered fleet, or {@code null} when zero or several are registered
      * (the caller must then name one explicitly).
      */
+    @Override
     public String defaultCoordinator() {
         var fleets = fleets();
         return fleets.size() == 1 ? fleets.keySet().iterator().next() : null;
     }
 
     /** Approvals currently parked in {@link #run}, for the admin surface. */
+    @Override
     public List<PendingApproval> pendingApprovals() {
         return List.copyOf(awaiting.values());
     }
@@ -136,6 +185,7 @@ public final class WorkflowRunner {
      * @return {@code true} when a pending approval was resolved,
      *         {@code false} for an unknown / already-resolved id
      */
+    @Override
     public boolean resolveApproval(String approvalId, boolean approve) {
         if (approvalId == null || !approvalId.matches("[A-Za-z0-9_\\-]+")) {
             return false;
@@ -156,6 +206,7 @@ public final class WorkflowRunner {
      * @throws IllegalArgumentException for an unknown coordinator, a cyclic
      *                                  manifest, or one larger than {@link #MAX_NODES}
      */
+    @Override
     public WorkflowRun run(WorkflowManifest manifest, String coordinatorName, Map<String, Object> input) {
         var fleet = fleets().get(coordinatorName);
         if (fleet == null) {
@@ -419,6 +470,11 @@ public final class WorkflowRunner {
                     Instant.now().plusSeconds(timeoutSeconds));
             var future = approvals.register(pending);
             awaiting.put(pending.approvalId(), pending);
+            if (closed) {
+                // Registered during or after close(), which may not have seen it: denied now
+                // rather than parked until its timeout.
+                resolveApproval(pending.approvalId(), false);
+            }
             boolean approved;
             try {
                 approved = approvals.awaitApproval(pending, future);

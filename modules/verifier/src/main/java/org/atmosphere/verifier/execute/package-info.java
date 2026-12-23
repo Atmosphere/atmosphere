@@ -26,6 +26,11 @@
  * {@link org.atmosphere.verifier.ast.ToolCallNode} through a pluggable
  * {@link org.atmosphere.verifier.execute.ToolDispatcher}.</p>
  *
+ * <p>Delegates, fan-outs and human gates are fleet-only: they run through
+ * {@code AgentFleet.execute} in {@code atmosphere-coordinator}, and
+ * {@code WorkflowExecutor} refuses a plan holding one before dispatching
+ * anything.</p>
+ *
  * <p>The default dispatcher
  * ({@link org.atmosphere.verifier.execute.RegistryToolDispatcher}) delegates
  * straight to {@link org.atmosphere.ai.tool.ToolRegistry#execute};

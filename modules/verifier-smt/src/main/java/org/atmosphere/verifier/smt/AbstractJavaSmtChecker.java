@@ -16,10 +16,14 @@
 package org.atmosphere.verifier.smt;
 
 import org.atmosphere.verifier.ast.ConditionalNode;
+import org.atmosphere.verifier.ast.DelegateNode;
+import org.atmosphere.verifier.ast.FanOutNode;
+import org.atmosphere.verifier.ast.HumanGateNode;
 import org.atmosphere.verifier.ast.SymRef;
 import org.atmosphere.verifier.ast.ToolCallNode;
 import org.atmosphere.verifier.ast.Workflow;
 import org.atmosphere.verifier.ast.WorkflowStep;
+import org.atmosphere.verifier.policy.CallNames;
 import org.atmosphere.verifier.policy.NumericInvariant;
 import org.atmosphere.verifier.policy.Policy;
 import org.atmosphere.verifier.spi.SmtChecker;
@@ -52,7 +56,8 @@ import java.util.Map;
  * native Z3 backend ({@link Z3SmtChecker}) without duplication.
  *
  * <p><strong>What it proves.</strong> For each {@link NumericInvariant} on the
- * policy, this checker finds every matching {@link ToolCallNode} and discharges
+ * policy, this checker finds every matching call (a {@link ToolCallNode}, or a
+ * {@link DelegateNode} named {@code agent.skill}, fan-out branches included) and discharges
  * the proof obligation "for <em>all</em> runtime assignments of the symbolic
  * bindings, the argument satisfies the invariant" by asserting the
  * <em>negation</em> of the invariant in a fresh prover and asking whether it is
@@ -187,11 +192,14 @@ public abstract class AbstractJavaSmtChecker implements SmtChecker {
     }
 
     /**
-     * Discharge {@code inv} against every matching tool call in {@code steps},
-     * descending into both arms of any {@link ConditionalNode}. A tool that
-     * only appears inside a conditional branch must still be proven — under
-     * {@code BRANCHING} the branch may run, so skipping it would be fail-open
-     * (Mode Parity, Correctness Invariant #7).
+     * Discharge {@code inv} against every matching call in {@code steps},
+     * descending into both arms of any {@link ConditionalNode} and every
+     * branch of any {@link FanOutNode}. A tool that only appears inside a
+     * conditional branch must still be proven — under {@code BRANCHING} the
+     * branch may run, so skipping it would be fail-open (Mode Parity,
+     * Correctness Invariant #7). A {@link DelegateNode} matches an invariant
+     * whose tool name is {@code agent.skill} or {@code agent.*}
+     * ({@link CallNames}).
      */
     private void checkInvariantInSteps(SolverContext ctx,
                                        IntegerFormulaManager imgr,
@@ -201,39 +209,64 @@ public abstract class AbstractJavaSmtChecker implements SmtChecker {
                                        String astPath,
                                        List<Violation> violations) {
         for (WorkflowStep step : steps) {
-            var node = step.node();
-            if (node instanceof ConditionalNode cond) {
-                checkInvariantInSteps(ctx, imgr, bmgr, cond.thenSteps(), inv, astPath, violations);
-                checkInvariantInSteps(ctx, imgr, bmgr, cond.elseSteps(), inv, astPath, violations);
-                continue;
+            switch (step.node()) {
+                case ToolCallNode call -> checkCall(ctx, imgr, bmgr, call.toolName(), false,
+                        call.arguments(), inv, astPath, violations);
+                case DelegateNode delegate -> checkCall(ctx, imgr, bmgr, delegate.toolName(), true,
+                        delegate.arguments(), inv, astPath, violations);
+                case FanOutNode fanOut -> {
+                    for (DelegateNode branch : fanOut.branches()) {
+                        checkCall(ctx, imgr, bmgr, branch.toolName(), true, branch.arguments(),
+                                inv, astPath, violations);
+                    }
+                }
+                case ConditionalNode cond -> {
+                    checkInvariantInSteps(ctx, imgr, bmgr, cond.thenSteps(), inv, astPath, violations);
+                    checkInvariantInSteps(ctx, imgr, bmgr, cond.elseSteps(), inv, astPath, violations);
+                }
+                case HumanGateNode gate -> {
+                    // A gate passes no argument.
+                }
             }
-            if (!(node instanceof ToolCallNode call)) {
-                continue;
-            }
-            if (!call.toolName().equals(inv.toolName())) {
-                continue;
-            }
-            Map<String, Object> args = call.arguments();
-            if (!args.containsKey(inv.argName())) {
-                // Argument absent — invariant vacuously satisfied for this call.
-                continue;
-            }
-            IntegerFormula argFormula = toIntegerFormula(imgr, args.get(inv.argName()));
-            if (argFormula == null) {
-                violations.add(new Violation(CATEGORY,
-                        "non-numeric argument for numeric invariant " + astPath,
-                        astPath));
-                continue;
-            }
-            IntegerFormula boundFormula = boundFormula(imgr, inv.bound());
-            BooleanFormula invariantHolds =
-                    comparison(imgr, inv.op(), argFormula, boundFormula);
-            if (!prove(ctx, bmgr, invariantHolds)) {
-                violations.add(new Violation(CATEGORY,
-                        astPath + " " + inv.op() + " " + describe(inv.bound())
-                                + " is not provable for all runtime values",
-                        astPath));
-            }
+        }
+    }
+
+    /**
+     * Discharge {@code inv} against one call when its name matches. A
+     * {@link SymRef} becomes a solver variable keyed on its full path, so
+     * {@code @limits.max} and {@code @limits.min} are distinct unknowns.
+     */
+    private void checkCall(SolverContext ctx,
+                           IntegerFormulaManager imgr,
+                           BooleanFormulaManager bmgr,
+                           String toolName,
+                           boolean delegate,
+                           Map<String, Object> args,
+                           NumericInvariant inv,
+                           String astPath,
+                           List<Violation> violations) {
+        if (!CallNames.matches(inv.toolName(), toolName, delegate)) {
+            return;
+        }
+        if (!args.containsKey(inv.argName())) {
+            // Argument absent — invariant vacuously satisfied for this call.
+            return;
+        }
+        IntegerFormula argFormula = toIntegerFormula(imgr, args.get(inv.argName()));
+        if (argFormula == null) {
+            violations.add(new Violation(CATEGORY,
+                    "non-numeric argument for numeric invariant " + astPath,
+                    astPath));
+            return;
+        }
+        IntegerFormula boundFormula = boundFormula(imgr, inv.bound());
+        BooleanFormula invariantHolds =
+                comparison(imgr, inv.op(), argFormula, boundFormula);
+        if (!prove(ctx, bmgr, invariantHolds)) {
+            violations.add(new Violation(CATEGORY,
+                    astPath + " " + inv.op() + " " + describe(inv.bound())
+                            + " is not provable for all runtime values",
+                    astPath));
         }
     }
 

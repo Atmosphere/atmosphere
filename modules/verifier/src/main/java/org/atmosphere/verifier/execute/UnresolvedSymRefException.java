@@ -18,12 +18,14 @@ package org.atmosphere.verifier.execute;
 /**
  * Raised when {@link WorkflowExecutor} encounters a
  * {@link org.atmosphere.verifier.ast.SymRef} whose target is missing from
- * the run environment. A correctly-verified plan never throws this — the
- * {@link org.atmosphere.verifier.checks.WellFormednessVerifier} detects the
- * condition statically. This exception exists as a fail-loud belt-and-
- * suspenders against a verifier that mistakenly accepts a forward reference
- * (correctness invariant #4: surface boundary errors as typed exceptions,
- * never as {@link NullPointerException}).
+ * the run environment. The
+ * {@link org.atmosphere.verifier.checks.WellFormednessVerifier} proves every
+ * reference's head is bound before it is read, so a verified plan throws
+ * this only for what a static check cannot see: a field of the caller's
+ * input the caller did not give, or a path into a result that does not hold
+ * it. It also guards, fail-loud, against a verifier that mistakenly accepts
+ * a forward reference (correctness invariant #4: surface boundary errors as
+ * typed exceptions, never as {@link NullPointerException}).
  */
 public final class UnresolvedSymRefException extends RuntimeException {
 
@@ -32,7 +34,7 @@ public final class UnresolvedSymRefException extends RuntimeException {
 
     public UnresolvedSymRefException(String ref, int stepIndex) {
         super("Unresolved SymRef '" + ref + "' at step index " + stepIndex
-                + " — workflow should have failed WellFormednessVerifier");
+                + ": no value is bound at that path");
         this.ref = ref;
         this.stepIndex = stepIndex;
     }

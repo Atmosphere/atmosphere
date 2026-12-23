@@ -372,6 +372,7 @@ export class WebTransportTransport<T = unknown> extends BaseTransport<T> {
   }
 
   private handleMessage(data: string): void {
+    this.noteFrameReceived();
     const result = this.protocol.processMessage(data, this.request);
 
     if (result === null) {

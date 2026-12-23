@@ -173,4 +173,58 @@ test.describe('RAG Chat', () => {
     // Each decomposed row carries its own value, not an em-dash placeholder.
     await expect(panel.getByTestId('series-headline').first()).not.toHaveText('—');
   });
+
+  // Micrometer publishes a Timer's percentiles as one gauge per `phi` under
+  // `<name>.percentile`; actuator sums every series a query matches, so the
+  // untagged companion reads p50 + p90 + p95 + p99. The keyless path records no
+  // latency timer, so the metrics plane is answered by a route that returns
+  // what actuator returns for one recorded model: the console bundle served by
+  // the sample must read each phi on its own and label it pNN.
+  test('observability tab shows each latency percentile, never their sum', async ({ page }) => {
+    const timer = 'atmosphere.ai.prompt.duration';
+    const companion = `${timer}.percentile`;
+    const phis: Record<string, number> = { '0.5': 0.82, '0.9': 1.42, '0.95': 1.54, '0.99': 2.39 };
+    const oneModel = [{ tag: 'model', values: ['demo'] }];
+    const gauge = (value: number, tags: Array<{ tag: string; values: string[] }>) =>
+      ({ name: companion, measurements: [{ statistic: 'VALUE', value }], availableTags: tags });
+    await page.route('**/actuator/metrics**', async route => {
+      const url = new URL(route.request().url());
+      const name = decodeURIComponent(url.pathname.replace(/^.*\/actuator\/metrics\/?/, ''));
+      const phi = url.searchParams.getAll('tag').find(t => t.startsWith('phi:'))?.slice(4);
+      let body: unknown;
+      if (name === '') body = { names: [timer, companion] };
+      else if (name === timer) {
+        body = {
+          name: timer,
+          measurements: [
+            { statistic: 'COUNT', value: 4 },
+            { statistic: 'TOTAL_TIME', value: 4 },
+            { statistic: 'MAX', value: 1.59 },
+          ],
+          availableTags: oneModel,
+        };
+      } else if (name === companion && phi === undefined) {
+        body = gauge(6.17, [...oneModel, { tag: 'phi', values: Object.keys(phis) }]);
+      } else if (name === companion && phi !== undefined && phi in phis) {
+        body = gauge(phis[phi], oneModel);
+      } else {
+        await route.fulfill({ status: 404, body: '' });
+        return;
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+    });
+
+    await page.goto(server.baseUrl + '/atmosphere/console/');
+    await page.getByTestId('tab-observability').click();
+    const panel = page.getByTestId(`meter-${timer}`);
+    await expect(panel).toBeVisible({ timeout: 20_000 });
+
+    const headers = (await panel.locator('th').allInnerTexts()).map(h => h.trim().toLowerCase());
+    expect(headers.slice(-4)).toEqual(['p50', 'p90', 'p95', 'p99']);
+    expect(headers).not.toContain('percentile');
+    const cells = (await panel.locator('tbody td').allInnerTexts()).map(c => c.trim());
+    expect(cells).toContain('1.54 s');
+    expect(cells).toContain('1.59 s');
+    expect(cells).not.toContain('6.17 s');
+  });
 });

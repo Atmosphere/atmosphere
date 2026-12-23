@@ -64,6 +64,7 @@ class AtmosphereConsoleInfoEndpointTransportTest {
     }
 
     private AtmosphereConsoleInfoEndpoint newEndpoint(AtmosphereProperties properties) {
-        return new AtmosphereConsoleInfoEndpoint(properties, new AtmosphereFramework());
+        return new AtmosphereConsoleInfoEndpoint(properties, new AtmosphereFramework(),
+                ConsoleInfoTestContexts.noBeans());
     }
 }

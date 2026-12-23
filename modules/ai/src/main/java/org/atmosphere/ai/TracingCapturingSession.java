@@ -17,6 +17,7 @@ package org.atmosphere.ai;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -35,6 +36,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * <p>Follows the same wrapping pattern as {@link MemoryCapturingSession} and
  * {@link MetricsCapturingSession}.</p>
+ *
+ * <p>It meters the whole {@code @Prompt} turn: the prompt count, the latency
+ * timers, the streaming text count and the error are recorded here once per
+ * turn, whether the turn reached a runtime or not. A
+ * {@link MetricsCapturingSession} composed above it for a model call of the
+ * same turn finds it with {@link #under(StreamingSession)} and leaves those
+ * meters to it, so a turn is not counted twice.</p>
  */
 public class TracingCapturingSession extends DelegatingStreamingSession {
 
@@ -144,6 +152,30 @@ public class TracingCapturingSession extends DelegatingStreamingSession {
      */
     void noModelCall() {
         this.withoutModel = true;
+    }
+
+    /**
+     * The tracing session metering the turn {@code session} writes to, when
+     * one sits under it: the walk goes through the delegating decorators and
+     * the turn's {@link AiStreamingSession}.
+     *
+     * @param session the session a dispatch writes to
+     * @return the turn's tracing session, or empty when none meters the turn
+     */
+    static Optional<TracingCapturingSession> under(StreamingSession session) {
+        var current = session;
+        // Bounded walk: a decorator chain is a handful of layers deep.
+        for (var depth = 0; current != null && depth < 32; depth++) {
+            if (current instanceof TracingCapturingSession tracing) {
+                return Optional.of(tracing);
+            }
+            current = switch (current) {
+                case AiStreamingSession streaming -> streaming.delegate();
+                case DelegatingStreamingSession delegating -> delegating.delegate;
+                default -> null;
+            };
+        }
+        return Optional.empty();
     }
 
     private void reportMetrics() {

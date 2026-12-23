@@ -126,6 +126,9 @@ public final class DurableRuns {
     public void install(DurableRunSpine installed) {
         spine.set(Objects.requireNonNull(installed, "spine"));
         reportSteps();
+        // Before a run of this spine can park: its node is announced in a
+        // journal several nodes share, when the park timers run already.
+        parkWakes.announce();
         parkWakes.reconcileSoon();
     }
 
@@ -136,7 +139,12 @@ public final class DurableRuns {
      * @return whether {@code installed} was removed
      */
     public boolean uninstall(DurableRunSpine installed) {
-        return spine.compareAndSet(installed, null);
+        if (!spine.compareAndSet(installed, null)) {
+            return false;
+        }
+        // Its node's presence goes with it.
+        parkWakes.announce();
+        return true;
     }
 
     /**

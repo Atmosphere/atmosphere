@@ -240,6 +240,24 @@ public class AtmosphereProperties {
      *  {@code atmosphere.console-transport}. */
     private String consoleTransport = "atmosphere";
 
+    /** Override the Atmosphere endpoint the console connects to.
+     *  When set, the console uses this path instead of auto-detecting.
+     *  Mirrors the Spring Boot 4 starter's {@code atmosphere.console-endpoint}. */
+    private String consoleEndpoint = "";
+
+    /** Room Protocol room the console joins on connect (endpoints running
+     *  {@code RoomProtocolInterceptor}): presence chip, history-synced
+     *  reconnects and room-wrapped broadcasts. Unset = plain dialect.
+     *  Mirrors the Spring Boot 4 starter's {@code atmosphere.console-room}. */
+    private String consoleRoom = "";
+
+    /** Selectable console endpoints as {@code Label=/path} pairs (comma
+     *  separated) for samples whose endpoint is a path template — e.g.
+     *  {@code Math=/atmosphere/classroom/math,Code=/atmosphere/classroom/code}.
+     *  When set, the console shows a room picker before connecting. Mirrors
+     *  the Spring Boot 4 starter's {@code atmosphere.console-endpoints}. */
+    private String consoleEndpoints = "";
+
     /** Whether to register admin write tools as MCP tools (default false). */
     private String adminMcpWriteTools = "false";
 
@@ -257,6 +275,30 @@ public class AtmosphereProperties {
 
     public void setConsoleTransport(String consoleTransport) {
         this.consoleTransport = consoleTransport;
+    }
+
+    public String getConsoleEndpoint() {
+        return consoleEndpoint;
+    }
+
+    public void setConsoleEndpoint(String consoleEndpoint) {
+        this.consoleEndpoint = consoleEndpoint;
+    }
+
+    public String getConsoleRoom() {
+        return consoleRoom;
+    }
+
+    public void setConsoleRoom(String consoleRoom) {
+        this.consoleRoom = consoleRoom;
+    }
+
+    public String getConsoleEndpoints() {
+        return consoleEndpoints;
+    }
+
+    public void setConsoleEndpoints(String consoleEndpoints) {
+        this.consoleEndpoints = consoleEndpoints;
     }
 
     public String getAdminMcpWriteTools() {
@@ -1310,10 +1352,23 @@ public class AtmosphereProperties {
         /** Master switch. When false no run scope is ever installed (the default). */
         private boolean enabled = false;
 
-        /** Journal backend: {@code sqlite} (default, crash-durable) or {@code memory}. */
+        /**
+         * Journal backend: {@code sqlite} (default, crash-durable, one node's file),
+         * {@code postgres} (crash-durable, shared by every node of the application:
+         * needs {@code atmosphere-checkpoint-postgres}, a JDBC driver and a
+         * {@code DataSource} bean, and fails startup without them) or {@code memory}.
+         * Read ignoring case; any other value fails startup rather than running
+         * on the in-memory journal.
+         */
         private String journal = "sqlite";
 
-        /** SQLite database file path for the {@code sqlite} journal. */
+        /**
+         * SQLite database file path for the {@code sqlite} journal. With
+         * {@code postgres}, the node's durable timers (approval expiry, park
+         * timers) are kept beside it, in {@code <path>.timers}: a file of this
+         * node's own, so the path must be on local disk and differ from every
+         * other node's (two nodes sharing it would fire each other's timers).
+         */
         private String path = "${java.io.tmpdir}/atmosphere-runs.db";
 
         /** How long a single-writer run lease is held before a crash-recovery takeover. */
@@ -1330,7 +1385,7 @@ public class AtmosphereProperties {
 
         /**
          * Base64-encoded 32-byte AES-256 key that encrypts the payloads of the bundled
-         * {@code sqlite} journal at rest (AES-GCM; the result payload and failure reason
+         * {@code sqlite} and {@code postgres} journals at rest (AES-GCM; the result payload and failure reason
          * column only, not run ids, keys, digests or leases). Unset (the default): payloads
          * are stored in clear and the journal logs a startup WARN. A {@code CheckpointCipher}
          * bean takes precedence (the {@code @Primary} one if there are several; several

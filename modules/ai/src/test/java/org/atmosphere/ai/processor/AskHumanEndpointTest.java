@@ -207,7 +207,9 @@ class AskHumanEndpointTest {
                             .equals(List.of(EffectStatus.COMMITTED)),
                     "the call is recorded as the run's tool call");
             assertEquals(List.of(EffectStatus.COMMITTED), statuses(journal, runId, EffectKind.HUMAN_INPUT));
-            assertEquals(List.of(EffectStatus.FAILED), statuses(journal, runId, EffectKind.MODEL_TURN),
+            // The turn's record settles after the runtime returns, which is after its terminal frame.
+            DurableEndpointHarness.awaitThat(() -> statuses(journal, runId, EffectKind.MODEL_TURN)
+                            .equals(List.of(EffectStatus.FAILED)),
                     "a model turn that asked a person is not memoized");
         }
     }

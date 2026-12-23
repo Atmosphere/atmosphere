@@ -109,6 +109,10 @@ public interface JournalFormat {
                                             + (e.reason() != null && !e.reason().isEmpty()
                                                     ? " (" + e.reason() + ")" : ""),
                                     "\u2014");
+                    case CoordinationEvent.StepEntered e ->
+                            row(sb, "STEP", "\u2014", e.stepPath() + " (" + e.kind() + ")", "\u2014");
+                    case CoordinationEvent.StepSettled e ->
+                            row(sb, "STEP-SETTLED", "\u2014", e.stepPath() + ": " + e.outcome(), "\u2014");
                 }
             }
             return sb.toString();

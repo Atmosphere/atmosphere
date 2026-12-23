@@ -203,6 +203,15 @@ prove broadcaster fan-out plus the `JacksonEncoder` / `JacksonDecoder`
 `@Message` round-trip, and an SSE subscriber receives a message sent over a
 WebSocket.
 
+Last, it calls `GET /api/admin/runtimes` and fails unless the log shows
+`AgentRuntime discovered:` and never `No AgentRuntime on classpath`. Quarkus
+turns off GraalVM's own `ServiceLoader` registration
+(`quarkus.native.auto-service-loader-registration` is `false` by default), so a
+provider reaches the image only when `registerServiceProviders` registers it,
+and a missing one is silent: the AI registry falls back to its built-in runtime.
+That check covers the `AgentRuntime` lookup on Quarkus 3; the other interfaces
+go through the same build step, but no native request drives them.
+
 ### What CI does not prove
 
 No native lane covers anything below. None of it should be described as
@@ -252,6 +261,13 @@ public final class ExampleMetadataProvider implements NativeImageMetadataProvide
 }
 ```
 
+A module that looks up its own interface with `ServiceLoader` names it in
+`serviceInterfaces()`; `registerServiceProviders` then registers every provider
+listed in `META-INF/services/<interface>` anywhere on the application's
+classpath. Atmosphere's modules declare theirs this way, so an application's own
+provider of an Atmosphere interface (a `CoordinationJournal`, an `AgentRuntime`)
+is registered without one.
+
 Registered in
 `src/main/resources/META-INF/services/org.atmosphere.nativeimage.NativeImageMetadataProvider`:
 
@@ -262,10 +278,11 @@ com.example.chat.ExampleMetadataProvider
 `isAvailable()` (default `true`) lets a provider covering an optional
 dependency exclude itself when that dependency is absent; `priority()` only
 orders the emitted output. Collection is a union, so no provider can suppress
-another's types. In this repository `atmosphere-runtime` is currently the only
-artifact shipping providers (`CoreNativeImageMetadataProvider` and
-`PoolNativeImageMetadataProvider`); the SPI exists so that other modules and
-applications can contribute without a change to this build step.
+another's types. `atmosphere-runtime` ships `CoreNativeImageMetadataProvider`
+and `PoolNativeImageMetadataProvider`; `atmosphere-ai`, `atmosphere-checkpoint`,
+`atmosphere-coordinator`, `atmosphere-sandbox` and `atmosphere-verifier` each
+ship one of their own, and applications can contribute without a change to
+this build step.
 
 Those same providers generate
 `META-INF/native-image/org.atmosphere/atmosphere-runtime/reachability-metadata.json`

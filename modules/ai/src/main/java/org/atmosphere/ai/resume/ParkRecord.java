@@ -31,15 +31,21 @@ import java.util.Optional;
 /**
  * The record of a durable run parked on a human's question, committed under
  * {@link EffectKeys#humanInputPark} as an {@link EffectKind#HUMAN_INPUT} step:
- * the question's request id and its deadline, nothing the person was asked
- * or answered. Its payload is {@code {"v":1,"requestId":…,"deadline":…}}.
+ * the question's request id, its deadline and the node that parked the run,
+ * nothing the person was asked or answered. Its payload is
+ * {@code {"v":1,"requestId":…,"deadline":…,"owner":…}}; {@code owner} is
+ * absent from a record written before nodes were recorded, which reads as a
+ * park no node holds.
  *
  * @param requestId the question's request id ({@code hin_…})
  * @param deadline  when the question expires; a question asked again on a
  *                  later drive keeps it
+ * @param owner     the lease owner of the node that parked the run last
+ *                  ({@link EffectJournal#isNodeAlive}): the node whose answer
+ *                  or timer wakes it; {@code null} when not recorded
  * @since 4.0
  */
-public record ParkRecord(String requestId, Instant deadline) {
+public record ParkRecord(String requestId, Instant deadline, String owner) {
 
     private static final Logger logger = LoggerFactory.getLogger(ParkRecord.class);
 
@@ -53,12 +59,25 @@ public record ParkRecord(String requestId, Instant deadline) {
         Objects.requireNonNull(deadline, "deadline");
     }
 
+    /** A park record that names no node: one no node holds. */
+    public ParkRecord(String requestId, Instant deadline) {
+        this(requestId, deadline, null);
+    }
+
+    /** This record, parked by the node whose lease owner is {@code owner}. */
+    public ParkRecord withOwner(String owner) {
+        return new ParkRecord(requestId, deadline, owner);
+    }
+
     /** This record's journal payload. */
     public String encode() {
         var fields = new LinkedHashMap<String, Object>();
         fields.put("v", VERSION);
         fields.put("requestId", requestId);
         fields.put("deadline", deadline.toString());
+        if (owner != null) {
+            fields.put("owner", owner);
+        }
         return MAPPER.writeValueAsString(fields);
     }
 
@@ -78,7 +97,10 @@ public record ParkRecord(String requestId, Instant deadline) {
                     || !node.path("requestId").isString() || !node.path("deadline").isString()) {
                 throw new IllegalArgumentException("not a park record of version " + VERSION);
             }
-            return new ParkRecord(node.get("requestId").asString(), Instant.parse(node.get("deadline").asString()));
+            // The owner is optional: a record written before nodes were recorded has none.
+            var owner = node.path("owner").isString() ? node.get("owner").asString() : null;
+            return new ParkRecord(node.get("requestId").asString(), Instant.parse(node.get("deadline").asString()),
+                    owner);
         } catch (JacksonException | DateTimeParseException e) {
             throw new IllegalArgumentException("unreadable park record: " + e.getMessage(), e);
         }

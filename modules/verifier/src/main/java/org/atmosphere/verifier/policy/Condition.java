@@ -15,8 +15,12 @@
  */
 package org.atmosphere.verifier.policy;
 
+import org.atmosphere.verifier.ast.SymRefPath;
+
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.Set;
 
@@ -45,6 +49,8 @@ import java.util.Set;
  * OP        := "==" | "!=" | "<=" | ">=" | "<" | ">"
  * }</pre>
  *
+ * The operator is the first one outside a quoted literal, so
+ * {@code risk.level != "a==b"} compares against the literal {@code a==b}.
  * The left side is always a variable name (an optional leading {@code @} is
  * stripped, so {@code "@amount"} and {@code "amount"} are equivalent). The
  * right side is a {@code @}-prefixed variable reference, a number, a boolean
@@ -52,6 +58,13 @@ import java.util.Set;
  * bare unquoted word on the right is a string literal, so
  * {@code "status == approved"} compares the {@code status} variable against
  * the string {@code "approved"}.
+ *
+ * <p>A variable name may be a path, {@code head(.name | [index])*} (see
+ * {@link SymRefPath}), on either side: {@code risk.score >= 80} reads the
+ * {@code score} field of the {@code risk} value, parsing it first when it is
+ * JSON text, and {@code @limits.max} does the same on the right. A name
+ * bound exactly (dots included) is read as is. The grammar stays a single
+ * comparison: there is no {@code &&}, {@code ||} or {@code !}.</p>
  *
  * <p>Equality ({@code ==}, {@code !=}) compares numerically when both sides
  * are numbers and by string value otherwise. Ordering comparisons
@@ -104,10 +117,23 @@ public final class Condition {
         if (s.isEmpty()) {
             throw new IllegalArgumentException("condition must not be blank");
         }
-        for (Op candidate : BY_LENGTH) {
-            int idx = s.indexOf(candidate.symbol);
-            if (idx <= 0) {
-                // idx == 0 means no left operand; idx < 0 means absent.
+        // The first operator outside a quoted literal splits the guard, so an
+        // operator inside the right-hand literal ("a==b") is never taken.
+        char quote = 0;
+        for (int idx = 0; idx < s.length(); idx++) {
+            char c = s.charAt(idx);
+            if (quote != 0) {
+                if (c == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                quote = c;
+                continue;
+            }
+            Op candidate = operatorAt(s, idx);
+            if (candidate == null) {
                 continue;
             }
             String left = s.substring(0, idx).strip();
@@ -126,6 +152,16 @@ public final class Condition {
         throw new IllegalArgumentException(
                 "condition '" + source + "' has no comparison operator "
                         + "(expected one of ==, !=, <=, >=, <, >)");
+    }
+
+    /** The operator starting at {@code idx}, the longest first; {@code null} when none does. */
+    private static Op operatorAt(String s, int idx) {
+        for (Op candidate : BY_LENGTH) {
+            if (s.startsWith(candidate.symbol, idx)) {
+                return candidate;
+            }
+        }
+        return null;
     }
 
     /** Names this condition reads — used to scope-check predicates. */
@@ -147,12 +183,7 @@ public final class Condition {
      */
     public boolean evaluate(java.util.Map<String, ?> values) {
         Objects.requireNonNull(values, "values");
-        if (!values.containsKey(leftVar)) {
-            throw new IllegalArgumentException(
-                    "condition '" + source + "' references unbound variable '"
-                            + leftVar + "'");
-        }
-        Object leftVal = values.get(leftVar);
+        Object leftVal = lookupRuntime(values, leftVar, source);
         Object rightVal = right.resolveRuntime(values, source);
         return compareRuntime(leftVal, rightVal);
     }
@@ -164,7 +195,7 @@ public final class Condition {
      */
     public Tristate evaluateStatic(java.util.Map<String, ?> values) {
         Objects.requireNonNull(values, "values");
-        Object leftVal = literalOrNull(values.get(leftVar), values.containsKey(leftVar));
+        Object leftVal = lookupStatic(values, leftVar);
         if (leftVal == null) {
             return Tristate.UNKNOWN;
         }
@@ -182,6 +213,35 @@ public final class Condition {
     @Override
     public String toString() {
         return source;
+    }
+
+    // ── lookup ──────────────────────────────────────────────────────────
+
+    /**
+     * The value {@code name} reads: an exact key first, then a path into the
+     * head's value.
+     */
+    private static Optional<Object> lookup(Map<String, ?> values, String name) {
+        if (values.containsKey(name)) {
+            return Optional.ofNullable(values.get(name));
+        }
+        if (SymRefPath.hasTail(name)) {
+            return SymRefPath.resolve(values, name);
+        }
+        return Optional.empty();
+    }
+
+    private static Object lookupRuntime(Map<String, ?> values, String name, String source) {
+        if (values.containsKey(name)) {
+            return values.get(name);
+        }
+        return lookup(values, name).orElseThrow(() -> new IllegalArgumentException(
+                "condition '" + source + "' references unbound variable '" + name + "'"));
+    }
+
+    /** A literal for static evaluation, or {@code null} when not literally known. */
+    private static Object lookupStatic(Map<String, ?> values, String name) {
+        return lookup(values, name).map(v -> literalOrNull(v, true)).orElse(null);
     }
 
     // ── comparison ──────────────────────────────────────────────────────
@@ -318,17 +378,12 @@ public final class Condition {
         record VarRef(String name) implements Operand {
             @Override
             public Object resolveRuntime(java.util.Map<String, ?> values, String source) {
-                if (!values.containsKey(name)) {
-                    throw new IllegalArgumentException(
-                            "condition '" + source + "' references unbound variable '"
-                                    + name + "'");
-                }
-                return values.get(name);
+                return lookupRuntime(values, name, source);
             }
 
             @Override
             public Object resolveStatic(java.util.Map<String, ?> values) {
-                return literalOrNull(values.get(name), values.containsKey(name));
+                return lookupStatic(values, name);
             }
         }
     }

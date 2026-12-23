@@ -189,6 +189,12 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      */
     private volatile java.util.concurrent.Executor webSocketReattach = Thread::startVirtualThread;
     /**
+     * Run between an accepted answer to a parked run's question and the
+     * answering connection following the woken run; a test that has the woken
+     * run end first sets it. Nothing by default.
+     */
+    private volatile java.util.function.Consumer<String> beforeFollowingWokenRun = runId -> { };
+    /**
      * Tracking id of a lost connection -> the release of its conversation memory
      * and tape state, waiting for the runs its loss detached to end. Bounded by
      * those runs: an entry is removed when the last of them ends.
@@ -614,6 +620,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         // and once per application).
         org.atmosphere.ai.approval.ClusterApprovalRelay.forApplication(
                 resource.getAtmosphereConfig(), AiStreamingSession::tryResolveAnySession);
+        // The same for the answers to its HumanDesk questions.
+        org.atmosphere.ai.human.ClusterHumanInputRelay.forApplication(resource.getAtmosphereConfig());
 
         // WebSocket frames arrive as POST requests via SimpleHttpProtocol; the framework
         // creates a temporary resource for each frame with the handler's default
@@ -963,6 +971,14 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      */
     void webSocketReattachExecutor(java.util.concurrent.Executor executor) {
         this.webSocketReattach = java.util.Objects.requireNonNull(executor, "executor");
+    }
+
+    /**
+     * Run {@code hook} with the woken run's id once an answer to the question
+     * it parked on is accepted, before the answering connection follows it.
+     */
+    void beforeFollowingWokenRun(java.util.function.Consumer<String> hook) {
+        this.beforeFollowingWokenRun = java.util.Objects.requireNonNull(hook, "hook");
     }
 
     /**
@@ -1362,8 +1378,12 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * the question pending, one that could not be recorded now ({@code BUSY})
      * leaves it pending to be sent again, and one to a question that ended
      * already ({@code ALREADY_ANSWERED}) is not recorded: each is answered on
-     * the connection with {@link #humanInputErrorFrame}. An unknown id is
-     * logged and dropped.
+     * the connection with {@link #humanInputErrorFrame}. An answer to no
+     * question pending here ({@code UNKNOWN}) is relayed to the node holding
+     * it when the application turns the cluster relay on
+     * ({@link org.atmosphere.ai.human.ClusterHumanInputRelay}); otherwise it is
+     * logged at WARN and answered with an error frame: the question, if it is
+     * pending at all, is on another node, which the answer must reach.
      *
      * @return {@code false}, with nothing resolved, when the connection's request
      * can no longer be read (a long-polling poll that returned after the answer
@@ -1385,7 +1405,25 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         var requestId = org.atmosphere.ai.human.HumanInputs.requestIdOf(message).orElse(null);
         // The run parked on the question, read before the answer ends it.
         var parkedRun = inputs.parkedRunOf(requestId);
-        var outcome = inputs.answer(message, answerer);
+        // Whether the connection follows that run already, read before the
+        // answer wakes it: a woken run may end before the answer returns.
+        var followedBefore = parkedRun.isPresent() && followsRun(resource, parkedRun.get());
+        var relay = org.atmosphere.ai.human.ClusterHumanInputRelay.forApplication(resource.getAtmosphereConfig());
+        var outcome = inputs.answer(message, answerer, relay.isPresent());
+        if (outcome == org.atmosphere.ai.human.HumanInputs.AnswerOutcome.UNKNOWN && relay.isPresent()) {
+            if (requestId != null && relay.get().publish(message, answerer)) {
+                // Not pending here: the node holding the question takes it. This
+                // node is not told how; the client sees the run go on, or not.
+                logger.debug("Human input answer for {} on {}: not pending here; relayed to the cluster",
+                        requestId, resource.uuid());
+                return true;
+            }
+            logger.warn("Human input answer for {} on {}: no such question is pending on this node and the "
+                    + "cluster relay could not publish it; not recorded", requestId, resource.uuid());
+        } else if (outcome == org.atmosphere.ai.human.HumanInputs.AnswerOutcome.UNKNOWN) {
+            logger.warn("Human input answer for {} on {}: no such question is pending on this node and the "
+                    + "cluster relay is off; not recorded", requestId, resource.uuid());
+        }
         var reason = switch (outcome) {
             case REFUSED -> "Human input answer refused: not authorized to answer this question";
             case MALFORMED -> "Human input answer refused: it does not read as the expected answer";
@@ -1393,12 +1431,16 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                     + org.atmosphere.ai.human.HumanInputs.MAX_ANSWER_BYTES + " bytes";
             case ALREADY_ANSWERED -> "Human input answer not recorded: the question was answered or expired already";
             case BUSY -> "Human input answer not recorded: the run could not record it now; send it again";
-            case ACCEPTED, UNKNOWN, NOT_HUMAN_INPUT -> null;
+            case UNKNOWN -> "Human input answer not recorded: no such question is pending on this node; it "
+                    + "ended already, or it is pending on another node (send the answer to that node, or turn "
+                    + "on the cluster relay)";
+            case ACCEPTED, NOT_HUMAN_INPUT -> null;
         };
         if (reason == null) {
             logger.debug("Human input answer on {}: {}", resource.uuid(), outcome);
             if (outcome == org.atmosphere.ai.human.HumanInputs.AnswerOutcome.ACCEPTED && parkedRun.isPresent()) {
-                followWokenRun(resource, parkedRun.get());
+                beforeFollowingWokenRun.accept(parkedRun.get());
+                followWokenRun(resource, parkedRun.get(), followedBefore);
             }
             return true;
         }
@@ -1415,14 +1457,35 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * the connection follows the run as it is woken, as a reattach by its id
      * does. A reviewer who answered is not attached: the right to answer is
      * not the right to read the run ({@code reattachPrompt} checks the owner).
+     * A connection that followed the run before it answered keeps its
+     * subscriber and is replayed nothing ({@code keepFollowing}): the woken run
+     * may have ended already, and replaying it would write it twice.
      */
-    private void followWokenRun(AtmosphereResource resource, String runId) {
+    private void followWokenRun(AtmosphereResource resource, String runId, boolean followedBefore) {
         try {
             var registry = runRegistry(resource);
-            registry.lookupReplayable(runId).ifPresent(run -> org.atmosphere.ai.resume.RunReattachSupport
-                    .reattachPrompt(org.atmosphere.ai.RunScopedResource.connection(resource), registry, run));
+            var connection = org.atmosphere.ai.RunScopedResource.connection(resource);
+            registry.lookupReplayable(runId).ifPresent(run -> {
+                if (followedBefore) {
+                    org.atmosphere.ai.resume.RunReattachSupport.keepFollowing(connection, run);
+                } else {
+                    org.atmosphere.ai.resume.RunReattachSupport.reattachPrompt(connection, registry, run);
+                }
+            });
         } catch (RuntimeException e) {
             logger.debug("Connection {} could not follow woken run {}", resource.uuid(), runId, e);
+        }
+    }
+
+    /** Whether {@code resource}'s connection follows the run {@code runId} now. */
+    private boolean followsRun(AtmosphereResource resource, String runId) {
+        try {
+            return runRegistry(resource).lookupReplayable(runId)
+                    .map(run -> run.replayBuffer().follows(org.atmosphere.ai.RunScopedResource.connection(resource)))
+                    .orElse(false);
+        } catch (RuntimeException e) {
+            logger.debug("Connection {}: could not tell whether it follows run {}", resource.uuid(), runId, e);
+            return false;
         }
     }
 
@@ -2220,9 +2283,13 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
 
             // Wrap with TracingCapturingSession for top-level observability.
             // This captures metrics for ALL session usage paths (stream(), send(), complete()).
+            // It meters the turn once, for the metrics layer of the dispatch
+            // above it leaves the turn's meters to it; it reports to JFR too,
+            // as that layer does when it meters a call itself.
             traced = delegate;
             if (metrics != AiMetrics.NOOP) {
-                traced = new TracingCapturingSession(delegate, metrics, model);
+                traced = new TracingCapturingSession(delegate,
+                        org.atmosphere.ai.jfr.CompositeAiMetrics.withJfr(metrics), model);
             }
 
             // Session tape: wrap the traced leaf so the tape becomes

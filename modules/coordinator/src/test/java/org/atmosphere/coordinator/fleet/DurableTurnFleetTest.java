@@ -23,6 +23,7 @@ import org.atmosphere.ai.StreamingSession;
 import org.atmosphere.ai.resume.DurableRunConfig;
 import org.atmosphere.ai.resume.DurableRunContext;
 import org.atmosphere.ai.resume.DurableRunSpine;
+import org.atmosphere.ai.resume.EffectJournal;
 import org.atmosphere.ai.resume.EffectKeys;
 import org.atmosphere.ai.resume.EffectKind;
 import org.atmosphere.ai.resume.EffectRecord;
@@ -229,9 +230,32 @@ class DurableTurnFleetTest {
     }
 
     @Test
-    void aFleetReportsTheAgentCallsItsDurableTurnsRecord() {
+    void aFanOutBranchAndAnAsyncCallAreRecordedBeforeTheirCallerSeesThem() throws Exception {
+        // A journal slow to commit: a caller that saw a result before its step
+        // was recorded would find nothing committed yet.
+        var slow = mock(EffectJournal.class, org.mockito.AdditionalAnswers.delegatesTo(journal));
+        org.mockito.Mockito.doAnswer(inv -> {
+            Thread.sleep(200);
+            journal.commit(inv.getArgument(0), inv.getArgument(1), inv.getArgument(2));
+            return null;
+        }).when(slow).commit(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyString());
+        journal.claimLease(RUN, "node-a", Duration.ofMinutes(5));
+        var context = new DurableRunContext(RUN, slow, false, "node-a", "alice", null, null, Duration.ofMinutes(5));
+        var turn = fleetOf(new Agents(), "a", "b", "c").forTurn(sessionOf(context, new ArrayList<>()));
+
+        var results = turn.parallel(turn.call("a", "s", Map.of()), turn.call("b", "s", Map.of()));
+        assertTrue(results.values().stream().allMatch(AgentResult::success));
+        assertEquals(2, agentSteps(EffectStatus.COMMITTED).size(), "both branches are committed when the gather returns");
+
+        assertTrue(turn.agent("c").callAsync("s", Map.of()).get(10, TimeUnit.SECONDS).success());
+        assertEquals(3, agentSteps(EffectStatus.COMMITTED).size(), "the async call is committed when its result is seen");
+    }
+
+    @Test
+    void aFleetReportsTheAgentCallsAndPlanStepsItsDurableTurnsRecord() {
         // What the application's startup log lists for an endpoint whose @Prompt receives the fleet.
-        assertEquals(java.util.Set.of(EffectKind.AGENT_CALL),
+        assertEquals(java.util.Set.of(EffectKind.AGENT_CALL, EffectKind.PLAN_STEP),
                 fleetOf(new Agents(), "a").durableSteps());
     }
 

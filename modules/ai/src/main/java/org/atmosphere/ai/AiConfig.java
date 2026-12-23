@@ -296,7 +296,13 @@ public final class AiConfig {
      * {@code true} makes a human's approve/deny answer that reaches a node which
      * is not parking the run travel over the application's cluster broadcaster
      * to the node that is ({@link org.atmosphere.ai.approval.ClusterApprovalRelay}).
-     * Off by default: a relayed answer is resolved by approval id on whichever
+     * The same knob relays the answer to a {@code HumanDesk} question that an
+     * AI endpoint receives and no question on its node takes, with the
+     * answerer that node authenticated, to the node holding the question
+     * ({@link org.atmosphere.ai.human.ClusterHumanInputRelay}); an answer
+     * through an {@code AiPipeline} is not relayed. The receiving node is not
+     * told whether the holding node took it.
+     * Off by default: a relayed answer is resolved by its id on whichever
      * node holds it, so enable it only where the cluster bus is trusted. Env:
      * {@link #APPROVAL_CLUSTER_RELAY_ENV}.
      */

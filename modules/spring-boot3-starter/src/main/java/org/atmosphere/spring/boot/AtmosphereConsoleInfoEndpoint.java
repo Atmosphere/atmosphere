@@ -26,10 +26,11 @@ import org.atmosphere.cpr.AtmosphereFramework;
 import org.atmosphere.util.PathTemplate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.util.ClassUtils;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.ApplicationContext;
+import org.springframework.util.ClassUtils;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -55,11 +56,14 @@ public class AtmosphereConsoleInfoEndpoint {
 
     private final AtmosphereProperties properties;
     private final AtmosphereFramework framework;
+    private final ApplicationContext context;
 
     public AtmosphereConsoleInfoEndpoint(AtmosphereProperties properties,
-                                          AtmosphereFramework framework) {
+                                          AtmosphereFramework framework,
+                                          ApplicationContext context) {
         this.properties = properties;
         this.framework = framework;
+        this.context = context;
     }
 
     @GetMapping("/api/console/info")
@@ -100,6 +104,66 @@ public class AtmosphereConsoleInfoEndpoint {
         // unrecognized value is reported as "atmosphere" so a typo can never
         // make the console load a missing adapter (Runtime Truth — Inv #5).
         result.put("transport", detectTransport());
+        // No WebTransport block: this starter runs no HTTP/3 sidecar, so the
+        // console connects over WebSocket (Runtime Truth — Invariant #5).
+        // Room Protocol room the console joins on connect (presence chip +
+        // history-synced reconnects). Config-declared like the endpoint itself;
+        // the room dialect is served by the application's RoomProtocolInterceptor.
+        var consoleRoom = properties.getConsoleRoom();
+        if (consoleRoom != null && !consoleRoom.isBlank()) {
+            result.put("room", consoleRoom.trim());
+        }
+        // Selectable endpoints (Label=/path pairs) for path-templated samples:
+        // the console shows a picker before connecting. Malformed pairs are
+        // dropped rather than echoed (Boundary Safety).
+        var endpointOptions = parseEndpointOptions(properties.getConsoleEndpoints());
+        if (!endpointOptions.isEmpty()) {
+            result.put("endpointOptions", endpointOptions);
+        }
+        // The live MCP endpoint (if any), so the console can host MCP Apps
+        // against it. Omitted when no MCP handler is registered (Runtime Truth).
+        var mcpEndpoint = detectMcpEndpoint();
+        if (mcpEndpoint != null) {
+            result.put("mcpEndpoint", mcpEndpoint);
+        }
+        // Capability flags gate the console's optional tabs without a probe that
+        // 404s. Each is true only when this starter serves the route the tab
+        // reads. It maps no /api/interactions, no /api/admin/verifier/summary,
+        // no /api/admin/checkpoints, no /api/admin/rooms and no
+        // /api/admin/workspace/owners, so those tabs are reported absent
+        // whatever beans exist (Runtime Truth — Invariant #5).
+        result.put("hasInteractions", false);
+        result.put("hasVerifier", false);
+        result.put("hasCheckpoints", false);
+        result.put("hasRooms", false);
+        // Actuator health plane (Boot 3 FQCN): gates the Observability tab's
+        // health chip so the console never probes /actuator/health into a 404.
+        result.put("hasActuator",
+                hasBean("org.springframework.boot.actuate.health.HealthEndpoint"));
+        // Micrometer metrics read plane for the console's Observability tab.
+        // Resolved from the actuator's *web exposure* registry, not from bean
+        // or classpath presence: the MetricsEndpoint bean exists whenever the
+        // actuator is on the classpath, but Boot's default
+        // management.endpoints.web.exposure.include is health-only, so the bean
+        // exists while /actuator/metrics 404s. The tab shows the atmosphere.*
+        // meters, so an exposed endpoint is not enough either: the
+        // AtmosphereMetrics bean exists only once AtmosphereMetrics.install
+        // bound them to this context's registry.
+        var exposedMetricsPath = detectMetricsPath();
+        var metricsPath = hasBean("org.atmosphere.metrics.AtmosphereMetrics")
+                ? exposedMetricsPath : null;
+        result.put("hasMetrics", metricsPath != null);
+        if (metricsPath != null) {
+            result.put("metricsFormat", "actuator");
+            result.put("metricsPath", metricsPath);
+        }
+        // Admin read plane: AtmosphereAdminEndpoint is @ConditionalOnBean
+        // (AtmosphereAdmin), and atmosphere-admin is optional here. false lets
+        // the console skip its governance/agents/lineage probes instead of
+        // 404-spamming an application without the plane.
+        var hasAdmin = hasBean("org.atmosphere.admin.AtmosphereAdmin");
+        result.put("hasAdmin", hasAdmin);
+        result.put("hasWorkspace", false);
         // RAG injection-safety: reported only when a ContextProvider was actually
         // wrapped at endpoint registration (Runtime Truth — Invariant #5), with
         // the effective classifier tier after any runtime-absent downgrade.
@@ -126,8 +190,10 @@ public class AtmosphereConsoleInfoEndpoint {
         // runtime (not merely on the classpath) — the truthful signal that gates
         // the console Tape tab (Runtime Truth — Invariant #5). Probed reflectively
         // because atmosphere-ai is optional: a direct TapeSupport.installed() call
-        // would NoClassDefFoundError on samples without the tape package.
-        result.put("hasTape", hasInstalledTape());
+        // would NoClassDefFoundError on samples without the tape package. The
+        // tab reads /api/admin/tape/*, which AtmosphereAdminEndpoint serves only
+        // with the admin plane, so an installed tape without it reads false.
+        result.put("hasTape", hasAdmin && hasInstalledTape());
         return result;
     }
 
@@ -222,7 +288,9 @@ public class AtmosphereConsoleInfoEndpoint {
             var aiEnvironment = AiEnvironment.find(framework.getAtmosphereConfig())
                     .orElseGet(AiEnvironment::current);
             return aiEnvironment.runtimes().resolve().name();
-        } catch (Exception e) {
+        } catch (LinkageError | Exception e) {
+            // LinkageError: atmosphere-ai may be absent (NoClassDefFoundError on
+            // AiEnvironment), which would otherwise turn the info into a 500.
             logger.debug("Could not resolve AgentRuntime", e);
             return "unknown";
         }
@@ -320,7 +388,8 @@ public class AtmosphereConsoleInfoEndpoint {
 
     /**
      * Auto-detects the best endpoint for the console, in the same order as the
-     * Spring Boot 4 starter: {@code atmosphere.ai.path} when it names an agent
+     * Spring Boot 4 starter: {@code atmosphere.console-endpoint} when set, then
+     * {@code atmosphere.ai.path} when it names an agent
      * path or a registered handler, then an {@code @Agent} endpoint (paths
      * starting with {@code /atmosphere/agent/}), then any other registered
      * {@code /atmosphere/*} handler outside the admin surface (e.g. a
@@ -329,6 +398,11 @@ public class AtmosphereConsoleInfoEndpoint {
      * that, the configured default.
      */
     private String detectEndpoint() {
+        // Explicit console endpoint override takes priority
+        var consoleEndpoint = properties.getConsoleEndpoint();
+        if (consoleEndpoint != null && !consoleEndpoint.isBlank()) {
+            return consoleEndpoint.trim();
+        }
         var configuredPath = properties.getAi().getPath();
         // If explicitly configured to an agent path, respect it
         if (configuredPath != null && configuredPath.startsWith("/atmosphere/agent/")) {
@@ -373,12 +447,139 @@ public class AtmosphereConsoleInfoEndpoint {
     private boolean hasInstalledTape() {
         try {
             var type = ClassUtils.forName("org.atmosphere.ai.tape.TapeSupport",
-                    getClass().getClassLoader());
+                    context.getClassLoader());
             return Boolean.TRUE.equals(type.getMethod("installed").invoke(null));
         } catch (ClassNotFoundException | LinkageError absent) {
             return false;
         } catch (ReflectiveOperationException e) {
             logger.trace("tape installed() probe failed", e);
+            return false;
+        }
+    }
+
+    /**
+     * Parse {@code atmosphere.console-endpoints} ({@code Label=/path} pairs,
+     * comma separated) into the picker options. Pairs whose path doesn't
+     * start with {@code /} or whose label is blank are dropped rather than
+     * echoed (Boundary Safety). Package-visible for unit testing.
+     */
+    static java.util.List<Map<String, String>> parseEndpointOptions(String configured) {
+        var options = new java.util.ArrayList<Map<String, String>>();
+        if (configured == null || configured.isBlank()) {
+            return options;
+        }
+        for (var pair : configured.split(",")) {
+            var idx = pair.indexOf('=');
+            if (idx <= 0) {
+                continue;
+            }
+            var label = pair.substring(0, idx).trim();
+            var endpoint = pair.substring(idx + 1).trim();
+            if (label.isEmpty() || !endpoint.startsWith("/")) {
+                continue;
+            }
+            options.add(Map.of("label", label, "endpoint", endpoint));
+        }
+        return options;
+    }
+
+    /**
+     * The path of the registered MCP endpoint ({@code McpHandler}), or
+     * {@code null} when none is registered. Class-name matched so this
+     * controller keeps no compile-time dependency on {@code modules/mcp}.
+     */
+    private String detectMcpEndpoint() {
+        try {
+            for (var e : framework.getAtmosphereHandlers().entrySet()) {
+                if ("org.atmosphere.mcp.runtime.McpHandler"
+                        .equals(e.getValue().atmosphereHandler().getClass().getName())) {
+                    return e.getKey();
+                }
+            }
+        } catch (Exception ex) {
+            logger.debug("Could not detect MCP endpoint", ex);
+        }
+        return null;
+    }
+
+    /**
+     * The path the actuator genuinely serves the {@code metrics} endpoint on,
+     * or {@code null} when the console cannot reach one. Walks the actuator's
+     * {@code WebEndpointsSupplier} — the registry of endpoints actually exposed
+     * over HTTP after {@code management.endpoints.web.exposure.*} filtering —
+     * so a classpath-present but unexposed MetricsEndpoint reports nothing.
+     *
+     * <p>A management server on its own port also reports {@code null}: the
+     * console is served from the application port and its same-origin fetch
+     * could not reach it. The check is deliberately conservative (an
+     * explicitly-set management port that merely happens to equal the implicit
+     * application port reads as unreachable) — under-advertising hides a tab,
+     * over-advertising ships a broken one.</p>
+     *
+     * <p>Resolved reflectively because {@code spring-boot-actuator} is an
+     * optional dependency of this starter; a direct type reference would
+     * NoClassDefFoundError on hosts without it.</p>
+     */
+    private String detectMetricsPath() {
+        var environment = context.getEnvironment();
+        if (environment == null) {
+            // A context that cannot describe its own environment cannot confirm
+            // where the actuator listens — report nothing rather than assume.
+            return null;
+        }
+        var managementPort = environment.getProperty("management.server.port");
+        if (managementPort != null && !managementPort.isBlank()
+                && !managementPort.equals(environment.getProperty("server.port"))) {
+            return null;
+        }
+        try {
+            var supplierType = ClassUtils.forName(
+                    "org.springframework.boot.actuate.endpoint.web.WebEndpointsSupplier",
+                    context.getClassLoader());
+            if (context.getBeanNamesForType(supplierType, true, false).length == 0) {
+                return null;
+            }
+            var endpointType = ClassUtils.forName(
+                    "org.springframework.boot.actuate.endpoint.web.ExposableWebEndpoint",
+                    context.getClassLoader());
+            var idMethod = endpointType.getMethod("getEndpointId");
+            var rootPathMethod = endpointType.getMethod("getRootPath");
+            var endpoints = supplierType.getMethod("getEndpoints")
+                    .invoke(context.getBean(supplierType));
+            for (var endpoint : (Iterable<?>) endpoints) {
+                if (!"metrics".equals(String.valueOf(idMethod.invoke(endpoint)))) {
+                    continue;
+                }
+                var basePath = environment.getProperty(
+                        "management.endpoints.web.base-path", "/actuator");
+                while (basePath.endsWith("/")) {
+                    basePath = basePath.substring(0, basePath.length() - 1);
+                }
+                return basePath + "/" + rootPathMethod.invoke(endpoint);
+            }
+            return null;
+        } catch (LinkageError | ReflectiveOperationException | RuntimeException e) {
+            // ReflectiveOperationException covers the ClassNotFoundException
+            // thrown when spring-boot-actuator is simply absent — an expected
+            // state on every host without it: one line at DEBUG, the stack
+            // only at TRACE.
+            logger.debug("Actuator metrics web exposure not resolvable ({})", e.toString());
+            logger.trace("Actuator metrics web exposure probe failure", e);
+            return null;
+        }
+    }
+
+    /**
+     * Whether a Spring bean of the named type is present, without taking a
+     * compile-time dependency on the optional module that declares it. Returns
+     * {@code false} when the class is absent from the classpath (the module
+     * isn't on it) so the capability is reported honestly as not present.
+     */
+    private boolean hasBean(String fqcn) {
+        try {
+            var type = ClassUtils.forName(fqcn, context.getClassLoader());
+            return context.getBeanNamesForType(type, true, false).length > 0;
+        } catch (ClassNotFoundException | LinkageError e) {
             return false;
         }
     }

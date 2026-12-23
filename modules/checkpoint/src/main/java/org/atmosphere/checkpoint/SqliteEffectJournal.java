@@ -126,10 +126,16 @@ public final class SqliteEffectJournal implements EffectJournal, AutoCloseable {
      * installed: at construction, or on a read when another process installed
      * a cipher on the same file after this one opened it. A host must let it
      * fail startup rather than fall back to another journal, since falling
-     * back would silently drop the recorded runs.
+     * back would silently drop the recorded runs. The other journals of the
+     * checkpoint modules that encrypt with a {@link CheckpointCipher} (the
+     * PostgreSQL one) throw it in the same cases, so a host recognises the
+     * refusal by one type.
      */
     public static final class CipherRequiredException extends IllegalStateException {
-        CipherRequiredException(String message) {
+        /**
+         * @param message why the journal refused, never a key or a payload
+         */
+        public CipherRequiredException(String message) {
             super(message);
         }
     }

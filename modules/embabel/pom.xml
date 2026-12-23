@@ -3,7 +3,7 @@
     <parent>
         <groupId>org.atmosphere</groupId>
         <artifactId>atmosphere-project</artifactId>
-        <version>4.0.81-SNAPSHOT</version>
+        <version>4.0.82-SNAPSHOT</version>
         <relativePath>../../pom.xml</relativePath>
     </parent>
 
@@ -23,6 +23,22 @@
              leaks to consumers because kotlin-stdlib is compile scope. -->
         <kotlin.version>2.2.21</kotlin.version>
     </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <!-- Align Spring Framework with the Spring Boot 4.2.0 this module compiles
+                 against (7.1.0). Without it embabel-common-core brings spring-web 7.0.8
+                 (GHSA-549f-4rpc-3rw9, patched in 7.0.9) beside spring-core 7.1.0. The
+                 Embabel artifacts are provided-scope, so this reaches no consumer. -->
+            <dependency>
+                <groupId>org.springframework</groupId>
+                <artifactId>spring-framework-bom</artifactId>
+                <version>7.1.0</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
 
     <dependencies>
         <dependency>

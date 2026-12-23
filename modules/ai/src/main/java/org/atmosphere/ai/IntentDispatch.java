@@ -240,19 +240,7 @@ final class IntentDispatch {
      * whose metrics live only on the LLM path, records none (Invariant #7).
      */
     static void noModelCall(StreamingSession session) {
-        var current = session;
-        // Bounded walk: a decorator chain is a handful of layers deep.
-        for (var depth = 0; current != null && depth < 32; depth++) {
-            if (current instanceof TracingCapturingSession tracing) {
-                tracing.noModelCall();
-                return;
-            }
-            current = switch (current) {
-                case AiStreamingSession streaming -> streaming.delegate();
-                case DelegatingStreamingSession delegating -> delegating.delegate;
-                default -> null;
-            };
-        }
+        TracingCapturingSession.under(session).ifPresent(TracingCapturingSession::noModelCall);
     }
 
     private static Outcome answer(Step step, IntentHandler handler, IntentDecision decision) {

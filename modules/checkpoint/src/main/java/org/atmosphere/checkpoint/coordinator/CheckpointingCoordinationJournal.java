@@ -183,6 +183,8 @@ public final class CheckpointingCoordinationJournal<S> implements CoordinationJo
             case CoordinationEvent.CoordinationStarted e -> e.coordinatorName();
             case CoordinationEvent.CoordinationCompleted ignored -> null;
             case CoordinationEvent.ForkCreated ignored -> null;
+            case CoordinationEvent.StepEntered ignored -> null;
+            case CoordinationEvent.StepSettled ignored -> null;
         };
     }
 }

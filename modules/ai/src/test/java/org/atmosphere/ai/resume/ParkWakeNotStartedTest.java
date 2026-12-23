@@ -213,7 +213,8 @@ class ParkWakeNotStartedTest {
         timers.handler.accept(timers.armed.get("r1"));
         await(() -> journal.ended.contains("markTerminal:FAILED"), "given up");
         assertEquals(List.of("markFailed:" + step, "markTerminal:FAILED"), journal.ended);
-        assertTrue(timers.calls.contains("cancel:r1"), timers.calls.toString());
+        // The give-up cancels its timer after it records the run's end, on the fire's thread.
+        await(() -> timers.calls.contains("cancel:r1"), "its timer is cancelled: " + timers.calls);
     }
 
     @Test

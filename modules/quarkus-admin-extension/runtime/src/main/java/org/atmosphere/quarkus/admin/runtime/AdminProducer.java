@@ -16,7 +16,9 @@
 package org.atmosphere.quarkus.admin.runtime;
 
 import io.quarkus.runtime.Startup;
+import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.Produces;
 import jakarta.inject.Inject;
@@ -33,7 +35,9 @@ import org.slf4j.LoggerFactory;
 /**
  * CDI producer for the {@link AtmosphereAdmin} facade in Quarkus.
  * Eagerly initialized at startup via {@link Startup} to ensure the
- * Atmosphere framework is available.
+ * Atmosphere framework is available. The facade itself is built on first
+ * injection; the configuration it would refuse then (an unknown
+ * {@code atmosphere.admin.workflow.engine}) fails startup instead.
  *
  * @since 4.0
  */
@@ -56,6 +60,20 @@ public class AdminProducer {
      */
     @Inject
     Instance<ControlAuthorizer> authorizerCandidates;
+
+    /**
+     * Checks at startup the configuration {@link #atmosphereAdmin()} reads
+     * when the facade is first injected, so a value it would refuse fails
+     * startup rather than the first admin request.
+     *
+     * @throws IllegalArgumentException when {@code atmosphere.admin.workflow.engine}
+     *         names no engine and workflow execution is available
+     */
+    void checkConfiguration(@Observes StartupEvent event) {
+        if (workflowExecutionAvailable()) {
+            WorkflowAdminWiring.checkConfiguredEngine();
+        }
+    }
 
     @Produces
     @Singleton
@@ -85,7 +103,14 @@ public class AdminProducer {
             return admin;
         }
 
-        admin = new AtmosphereAdmin(framework, 1000);
+        // Checked before anything is registered with the framework: a refused
+        // value leaves nothing behind for a later injection to register twice.
+        var workflowExecution = workflowExecutionAvailable();
+        if (workflowExecution) {
+            WorkflowAdminWiring.checkConfiguredEngine();
+        }
+        // Cached only once fully wired: a wiring that throws caches no half-wired facade.
+        var wired = new AtmosphereAdmin(framework, 1000);
         // Authorizer resolution in priority order:
         //   1. user-supplied CDI bean (wins always)
         //   2. REQUIRE_PRINCIPAL fallback — Jakarta Security must resolve a
@@ -96,11 +121,11 @@ public class AdminProducer {
         if (authorizerCandidates != null && !authorizerCandidates.isUnsatisfied()
                 && !authorizerCandidates.isAmbiguous()) {
             var custom = authorizerCandidates.get();
-            admin.setAuthorizer(custom);
+            wired.setAuthorizer(custom);
             logger.info("Atmosphere Admin authorizer: {} (CDI-provided)",
                     custom.getClass().getName());
         } else {
-            admin.setAuthorizer(ControlAuthorizer.REQUIRE_PRINCIPAL);
+            wired.setAuthorizer(ControlAuthorizer.REQUIRE_PRINCIPAL);
             logger.info("Atmosphere Admin authorizer: REQUIRE_PRINCIPAL (default). "
                     + "Produce a @ApplicationScoped ControlAuthorizer bean for "
                     + "fine-grained role / tenant checks.");
@@ -121,7 +146,7 @@ public class AdminProducer {
         // Agent-state controller (registre#21): serves the live per-agent
         // AgentState registry the AgentProcessor publishes.
         final var stateFramework = framework;
-        admin.setStateController(new org.atmosphere.admin.state.StateController(() -> {
+        wired.setStateController(new org.atmosphere.admin.state.StateController(() -> {
             @SuppressWarnings("unchecked")
             var registry = (java.util.Map<String, org.atmosphere.ai.state.AgentState>)
                     stateFramework.getAtmosphereConfig().properties().getOrDefault(
@@ -135,11 +160,11 @@ public class AdminProducer {
             Class.forName("org.atmosphere.ai.AgentRuntimeResolver");
             // This application's runtimes: the framework's AI environment.
             final var aiFramework = framework;
-            admin.setAiRuntimeController(new org.atmosphere.admin.ai.AiRuntimeController(
+            wired.setAiRuntimeController(new org.atmosphere.admin.ai.AiRuntimeController(
                     () -> org.atmosphere.ai.AiEnvironment.find(aiFramework.getAtmosphereConfig())
                             .orElseGet(org.atmosphere.ai.AiEnvironment::current)));
             // Per-turn lineage, read from LineageRecorderHolder per request.
-            admin.setLineageController(new org.atmosphere.admin.ai.LineageController());
+            wired.setLineageController(new org.atmosphere.admin.ai.LineageController());
         } catch (ClassNotFoundException ignored) {
             // atmosphere-ai not on classpath
         }
@@ -148,26 +173,36 @@ public class AdminProducer {
         // dependencies, so the coordinator-typed wiring lives in holder
         // classes only loaded behind these guards (native-image force-links
         // types referenced from reachable code).
-        var coordinatorPresent = classPresent("org.atmosphere.coordinator.fleet.AgentFleet");
-        if (coordinatorPresent) {
-            CoordinatorAdminWiring.install(admin, framework);
-            if (classPresent("org.atmosphere.ai.approval.ApprovalRegistry")) {
-                WorkflowAdminWiring.install(admin, framework);
+        if (classPresent("org.atmosphere.coordinator.fleet.AgentFleet")) {
+            CoordinatorAdminWiring.install(wired, framework);
+            if (workflowExecution) {
+                WorkflowAdminWiring.install(wired, framework);
             }
         }
-        if (admin.workflowController() == null) {
+        if (wired.workflowController() == null) {
             // Authoring/persistence only — the run endpoint reports itself
             // unavailable loudly instead of pretending manifests execute.
-            admin.setWorkflowController(new org.atmosphere.admin.workflow.WorkflowController(
+            wired.setWorkflowController(new org.atmosphere.admin.workflow.WorkflowController(
                     new org.atmosphere.admin.workflow.InMemoryWorkflowStore(),
-                    admin.authorizer(), admin.auditLog()));
+                    wired.authorizer(), wired.auditLog()));
             logger.info("Atmosphere Admin: workflow execution unavailable "
                     + "(coordinator/ai modules absent) — authoring only");
         }
 
         logger.info("Atmosphere Admin control plane enabled at /api/admin/*");
         logger.info("Atmosphere Admin dashboard at /admin/");
-        return admin;
+        admin = wired;
+        return wired;
+    }
+
+    /**
+     * Whether the workflow engine runs here: it needs {@code atmosphere-coordinator}
+     * (fleet dispatch, plans) and {@code atmosphere-ai} (approval gates), both
+     * optional. Without them {@code atmosphere.admin.workflow.engine} is not read.
+     */
+    private static boolean workflowExecutionAvailable() {
+        return classPresent("org.atmosphere.coordinator.fleet.AgentFleet")
+                && classPresent("org.atmosphere.ai.approval.ApprovalRegistry");
     }
 
     private static boolean classPresent(String className) {

@@ -27,8 +27,11 @@ import java.util.Objects;
  * depth — into {@code sinkParam} of {@code sinkTool}.</p>
  *
  * @param name       short identifier for diagnostics; non-blank.
- * @param sourceTool name of the tool whose return value is tainted.
- * @param sinkTool   name of the tool whose parameter is the forbidden sink.
+ * @param sourceTool name of the tool whose return value is tainted; a
+ *                   delegate's {@code agent.skill}, or {@code agent.*} for
+ *                   every delegate of the agent ({@link CallNames}).
+ * @param sinkTool   name of the tool whose parameter is the forbidden sink;
+ *                   named like {@code sourceTool}.
  * @param sinkParam  name of the parameter on {@code sinkTool} that data
  *                   from {@code sourceTool} must not reach.
  */

@@ -101,6 +101,7 @@ public class QuarkusAtmosphereServlet extends AtmosphereServlet {
         AtmosphereBootstrap.initFramework(framework(), () -> {
             AtmosphereBootstrap.bridgeAiKnobs(framework());
             AtmosphereBootstrap.bridgeAiCostGuardrail(framework());
+            AtmosphereBootstrap.bridgePlanPolicy(framework());
             super.init(sc);
         });
 

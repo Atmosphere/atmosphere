@@ -877,6 +877,33 @@ out=$(cd "$tmp_dir" && PATH="$git_stub_dir:$PATH" ATMOSPHERE_SOURCE_REF=some-bra
 assert_contains "$(cat "$GIT_STUB_LOG")" "--branch some-branch" \
     "ATMOSPHERE_SOURCE_REF overrides the ref"
 
+# The clone is blobless, so `git sparse-checkout set` is the step that fetches
+# the sample's files. A failure there used to end `new` with git's exit status
+# 128 and no message at all; it must be retried once, then reported.
+sparse_stub_dir="$tmp_dir/gitstub-sparse"
+mkdir -p "$sparse_stub_dir"
+cat > "$sparse_stub_dir/git" <<'GITSTUBEOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$GIT_STUB_LOG"
+case "$1" in
+    clone) for last in "$@"; do :; done; mkdir -p "$last"; exit 0 ;;
+    sparse-checkout) echo "fatal: unable to access 'https://github.com/': stub network failure" >&2; exit 128 ;;
+esac
+exit 0
+GITSTUBEOF
+chmod +x "$sparse_stub_dir/git"
+
+: > "$GIT_STUB_LOG"
+out=$(cd "$tmp_dir" && PATH="$sparse_stub_dir:$PATH" ATMOSPHERE_VERSION_OVERRIDE= ATMOSPHERE_SOURCE_REF= \
+        "$CLI" new sparseprobe --template chat 2>&1) && ec=0 || ec=$?
+assert_exit_code "$ec" 1 "new reports a failed sample fetch instead of exiting 128 silently"
+assert_contains "$out" "Could not fetch sample" "sample fetch failure is reported"
+assert_contains "$out" "stub network failure" "the report carries git's own error"
+assert_exit_code "$(grep -c '^sparse-checkout set' "$GIT_STUB_LOG")" 2 \
+    "the sample fetch is retried once before failing"
+[ -e "$tmp_dir/sparseprobe" ] && ec=0 || ec=1
+assert_exit_code "$ec" 1 "a failed fetch leaves no project directory"
+
 unset GIT_STUB_LOG
 
 printf "\n"

@@ -57,6 +57,15 @@ public class CoreNativeImageMetadataProvider implements NativeImageMetadataProvi
     }
 
     @Override
+    public Collection<String> serviceInterfaces() {
+        return List.of(
+                "org.atmosphere.inject.Injectable",
+                "org.atmosphere.inject.CDIProducer",
+                "org.atmosphere.nativeimage.NativeImageMetadataProvider",
+                "jakarta.websocket.server.ServerEndpointConfig$Configurator");
+    }
+
+    @Override
     public Collection<String> resourcePatterns() {
         return List.of(
                 "META-INF/services/org.atmosphere.inject.Injectable",

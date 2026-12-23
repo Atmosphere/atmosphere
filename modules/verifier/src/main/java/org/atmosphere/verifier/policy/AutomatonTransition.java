@@ -31,7 +31,9 @@ import java.util.Objects;
  *
  * @param fromState origin state name.
  * @param toState   destination state name.
- * @param toolName  the tool whose invocation triggers this transition.
+ * @param toolName  the tool whose invocation triggers this transition; a
+ *                  delegate's {@code agent.skill}, or {@code agent.*} for
+ *                  every delegate of the agent ({@link CallNames}).
  * @param condition optional guard expression; may be {@code null}.
  */
 public record AutomatonTransition(String fromState,

@@ -169,4 +169,32 @@ class ParkAnswerOnReattachedConnectionTest {
         assertEquals(writtenBeforeItLeft, gone.toString(), "nothing is written to the page that went away");
         assertFalse(buffer.follows(second), "the connection's place goes with the run's end");
     }
+
+    @Test
+    void aReattachedConnectionWhoseWokenRunEndsBeforeItsAnswerReturnsIsWrittenTheRunOnce() throws Exception {
+        var alice = node.connection("alice");
+        assertTrue(handler.dispatchPrompt(alice, "order 3"));
+        var id = ParkTestSupport.questionShownTo(node, alice);
+        var runId = parkedRun(alice);
+
+        var followed = new StringWriter();
+        var page = reattached(runId, id, followed);
+        // The woken run streams its text and ends before the answer path goes on.
+        handler.beforeFollowingWokenRun(woken -> {
+            try {
+                DurableEndpointHarness.awaitThat(() -> followed.toString().contains("\"type\":\"complete\""),
+                        "the woken run ends first: " + followed);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+        });
+        assertTrue(handler.dispatchPrompt(page, "/__approval/" + id + "/respond \"ship\""));
+
+        node.awaitRunEnd(runId);
+        var written = followed.toString();
+        assertEquals(1, occurrences(written, "\"data\":\"before \""), "the backlog once: " + written);
+        assertEquals(1, occurrences(written, "ended Given"), "the woken run's text once: " + written);
+        assertEquals(1, occurrences(written, "\"type\":\"complete\""), "the run's end once: " + written);
+    }
 }

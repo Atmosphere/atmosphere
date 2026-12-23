@@ -176,7 +176,15 @@ public class AtmosphereConsoleInfoEndpoint {
         // management.endpoints.web.exposure.include is health-only, so the bean
         // exists while /actuator/metrics 404s. Advertising off the bean would
         // point the console at a dead URL (Runtime Truth — Invariant #5).
-        var metricsPath = detectMetricsPath();
+        // The tab shows the atmosphere.* meters, so an exposed endpoint is not
+        // enough either: the AtmosphereMetrics bean exists only once
+        // AtmosphereMetrics.install bound the connection, broadcaster and
+        // message meters to this context's registry. Without it (no registry
+        // when its auto-configuration was evaluated, or that auto-configuration
+        // excluded) the endpoint serves none of them.
+        var exposedMetricsPath = detectMetricsPath();
+        var metricsPath = hasBean("org.atmosphere.metrics.AtmosphereMetrics")
+                ? exposedMetricsPath : null;
         result.put("hasMetrics", metricsPath != null);
         if (metricsPath != null) {
             result.put("metricsFormat", "actuator");

@@ -24,6 +24,8 @@ import org.atmosphere.ai.tool.ToolDefinition;
 import org.atmosphere.ai.tool.ToolRegistry;
 import org.atmosphere.ai.tool.ToolResult;
 import org.atmosphere.verifier.PlanAndVerify;
+import org.atmosphere.verifier.ast.FanOutNode;
+import org.atmosphere.verifier.ast.Workflow;
 import org.atmosphere.verifier.checks.AllowlistVerifier;
 import org.atmosphere.verifier.checks.WellFormednessVerifier;
 import org.atmosphere.verifier.policy.Policy;
@@ -132,6 +134,74 @@ class VerifierControllerTest {
         assertTrue(result.containsKey("env"), "check must return the executed environment");
         assertTrue(executed.containsKey("fetch_emails") && executed.containsKey("summarize"),
                 () -> "check must execute the verified plan's tools: " + executed.keySet());
+    }
+
+    @Test
+    void renderWorkflowRendersEveryStepKindRecursively() {
+        Workflow plan = Workflow.of("assess")
+                .call("fetch_emails", Map.of("filter", Map.of("from", Workflow.ref("input.sender"))), "emails")
+                .fanOut("research", FanOutNode.Rule.atLeast(1).within(Duration.ofSeconds(30)),
+                        Workflow.branch("market", "analyze", Map.of("c", Workflow.ref("input.company")), "market"))
+                .delegate("risk", "score", Map.of("findings", List.of(Workflow.ref("research.market"))),
+                        "risk", null)
+                .when("risk.score >= 80",
+                        then -> then.approve("Proceed?", Duration.ofMinutes(10), "alice"))
+                .build();
+
+        Map<String, Object> rendered = VerifierController.renderWorkflow(plan);
+
+        assertEquals("assess", rendered.get("goal"));
+        var steps = (List<?>) rendered.get("steps");
+        assertEquals(4, steps.size());
+
+        var tool = (Map<?, ?>) steps.get(0);
+        assertEquals("tool", tool.get("kind"));
+        assertEquals("fetch_emails", tool.get("tool"));
+        assertEquals(Map.of("filter", Map.of("from", "@input.sender")), tool.get("arguments"));
+        assertEquals("emails", tool.get("binding"));
+
+        var fanOut = (Map<?, ?>) steps.get(1);
+        assertEquals("fanOut", fanOut.get("kind"));
+        assertEquals("research", fanOut.get("binding"));
+        assertEquals(Map.of("kind", "atLeast", "n", 1, "deadlineMillis", 30_000L), fanOut.get("gather"));
+        assertEquals(List.of(Map.of("tool", "market.analyze", "agent", "market", "skill", "analyze",
+                "arguments", Map.of("c", "@input.company"), "binding", "market")), fanOut.get("branches"));
+
+        var delegate = (Map<?, ?>) steps.get(2);
+        assertEquals("delegate", delegate.get("kind"));
+        assertEquals("risk.score", delegate.get("tool"));
+        assertEquals(Map.of("findings", List.of("@research.market")), delegate.get("arguments"));
+
+        var conditional = (Map<?, ?>) steps.get(3);
+        assertEquals("conditional", conditional.get("kind"));
+        assertEquals("risk.score >= 80", conditional.get("predicate"));
+        assertEquals(List.of(), conditional.get("else"));
+        var gate = (Map<?, ?>) ((List<?>) conditional.get("then")).get(0);
+        assertEquals("gate", gate.get("kind"));
+        assertEquals("Proceed?", gate.get("prompt"));
+        assertEquals(600_000L, gate.get("timeoutMillis"));
+        assertEquals(List.of("alice"), gate.get("reviewers"));
+    }
+
+    /**
+     * A literal string that starts with {@code @} renders escaped, so it never
+     * reads as a reference; a deadline keeps its milliseconds.
+     */
+    @Test
+    void renderWorkflowEscapesAtLiteralsAndKeepsSubSecondDeadlines() {
+        Workflow plan = Workflow.of("g")
+                .delegate("mailer", "send", Map.of("to", "@alice", "nested", List.of(Map.of("cc", "@bob")),
+                        "ref", Workflow.ref("input.to")), "sent")
+                .fanOut("quick", FanOutNode.Rule.first().within(Duration.ofMillis(1500)),
+                        Workflow.branch("a", "go", Map.of(), "k"))
+                .build();
+
+        var steps = (List<?>) VerifierController.renderWorkflow(plan).get("steps");
+        var delegate = (Map<?, ?>) steps.get(0);
+        assertEquals(Map.of("to", "@@alice", "nested", List.of(Map.of("cc", "@@bob")), "ref", "@input.to"),
+                delegate.get("arguments"));
+        var fanOut = (Map<?, ?>) steps.get(1);
+        assertEquals(Map.of("kind", "first", "deadlineMillis", 1500L), fanOut.get("gather"));
     }
 
     // ── fixtures ────────────────────────────────────────────────────────

@@ -162,6 +162,7 @@ export class WebSocketTransport<T = unknown> extends BaseTransport<T> {
   }
 
   private handleMessage(event: MessageEvent): void {
+    this.noteFrameReceived();
     // Binary messages pass through directly
     if (event.data instanceof ArrayBuffer) {
       const response: AtmosphereResponse<T> = {

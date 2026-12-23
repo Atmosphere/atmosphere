@@ -30,8 +30,19 @@ import org.springframework.context.annotation.Bean;
  *
  * <p>Publishes gauges, counters and timers under the {@code atmosphere.*} namespace.
  * See {@link AtmosphereMetrics} for the full list of metrics.</p>
+ *
+ * <p>Ordered after Boot's registry-creating auto-configurations: the
+ * {@code @ConditionalOnBean(MeterRegistry.class)} below is evaluated when this
+ * class is processed, so running ahead of them sees no registry and silently
+ * skips every {@code atmosphere.*} meter. {@code CompositeMeterRegistryAutoConfiguration}
+ * is the anchor: every export auto-configuration (OTLP, Prometheus, simple, …)
+ * declares itself before it. Named as strings because the actuator is an
+ * optional dependency.</p>
  */
-@AutoConfiguration(after = AtmosphereAutoConfiguration.class)
+@AutoConfiguration(after = AtmosphereAutoConfiguration.class, afterName = {
+        "org.springframework.boot.micrometer.metrics.autoconfigure.MetricsAutoConfiguration",
+        "org.springframework.boot.micrometer.metrics.autoconfigure.export.simple.SimpleMetricsExportAutoConfiguration",
+        "org.springframework.boot.micrometer.metrics.autoconfigure.CompositeMeterRegistryAutoConfiguration"})
 @ConditionalOnClass({MeterRegistry.class, AtmosphereMetrics.class})
 @ConditionalOnBean({AtmosphereFramework.class, MeterRegistry.class})
 public class AtmosphereMetricsAutoConfiguration {

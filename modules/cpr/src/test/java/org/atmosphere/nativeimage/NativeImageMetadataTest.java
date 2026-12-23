@@ -70,6 +70,20 @@ class NativeImageMetadataTest {
     }
 
     @Test
+    void serviceInterfacesSurviveTheMerge() {
+        var interfaces = NativeImageMetadata.collect().serviceInterfaces();
+
+        assertTrue(interfaces.contains("org.atmosphere.inject.Injectable"),
+                "the Quarkus build step registers ServiceLoader providers only for the "
+                        + "interfaces merged here; one lost at this seam has no providers in "
+                        + "a Quarkus native image: " + interfaces);
+        assertTrue(interfaces.contains("jakarta.websocket.server.ServerEndpointConfig$Configurator"),
+                "a nested interface is declared by its binary name: " + interfaces);
+        assertEquals(interfaces.size(), interfaces.stream().distinct().count(),
+                "interfaces are de-duplicated across providers: " + interfaces);
+    }
+
+    @Test
     void serviceLoaderFilesAreDeclaredAsResources() {
         var patterns = NativeImageMetadata.collect().resourcePatterns();
 

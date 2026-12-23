@@ -24,7 +24,13 @@ import java.util.Objects;
  * mechanism that keeps attacker-controlled data out of the LLM's
  * decision-making path.
  *
- * @param ref the binding name; non-null and non-blank.
+ * <p>The reference may be a path into the binding,
+ * {@code head(.name | [index])*} (see {@link SymRefPath}): {@code risk.score}
+ * reads the {@code score} field of the {@code risk} binding, parsing it
+ * first when it is JSON text. The head {@link Workflow#INPUT_BINDING input}
+ * names the caller's input.</p>
+ *
+ * @param ref the binding name or a path into it; non-null and non-blank.
  */
 public record SymRef(String ref) {
     public SymRef {

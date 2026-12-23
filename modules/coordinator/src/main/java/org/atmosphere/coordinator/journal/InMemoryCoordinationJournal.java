@@ -164,6 +164,8 @@ public final class InMemoryCoordinationJournal implements CoordinationJournal {
             case CoordinationEvent.CoordinationStarted ignored -> false;
             case CoordinationEvent.CoordinationCompleted ignored -> false;
             case CoordinationEvent.ForkCreated ignored -> false;
+            case CoordinationEvent.StepEntered ignored -> false;
+            case CoordinationEvent.StepSettled ignored -> false;
         };
     }
 }

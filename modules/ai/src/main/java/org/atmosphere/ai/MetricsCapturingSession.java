@@ -23,6 +23,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * A {@link StreamingSession} decorator that captures timing and streaming text usage
@@ -33,6 +34,17 @@ import java.util.Map;
  * {@code DispatchDecorators}), so it is also where the cost and tool-call
  * meters are fed — putting them anywhere else would recreate the
  * one-mode-only observability drift (Mode Parity, Invariant #7).</p>
+ *
+ * <p>When the dispatch writes to an {@code @Prompt} turn that a
+ * {@link TracingCapturingSession} already meters, the prompt count, the
+ * latency timers, the streaming text count and the error belong to that
+ * session, which sees the whole turn; this layer then records only the token,
+ * cost and tool-call meters, so a turn is counted once. Otherwise it records
+ * them itself, once: the first terminal call ends the dispatch for the
+ * meters. A terminal is recorded once the sessions under this layer took it,
+ * as one of them may turn it into the call's cancelled terminal, which it
+ * then reports here through {@link #cancelled}; the latency still ends when
+ * the terminal reached this layer.</p>
  */
 class MetricsCapturingSession extends DelegatingStreamingSession {
 
@@ -64,17 +76,33 @@ class MetricsCapturingSession extends DelegatingStreamingSession {
     private volatile Instant firstStreamingTextTime;
     private int promptStreamingTexts;
     private int completionStreamingTexts;
+    /** Whether a {@link TracingCapturingSession} under this layer meters the turn. */
+    private final boolean turnMeteredBelow;
+    /** Set by the first terminal call, so the dispatch's end is recorded once. */
+    private final AtomicBoolean ended = new AtomicBoolean();
 
     MetricsCapturingSession(StreamingSession delegate, AiMetrics metrics, String model) {
         this(delegate, metrics, model, null);
     }
 
     MetricsCapturingSession(StreamingSession delegate, AiMetrics metrics, String model, String providerName) {
+        this(delegate, metrics, model, providerName, false);
+    }
+
+    /**
+     * @param turnMeteredBelow whether a {@link TracingCapturingSession} under
+     *                         {@code delegate} meters the turn: the prompt
+     *                         count, latency, streaming text count and error
+     *                         are then left to it
+     */
+    MetricsCapturingSession(StreamingSession delegate, AiMetrics metrics, String model, String providerName,
+                            boolean turnMeteredBelow) {
         super(delegate);
         this.metrics = metrics;
         this.model = model != null ? model : "unknown";
         this.providerName = providerName;
         this.startTime = Instant.now();
+        this.turnMeteredBelow = turnMeteredBelow;
     }
 
     @Override
@@ -165,20 +193,50 @@ class MetricsCapturingSession extends DelegatingStreamingSession {
 
     @Override
     public void complete() {
-        recordMetrics();
-        delegate.complete();
+        var end = Instant.now();
+        try {
+            delegate.complete();
+        } finally {
+            recordMetrics(end);
+        }
     }
 
     @Override
     public void complete(String summary) {
-        recordMetrics();
-        delegate.complete(summary);
+        var end = Instant.now();
+        try {
+            delegate.complete(summary);
+        } finally {
+            recordMetrics(end);
+        }
     }
 
     @Override
     public void error(Throwable t) {
-        metrics.recordError(model, classifyError(t));
-        delegate.error(t);
+        try {
+            delegate.error(t);
+        } finally {
+            if (!turnMeteredBelow && ended.compareAndSet(false, true)) {
+                metrics.recordError(model, classifyError(t));
+            }
+        }
+    }
+
+    /**
+     * End the dispatch on the meters as cancelled: one error of the cancel's
+     * type, as the {@code @Prompt} turn's cancelled terminal counts, unless a
+     * terminal already ended it. Called by the session under this layer that
+     * writes the call's cancelled terminal, as it writes it: on the
+     * {@code complete} or error of the runtime it turns into that terminal,
+     * which this layer forwarded and records only once forwarded, or on its
+     * own when the runtime sent none. Nothing is written to the session.
+     *
+     * @param reason why the call was cut short
+     */
+    void cancelled(RunCancelledException.Reason reason) {
+        if (!turnMeteredBelow && ended.compareAndSet(false, true)) {
+            metrics.recordError(model, classifyError(new RunCancelledException(reason)));
+        }
     }
 
     @Override
@@ -228,8 +286,11 @@ class MetricsCapturingSession extends DelegatingStreamingSession {
         metrics.recordToolCall(model, toolName, duration, success);
     }
 
-    private void recordMetrics() {
-        var now = Instant.now();
+    /** @param now when the terminal reached this layer, before it was forwarded */
+    private void recordMetrics(Instant now) {
+        if (turnMeteredBelow || !ended.compareAndSet(false, true)) {
+            return;
+        }
         var ttft = firstStreamingTextTime != null
                 ? Duration.between(startTime, firstStreamingTextTime)
                 : Duration.between(startTime, now);

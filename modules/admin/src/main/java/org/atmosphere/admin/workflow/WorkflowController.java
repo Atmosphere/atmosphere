@@ -21,6 +21,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.List;
+import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Optional;
 
 /**
@@ -44,7 +46,18 @@ import java.util.Optional;
  *   <li>{@code GET    /api/admin/workflow/{id}}   → {@link #get(String)}</li>
  *   <li>{@code POST   /api/admin/workflow}        → {@link #save(WorkflowManifest, String)}</li>
  *   <li>{@code DELETE /api/admin/workflow/{id}}   → {@link #delete(String, String)}</li>
+ *   <li>{@code POST   /api/admin/workflow/{id}/run} → {@link #run(String, String, Map, String)}</li>
+ *   <li>{@code GET    /api/admin/workflow/approvals} → {@link #pendingApprovals()}</li>
+ *   <li>{@code POST   /api/admin/workflow/approvals/{approvalId}} → {@link #resolveApproval}</li>
+ *   <li>{@code GET    /api/admin/workflow/plans}  → {@link #orchestrations()}</li>
+ *   <li>{@code GET    /api/admin/workflow/plans/{coordinator}/{name}/verify} → {@link #verifyPlan}</li>
+ *   <li>{@code POST   /api/admin/workflow/verify} → {@link #verify(WorkflowManifest, String, String)}</li>
  * </ul>
+ *
+ * <p>Runs go through the wired {@link WorkflowEngine}. Under the plan engine
+ * (the default) a manifest the plan IR cannot express is refused on save and
+ * on run with a {@link ManifestCodecException}, an
+ * {@link IllegalArgumentException} the HTTP layers answer with {@code 400}.</p>
  */
 public final class WorkflowController {
 
@@ -53,7 +66,7 @@ public final class WorkflowController {
     private final WorkflowStore store;
     private final ControlAuthorizer authorizer;
     private final ControlAuditLog auditLog;
-    private final WorkflowRunner runner;
+    private final WorkflowEngine engine;
 
     public WorkflowController(WorkflowStore store, ControlAuthorizer authorizer,
                               ControlAuditLog auditLog) {
@@ -61,21 +74,21 @@ public final class WorkflowController {
     }
 
     /**
-     * @param runner the execution engine behind {@link #run}; when
+     * @param engine the execution engine behind {@link #run}; when
      *               {@code null} the run surface reports itself unavailable
      *               loudly instead of pretending manifests execute
      */
     public WorkflowController(WorkflowStore store, ControlAuthorizer authorizer,
-                              ControlAuditLog auditLog, WorkflowRunner runner) {
+                              ControlAuditLog auditLog, WorkflowEngine engine) {
         this.store = store != null ? store : new InMemoryWorkflowStore();
         this.authorizer = authorizer != null ? authorizer : ControlAuthorizer.DENY_ALL;
         this.auditLog = auditLog;
-        this.runner = runner;
+        this.engine = engine;
     }
 
     /** The execution engine, or {@code null} when this deployment wired none. */
-    public WorkflowRunner runner() {
-        return runner;
+    public WorkflowEngine engine() {
+        return engine;
     }
 
     /** Read-only list. No authorization check — the read surface mirrors {@code FlowController}. */
@@ -96,6 +109,9 @@ public final class WorkflowController {
      *
      * @throws SecurityException if the principal lacks
      *         {@code workflow.write} authorization
+     * @throws ManifestCodecException when the wired engine cannot run the
+     *         manifest (the plan engine and a manifest the plan IR cannot
+     *         express); nothing is stored
      */
     public WorkflowManifest save(WorkflowManifest manifest, String principal) {
         if (!authorizer.authorize("workflow.write", manifest.id(), principal)) {
@@ -103,6 +119,9 @@ public final class WorkflowController {
             throw new SecurityException(
                     "principal " + principal + " is not authorized to write workflow "
                             + manifest.id());
+        }
+        if (engine != null) {
+            engine.check(manifest);
         }
         var saved = store.save(manifest);
         record("workflow.write", saved.id(), principal,
@@ -128,43 +147,42 @@ public final class WorkflowController {
     }
 
     /**
-     * Execute a saved workflow through the wired {@link WorkflowRunner}.
+     * Execute a saved workflow through the wired {@link WorkflowEngine}.
      * Blocks the calling (virtual) thread until the run reaches its
      * terminal state — including any approval gates the manifest parks on.
      *
      * @param id              the workflow to run
      * @param coordinatorName the coordinator fleet to dispatch against; when
-     *                        {@code null} the runner's single registered
+     *                        {@code null} the engine's single registered
      *                        fleet is used
      * @param input           run input; {@code input.get("input")} seeds the
      *                        root nodes
      * @return the completed run record
      * @throws SecurityException        if the principal lacks {@code workflow.run}
      * @throws java.util.NoSuchElementException if the workflow id is unknown
-     * @throws IllegalStateException    if no runner is wired
-     * @throws IllegalArgumentException if the coordinator cannot be resolved
+     * @throws IllegalStateException    if no engine is wired
+     * @throws IllegalArgumentException if the coordinator cannot be resolved,
+     *         or the engine cannot run the manifest ({@link ManifestCodecException})
      */
     public WorkflowRun run(String id, String coordinatorName,
-                           java.util.Map<String, Object> input, String principal) {
+                           Map<String, Object> input, String principal) {
         if (!authorizer.authorize("workflow.run", id, principal)) {
             logger.warn("workflow.run denied: principal={} workflow={}", principal, id);
             throw new SecurityException(
                     "principal " + principal + " is not authorized to run workflow " + id);
         }
-        if (runner == null) {
-            throw new IllegalStateException("no WorkflowRunner wired — workflow execution "
-                    + "is unavailable in this deployment");
-        }
+        var active = requireEngine();
         var manifest = store.findById(id).orElseThrow(() ->
-                new java.util.NoSuchElementException("no workflow: " + id));
+                new NoSuchElementException("no workflow: " + id));
+        active.check(manifest);
         var coordinator = coordinatorName != null && !coordinatorName.isBlank()
                 ? coordinatorName
-                : runner.defaultCoordinator();
+                : active.defaultCoordinator();
         if (coordinator == null) {
             throw new IllegalArgumentException(
                     "coordinator must be specified — zero or multiple fleets are registered");
         }
-        var run = runner.run(manifest, coordinator, input);
+        var run = active.run(manifest, coordinator, input);
         record("workflow.run", id, principal,
                 "workflow executed (run=" + run.runId() + " coordinator=" + coordinator
                         + " status=" + run.status() + ")");
@@ -175,7 +193,7 @@ public final class WorkflowController {
      * Resolve an approval gate a running workflow is parked on.
      *
      * @throws SecurityException if the principal lacks {@code workflow.approve}
-     * @throws IllegalStateException if no runner is wired
+     * @throws IllegalStateException if no engine is wired
      */
     public boolean resolveApproval(String approvalId, boolean approve, String principal) {
         if (!authorizer.authorize("workflow.approve", approvalId, principal)) {
@@ -183,14 +201,75 @@ public final class WorkflowController {
             throw new SecurityException(
                     "principal " + principal + " is not authorized to resolve approval " + approvalId);
         }
-        if (runner == null) {
-            throw new IllegalStateException("no WorkflowRunner wired — workflow execution "
-                    + "is unavailable in this deployment");
-        }
-        var resolved = runner.resolveApproval(approvalId, approve);
+        var resolved = requireEngine().resolveApproval(approvalId, approve);
         record("workflow.approve", approvalId, principal,
                 (approve ? "approved" : "denied") + " (resolved=" + resolved + ")");
         return resolved;
+    }
+
+    /**
+     * Approval gates a run is waiting on. Read-only, like {@link #list()}.
+     *
+     * @throws IllegalStateException if no engine is wired
+     */
+    public List<org.atmosphere.ai.approval.PendingApproval> pendingApprovals() {
+        return requireEngine().pendingApprovals();
+    }
+
+    /**
+     * The plans the application's coordinators declared with
+     * {@code @Orchestration}, verified when each registered. Read-only, like
+     * {@link #list()}.
+     *
+     * @throws IllegalStateException if no engine is wired
+     */
+    public List<OrchestrationPlan> orchestrations() {
+        return requireEngine().orchestrations();
+    }
+
+    /**
+     * Run the plan verifier over the plan {@code coordinatorName} declared
+     * under {@code planName}, without running it. Read-only, like
+     * {@link #list()}.
+     *
+     * @return the findings, or empty for an unknown coordinator or plan
+     * @throws IllegalStateException if no engine is wired
+     */
+    public Optional<PlanVerification> verifyPlan(String coordinatorName, String planName) {
+        return requireEngine().verifyPlan(coordinatorName, planName);
+    }
+
+    /**
+     * Run the plan verifier over {@code manifest} translated to the plan IR,
+     * against a coordinator's fleet and plan policy, without saving or running
+     * it. It reads a caller-supplied manifest, so it is authorized as
+     * authoring: {@code workflow.write} on the manifest id.
+     *
+     * @param coordinatorName the coordinator, or {@code null} for the single
+     *                        registered one
+     * @return the findings; a manifest the plan IR cannot express is one
+     *         finding naming the node
+     * @throws SecurityException        if the principal lacks {@code workflow.write}
+     * @throws IllegalStateException    if no engine is wired
+     * @throws IllegalArgumentException if the coordinator cannot be resolved,
+     *         or for a manifest of more than {@link WorkflowRunner#MAX_NODES}
+     *         nodes, which is not verified
+     */
+    public PlanVerification verify(WorkflowManifest manifest, String coordinatorName, String principal) {
+        if (!authorizer.authorize("workflow.write", manifest.id(), principal)) {
+            logger.warn("workflow.write (verify) denied: principal={} workflow={}", principal, manifest.id());
+            throw new SecurityException(
+                    "principal " + principal + " is not authorized to verify workflow " + manifest.id());
+        }
+        return requireEngine().verify(manifest, coordinatorName);
+    }
+
+    private WorkflowEngine requireEngine() {
+        if (engine == null) {
+            throw new IllegalStateException("no WorkflowEngine wired — workflow execution "
+                    + "is unavailable in this deployment");
+        }
+        return engine;
     }
 
     private void record(String action, String target, String principal, String detail) {

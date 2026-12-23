@@ -523,9 +523,12 @@ public class AdminResource {
     @Path("/workflow")
     public Response saveWorkflow(@Context SecurityContext sec,
                                  org.atmosphere.admin.workflow.WorkflowManifest manifest) {
-        var denied = guardWrite(sec, "workflow.write", manifest.id());
+        var denied = guardWrite(sec, "workflow.write", manifest != null ? manifest.id() : null);
         if (denied != null) {
             return denied;
+        }
+        if (manifest == null) {
+            return Response.status(400).entity(Map.of("error", "a workflow manifest body is required")).build();
         }
         var controller = workflowController();
         if (controller == null) {
@@ -612,11 +615,11 @@ public class AdminResource {
     @Path("/workflow/approvals")
     public Response listWorkflowApprovals() {
         var controller = workflowController();
-        if (controller == null || controller.runner() == null) {
+        if (controller == null || controller.engine() == null) {
             return Response.status(503).entity(Map.of(
-                    "error", "Workflow runner not wired")).build();
+                    "error", "Workflow engine not wired")).build();
         }
-        return Response.ok(controller.runner().pendingApprovals()).build();
+        return Response.ok(controller.pendingApprovals()).build();
     }
 
     /** Resolve a parked approval gate: body {@code {"approve": true|false}}. */
@@ -645,6 +648,74 @@ public class AdminResource {
             return Response.ok(Map.of("approvalId", approvalId, "approved", approve)).build();
         } catch (IllegalStateException ise) {
             return Response.status(503).entity(Map.of("error", ise.getMessage())).build();
+        } catch (SecurityException se) {
+            return Response.status(403).entity(Map.of("error", se.getMessage())).build();
+        }
+    }
+
+    /**
+     * The plans the application's coordinators declared with
+     * {@code @Orchestration}, verified when each registered. Read-only: the
+     * admin read gate applies.
+     */
+    @GET
+    @Path("/workflow/plans")
+    public Response listOrchestrationPlans() {
+        var controller = workflowController();
+        if (controller == null || controller.engine() == null) {
+            return Response.status(503).entity(Map.of(
+                    "error", "Workflow engine not wired")).build();
+        }
+        return Response.ok(controller.orchestrations()).build();
+    }
+
+    /**
+     * Run the plan verifier over a declared {@code @Orchestration} plan
+     * without running it. Read-only: the admin read gate applies.
+     */
+    @GET
+    @Path("/workflow/plans/{coordinator}/{name}/verify")
+    public Response verifyOrchestrationPlan(@PathParam("coordinator") String coordinator,
+                                            @PathParam("name") String name) {
+        var controller = workflowController();
+        if (controller == null || controller.engine() == null) {
+            return Response.status(503).entity(Map.of(
+                    "error", "Workflow engine not wired")).build();
+        }
+        return controller.verifyPlan(coordinator, name)
+                .map(verification -> Response.ok(verification).build())
+                .orElseGet(() -> Response.status(404).entity(Map.of(
+                        "error", "No plan '" + name + "' on coordinator '" + coordinator + "'")).build());
+    }
+
+    /**
+     * Run the plan verifier over a posted manifest, translated to the plan
+     * IR, without saving or running it. It reads caller-supplied content, so
+     * it is guarded like authoring: {@code workflow.write}.
+     */
+    @POST
+    @Path("/workflow/verify")
+    public Response verifyWorkflow(@Context SecurityContext sec,
+                                   @QueryParam("coordinator") String coordinator,
+                                   org.atmosphere.admin.workflow.WorkflowManifest manifest) {
+        var denied = guardWrite(sec, "workflow.write", manifest != null ? manifest.id() : null);
+        if (denied != null) {
+            return denied;
+        }
+        if (manifest == null) {
+            return Response.status(400).entity(Map.of("error", "a workflow manifest body is required")).build();
+        }
+        var controller = workflowController();
+        if (controller == null) {
+            return Response.status(503).entity(Map.of(
+                    "error", "Workflow controller not wired")).build();
+        }
+        try {
+            return Response.ok(controller.verify(manifest, coordinator, resolvePrincipalName(sec))).build();
+        } catch (IllegalStateException ise) {
+            return Response.status(503).entity(Map.of("error", ise.getMessage())).build();
+        } catch (IllegalArgumentException iae) {
+            return Response.status(400).entity(Map.of("error", iae.getMessage())).build();
         } catch (SecurityException se) {
             return Response.status(403).entity(Map.of("error", se.getMessage())).build();
         }

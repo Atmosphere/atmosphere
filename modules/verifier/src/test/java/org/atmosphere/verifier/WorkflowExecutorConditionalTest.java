@@ -82,6 +82,7 @@ class WorkflowExecutorConditionalTest {
         WorkflowExecutionException ex = assertThrows(WorkflowExecutionException.class,
                 () -> executor.run(branchOnScore(), Map.of())); // no 'score'
         assertTrue(ex.getMessage().contains("predicate"), () -> ex.getMessage());
-        assertEquals(0, ex.partialEnv().size());
+        // Nothing but the caller's input, bound empty when none is given.
+        assertEquals(Map.of(Workflow.INPUT_BINDING, Map.of()), ex.partialEnv());
     }
 }

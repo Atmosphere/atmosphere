@@ -28,7 +28,9 @@
  *   <li>{@link org.atmosphere.verifier.checks.AllowlistVerifier} — every
  *       {@code ToolCallNode.toolName} appears in
  *       {@code Policy.allowedTools()} <em>and</em> resolves to a registered
- *       {@link org.atmosphere.ai.tool.ToolDefinition}.</li>
+ *       {@link org.atmosphere.ai.tool.ToolDefinition}; every delegate (and
+ *       fan-out branch) {@code agent.skill} is listed as {@code agent.skill}
+ *       or {@code agent.*}.</li>
  *   <li>{@link org.atmosphere.verifier.checks.WellFormednessVerifier} —
  *       every {@link org.atmosphere.verifier.ast.SymRef} resolves to a
  *       binding produced by an earlier step (no forward references, no

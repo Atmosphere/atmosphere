@@ -290,13 +290,11 @@ grant from `ControlAuthorizer`.
 ### Workflow Authoring
 
 `WorkflowManifest` is the JSON authoring/persistence record for a
-workflow — a directed graph of nodes (agent / branch / fan-out /
-approval) connected by edges, intended to be dispatched through
-`@Coordinator` + `AgentFleet`. The manifest format, validation, and
-storage ship today; the runtime that executes a manifest by dispatching
-each node is not yet wired. The admin endpoint lets operators
-list / create / edit / delete workflows from the UI at
-`/atmosphere/admin/workflow.html`:
+workflow — a directed graph of nodes (`agent`, `condition`, `fan-out`,
+`join`, `approval`, `output`) connected by edges, dispatched through the
+`AgentFleet` of a registered `@Coordinator`. Operators list / create /
+edit / delete workflows from the UI at `/atmosphere/admin/workflow.html`,
+and run them and answer their approval gates over HTTP:
 
 ```bash
 curl http://localhost:8080/api/admin/workflow                  # list
@@ -304,17 +302,107 @@ curl http://localhost:8080/api/admin/workflow/{id}             # one
 curl -X POST http://localhost:8080/api/admin/workflow \         # save
      -H 'Content-Type: application/json' -d '{…manifest…}'
 curl -X DELETE http://localhost:8080/api/admin/workflow/{id}    # delete
+curl -X POST 'http://localhost:8080/api/admin/workflow/{id}/run?coordinator=ops' \
+     -H 'Content-Type: application/json' -d '{"input":"…"}'     # run
+curl http://localhost:8080/api/admin/workflow/approvals         # waiting approval gates
+curl -X POST http://localhost:8080/api/admin/workflow/approvals/{approvalId} \
+     -H 'Content-Type: application/json' -d '{"approve":true}'  # answer one
 ```
 
-`POST` and `DELETE` route through `ControlAuthorizer` (`workflow.write`
-/ `workflow.delete`) and emit a `ControlAuditLog` entry. The
-caller-supplied `version` field implements optimistic concurrency —
-the server returns `409` when it does not equal `existing.version + 1`.
+Save, delete, run and answering an approval route through
+`ControlAuthorizer` (`workflow.write`, `workflow.delete`, `workflow.run`,
+`workflow.approve`) and each one that succeeds records a `ControlAuditLog`
+entry. `POST /api/admin/workflow/verify` (below) is authorized as
+`workflow.write` but only reads, so it records no entry when it succeeds;
+a call the HTTP write guard denies is recorded, verify included. The caller-supplied `version` field implements
+optimistic concurrency — the server returns `409` when it does not equal
+`existing.version + 1`.
 
 `WorkflowStore` is the persistence SPI. `InMemoryWorkflowStore` is the
 default (loses state on JVM restart); production deployments register a
 JDBC- / Redis-backed implementation via a Spring `@Bean` (the auto-config
 picks it up via `ObjectProvider<WorkflowStore>`).
+
+#### Workflow engine
+
+`atmosphere.admin.workflow.engine` selects the engine that runs a manifest
+(Spring Boot `application.properties`, Quarkus `application.properties`).
+It is read only when `atmosphere-coordinator` is on the classpath (which
+brings `atmosphere-ai`): without it no engine is wired, workflows are
+authoring only, and both hosts ignore the property.
+
+| Value | Engine |
+|-------|--------|
+| `plan` (default, also when unset) | `PlanWorkflowEngine`: `ManifestCodec.toPlan` translates the manifest into the plan IR (`org.atmosphere.verifier.ast.Workflow`) and `AgentFleet.execute` verifies it against the fleet's roster and plan policy, then runs it |
+| `graph` | `WorkflowRunner`: the graph interpreter, which also runs condition nodes, edge conditions, diamonds and multi-node fan-out branches (it refuses a cycle) |
+
+Any other value fails startup (on Quarkus too, although the admin facade
+is built on first use) with
+`atmosphere.admin.workflow.engine=<value> names no admin workflow engine: use 'plan' (the default) or 'graph'`.
+
+The plan engine runs what the plan IR expresses: a chain of `agent` nodes
+(each a delegate to the agent named by `config.agent`, or by the node id,
+with the skill `config.skill`, default `run`), a `fan-out` of single agent
+nodes into one `join`, `approval` gates (`message`, `timeoutSeconds`, at
+most 30 days) and `output` nodes. It refuses, with no fallback to
+the graph engine, a manifest that has a `condition` node, an edge
+condition (`success`, `failure`, `contains:…`, `default`), a node with more
+than one outgoing edge other than a fan-out, a node with more than one
+incoming edge other than the join of a fan-out, a fan-out branch of more
+than one node, an `agent` or `fan-out` node after a `join` (the plan
+IR hands the next step the fan-out's results as a map, not the joined
+text), more than one entry node, an unknown
+node type, a cycle, or more agent calls (each `agent` node and each fan-out
+branch counting one) than the 256 one plan run dispatches
+(`PlanSupport.MAX_DISPATCHES`; a fleet would stop the run at the call over
+it, after the calls before it ran). Saving such a manifest (`POST /api/admin/workflow`)
+and running it (`POST /api/admin/workflow/{id}/run`) answer `400`:
+
+```
+workflow 'routed' cannot run on the plan engine (atmosphere.admin.workflow.engine=plan, the default): node 'gate': a condition node routes on [contains:spam]; success, failure, contains: and default have no equivalent in the plan IR's condition language. Set atmosphere.admin.workflow.engine=graph to run it on the graph engine.
+```
+
+Save and run answer the same message. Run
+semantics differ from the graph engine where the plan IR does: the steps
+run in order and the first step that fails stops the plan (the nodes
+after it are `SKIPPED`; the graph engine goes on past a failed agent
+node); a fan-out needs every branch; a plan the verifier refuses
+dispatches nothing and the run is `FAILED` with every node `SKIPPED`.
+
+Approval gates on the plan engine are asked through a `HumanDesk` the
+engine owns (at most 1,000 waiting gates); they are listed and answered
+through the same `/api/admin/workflow/approvals` endpoints and JSON. Only
+an approval opens a gate: a denial, its timeout, or the application
+shutting down fails it closed.
+
+`ManifestCodec.toPlan(manifest)` and
+`ManifestCodec.toManifest(id, name, plan, createdBy)` translate between
+the two forms and throw `ManifestCodecException` (`nodeId()`, `reason()`)
+for what the other form cannot state.
+
+#### Orchestration plans and verification
+
+```bash
+curl http://localhost:8080/api/admin/workflow/plans                            # @Orchestration plans
+curl http://localhost:8080/api/admin/workflow/plans/{coordinator}/{name}/verify # verify one
+curl -X POST 'http://localhost:8080/api/admin/workflow/verify?coordinator=ops' \
+     -H 'Content-Type: application/json' -d '{…manifest…}'                    # verify a manifest
+```
+
+`GET /workflow/plans` lists the plans each registered coordinator
+declared with `@Orchestration` (coordinator, name, goal, control flow,
+steps, and why the plan has no manifest form when it has none).
+`GET /workflow/plans/{coordinator}/{name}/verify` runs the plan verifier
+over one of them (`404` when the coordinator declared no such plan).
+`POST /workflow/verify` translates a posted manifest into the plan IR and
+runs the verifier over it against the named coordinator's fleet (the
+only one registered when `coordinator` is omitted); a manifest the IR
+cannot express is reported as a finding, and a manifest of more than 500
+nodes (`WorkflowRunner.MAX_NODES`) answers `400` without being verified. Neither runs nor stores
+anything: the answer is `{"verified", "coordinator", "subject",
+"findings"}`. Both `GET`s are reads under the admin read gate; the `POST`
+reads caller-supplied content and requires `workflow.write`. These
+endpoints answer the same under either engine.
 
 ### Eval Dashboard
 
@@ -432,7 +520,7 @@ When `atmosphere-mcp` is on the classpath, admin operations are registered as MC
 
 When `atmosphere-verifier` is on the classpath, the static plan-and-verify ("Guardians") stack is also exposed read-only: `atmosphere_verifier_summary` (active chain, SMT solver, policy), `atmosphere_verifier_examples`, and `atmosphere_verifier_check` (plan a goal and run every verifier over the resulting plan *without executing it* — status `verified`/`refused` with the per-verifier violations). The mutating verify-then-execute path stays behind the admin write gate.
 
-**Write tools** (opt-in via `atmosphere.admin.mcp-write-tools=true`): `atmosphere_broadcast`, `atmosphere_disconnect_resource`, `atmosphere_destroy_broadcaster`, `atmosphere_cancel_task`. Gated by `ControlAuthorizer` SPI.
+**Write tools** (opt-in via `atmosphere.admin-mcp-write-tools=true`): `atmosphere_broadcast`, `atmosphere_disconnect_resource`, `atmosphere_destroy_broadcaster`, `atmosphere_cancel_task`. Gated by `ControlAuthorizer` SPI.
 
 **Parked-run tools** (registered with the write tools when `atmosphere-ai` is on the classpath, each gated by `ControlAuthorizer` and audit-logged, a denied call included). They act on the application the admin serves. The list shows the runs this node holds; `atmosphere_run_output` reads the replay buffer of a run registered on this node; `atmosphere_cancel_parked_run` also ends a run its journal records parked that no node here holds (one whose node restarted, say), and on a journal shared by several nodes that includes a run another node holds: the cancel records the run ended in the journal, but does not end that node's parked question, its hold of the run or its replay buffer. See *Parked runs* in the AI module's README:
 
@@ -447,7 +535,8 @@ When `atmosphere-verifier` is on the classpath, the static plan-and-verify ("Gua
 ```properties
 atmosphere.admin.enabled=true              # Master kill switch (default: true)
 atmosphere.admin.mcp-tools=true            # Register read MCP tools (default: true)
-atmosphere.admin.mcp-write-tools=false     # Register write MCP tools (default: false)
+atmosphere.admin-mcp-write-tools=false     # Register write MCP tools (default: false)
+atmosphere.admin.workflow.engine=plan      # Workflow engine: plan (default) or graph
 ```
 
 ## Key Components

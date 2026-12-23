@@ -109,6 +109,57 @@ The result is a `Gathered(satisfied, accepted, settled, superseded)` record. Eve
 
 The gather dispatches through the fleet's own `parallelCancellable()`, and `InterceptingAgentFleet` and `JournalingAgentFleet` forward that method to the fleet they wrap. So every branch passes the fleet interceptors (a governance deny is a failed branch, never dispatched), counts against `@Fleet(maxParallel)`, and is journaled: one `CoordinationStarted`, an `AgentDispatched` per branch, then `AgentCompleted`/`AgentFailed`, or `AgentSuperseded` (a child of the branch's `AgentDispatched`) for a cancelled loser. A runtime that ignores the interrupt may finish in the background; its result is discarded. The predicate form of `firstWhere` is Java only; branches are never streamed.
 
+## Verified Plans (`@Orchestration`)
+
+A coordinator can declare a plan instead of writing the dispatch by hand: a `Workflow` (from `atmosphere-verifier`) of delegates, fan-outs, conditionals and human gates. An `@Orchestration` method takes no parameter, may be static or not, and returns the plan; the `@Prompt` method runs it by name.
+
+```java
+@Coordinator(name = "analyst")
+@Fleet({@AgentRef(type = ResearchAgent.class), @AgentRef(type = FinanceAgent.class),
+        @AgentRef(value = "risk", required = false)})
+public class Analyst {
+
+    @Orchestration(name = "assess", controlFlow = ControlFlowMode.BRANCHING)
+    Workflow assess() {
+        return Workflow.of("Assess a company")
+                .delegate("research", "search", Map.of("q", Workflow.ref("input.company")), "findings")
+                .fanOut("views", FanOutNode.Rule.all().within(Duration.ofSeconds(30)),
+                        Workflow.branch("finance", "audit", Map.of("on", Workflow.ref("findings")), "audit"),
+                        Workflow.branch("risk", "score", Map.of("on", Workflow.ref("findings")), "risk"))
+                .when("views.risk.score >= 80",
+                        then -> then.approve("Proceed with a high-risk company?", Duration.ofHours(4)))
+                .build();
+    }
+
+    @Prompt
+    public void onPrompt(String message, AgentFleet fleet, StreamingSession session) {
+        PlanOutcome outcome = fleet.execute("assess", Map.of("company", message), session);
+        session.send(outcome.completed()
+                ? String.valueOf(outcome.bindings().get("views"))
+                : "stopped at " + outcome.failedStep() + ": " + outcome.reason());
+    }
+}
+```
+
+**Startup verification.** When the coordinator registers, each `@Orchestration` method is called once on the coordinator instance and its plan is verified by the `PlanVerifier`s on the class path (`ServiceLoader`; when it finds none, as in a native image built without the verifier module's service file, the verifier module's seven built-in verifiers, logged at INFO) against the application's plan policy when it published one, whose allowlist narrows the roster: a delegate is allowed only when that policy allows `agent.skill` or `agent.*` and the agent is an `@AgentRef` of the fleet (its taint rules, automata, capabilities and numeric invariants apply as they are). With no application policy, the policy allows `agent.*` for every `@AgentRef` of the fleet (an optional agent that is absent included). The plan's control-flow mode is the annotation's `controlFlow` (default `LINEAR_ONLY`, which refuses a conditional), in place of the application policy's. A method that takes a parameter or does not return `Workflow`, a method that throws or returns `null`, two plans of one name, a delegate to an agent outside the roster, a tool call, an empty verifier chain (only when even the built-ins cannot be built), or any violation fails the registration with an `IllegalStateException` that lists every reason, before the coordinator's handler, fleet or plans are registered. The startup log lists each verified plan (`orchestration 'assess' verified (4 steps, BRANCHING, agents: [research, finance, risk])`).
+
+**Running a plan.** `fleet.execute(name, input, session)` runs the plan of that name; it is verified again before anything is dispatched. An unknown name dispatches nothing and returns a not-completed outcome with `failedStep == null`. `fleet.execute(workflow, input, session)` runs a plan built at run time (an LLM-written one, for instance) against the application's policy narrowing the roster (the roster alone when the application published none), and `fleet.execute(workflow, input, session, policy)` against the given policy. The steps run on the fleet the `@Prompt` method received, so its governance interceptors, journal, `maxParallel` permits, turn cancellation and durable steps apply to each dispatch. A fleet already bound to a turn runs the plan on that turn, whatever `session` is given; a fleet bound to none is bound to the turn of `session` with `forTurn` first (its cancellation, its durable run, and the desk bound to it, which never parks the turn). Run it on the `@Prompt` method's fleet for a gate that can park the run. A refused plan is logged at INFO with its reasons.
+
+| Step | Builder | What it does |
+|------|---------|--------------|
+| Delegate | `delegate(agent, skill, args, binding)` | `agent(name).call(skill, args)`; `Workflow.ref("x")` arguments are resolved against the bindings so far (`input.<field>` reads the caller's input). Binds the result text; a failed result, or an agent that is not available, stops the plan. |
+| Fan-out | `fanOut(binding, rule, Workflow.branch(...)...)` | `parallel(Gather, calls)` with the matching rule: `FanOutNode.Rule.all()`, `first()`, `firstWhere(condition)`, `atLeast(n)`, each with an optional `within(Duration)`. Each branch is a single delegate keyed by its own binding. Binds a map of each accepted branch's binding to its text, in branch order; an unsatisfied gather stops the plan. A `firstWhere` condition reads `success`, `text`, `agent`, `skill` and, when the text is JSON, `text.<field>`. |
+| Conditional | `when(predicate, then)` / `when(predicate, then, otherwise)` | Evaluates one comparison (`name OP operand`, `OP` one of `== != <= >= < >`; a dotted name such as `views.risk.score` reads into a map or JSON text) over the bindings and runs one arm. Needs `ControlFlowMode.BRANCHING`. |
+| Human gate | `approve(prompt, timeout, reviewers...)` | Asks the application's `HumanDesk` bound to the turn a yes/no question; only a `true` answer goes on. A refusal, a declined, expired or withdrawn question, or no desk fails the gate closed. |
+
+`PlanOutcome(completed, bindings, failedStep, reason)` holds what the steps bound, in order, up to the step that stopped the plan; `binding(name, Type)` reads a binding as a type (JSON text or a map converted with Jackson), empty when it cannot. A step that fails never throws out of `execute`.
+
+**Durability.** In a durable run, each delegate and fan-out branch is an `AGENT_CALL` step and each plan step is also marked as a `PLAN_STEP` in the run's effect journal. When a run is taken over after a crash, or wakes after a gate parked it, the `@Prompt` body runs again from its start: the plan's committed calls are replayed from the journal instead of being sent again, and only the rest runs live. A gate parks the run only on the desk bound on the `@Prompt` thread (the fleet the method received). A call an earlier drive committed replays even when its agent is no longer available or the turn is cancelled; only a live dispatch fails for those, and a fan-out gathers the same branches on every drive. Each step records `StepEntered` and `StepSettled` in the coordination journal, and each attempt at a step has its own `PLAN_STEP` marker, written after its `StepEntered`; a drive that runs a step again journals only what no earlier drive did (the `StepSettled` of an attempt that parked, both events for a new attempt after a failed one or a crash before the marker).
+
+**The application's plan policy.** Publish a `org.atmosphere.verifier.policy.Policy` under the framework property `CoordinatorProcessor.PLAN_POLICY_PROPERTY` (`org.atmosphere.verifier.policy`) before the coordinators register. The Spring Boot starters (3 and 4) bridge a `Policy` bean: the single (or primary) one, else the one named `orchestrationPolicy`; with several and neither, none is bridged and a warning is logged. The Quarkus extensions (3 and 4) bridge a `Policy` CDI bean the same way (`@Named("orchestrationPolicy")` when there are several). An application policy narrows what a plan may delegate (an agent's skills it does not allow are refused, even for an agent on the roster); with none, plans are verified against the roster alone in the annotation's mode.
+
+**Limits.** At most 256 calls are dispatched per run of a plan, each fan-out branch counting as one; the step that would exceed it stops the plan before dispatching. A fan-out branch is one delegate, not a sub-plan. A condition is a single comparison (no `&&`, `||`, `!`). Tool calls (`ToolCallNode`) are refused on a fleet: `WorkflowExecutor` runs those.
+
 ## Coordination Journal
 
 The journal records the full execution graph of every coordination. It is discovered via `ServiceLoader` — drop `InMemoryCoordinationJournal` (or a custom implementation) into `META-INF/services/org.atmosphere.coordinator.journal.CoordinationJournal` and journaling activates automatically. `fleet.journal()` returns `CoordinationJournal.NOOP` when no journal is registered.
@@ -150,6 +201,8 @@ public void onPrompt(String message, AgentFleet fleet, StreamingSession session)
 | `AgentActivityChanged` | coordinationId, agentName, activityType, detail, timestamp |
 | `CoordinationCompleted` | coordinationId, totalDuration, agentCallCount, timestamp |
 | `ForkCreated` | coordinationId (new), parentCoordinationId, parentEventId, reason, timestamp |
+| `StepEntered` | coordinationId, stepPath, kind (`delegate`, `fan-out`, `conditional`, `human-gate`), timestamp |
+| `StepSettled` | coordinationId, stepPath, outcome (`completed`, `then`/`else`, `approved`, or `failed: ...`), timestamp |
 
 `CoordinationQuery` factory methods: `CoordinationQuery.all()`, `CoordinationQuery.forCoordination(id)`, `CoordinationQuery.forAgent(agentName)`. Null fields in a query are wildcards. Set `limit` to cap result count; `0` means unlimited.
 
@@ -353,6 +406,7 @@ Coordinator 'ceo' registered at /atmosphere/agent/ceo (v1.0.0, fleet: 2 agents, 
   ceo (v1.0.0)
   +-- research        (local, v1.0.0, weight=1, required)  [ResearchAgent]
   +-- finance         (remote, v2.0.0, weight=1, optional)
+  orchestration 'assess' verified (4 steps, BRANCHING, agents: [research, finance])
 ```
 
 Circular fleet dependencies (coordinator A manages coordinator B which manages A) are detected at startup and fail with a clear `IllegalStateException`.
@@ -363,6 +417,8 @@ Circular fleet dependencies (coordinator A manages coordinator B which manages A
 |-------------------|-------------|
 | `@Coordinator` | Marks a class as a coordinator; attributes: `name`, `skillFile`, `description`, `version`, `responseAs` (structured-output type), `responseAsOn` (`ProtocolSurface.A2A` / `AG_UI`: the protocol surfaces that also answer with that type; empty by default, `OPENAI` is refused because a coordinator serves no OpenAI-compatible surface), `journalFormat` (auto-emit journal as tool card), `humanInput` (offers the model the built-in `ask_human` tool, see the `atmosphere-ai` README, *Typed human input*) |
 | `@Fleet` | Declares the set of agents this coordinator manages; `maxParallel` caps simultaneous sub-agent dispatches (default 16) |
+| `@Orchestration` | Declares a verified plan the fleet runs by name (`fleet.execute(name, input, session)`); attributes: `name` (default: the method's name), `controlFlow` (default `LINEAR_ONLY`) |
+| `Orchestrations` | The verified plans of one application: `Orchestrations.of(config).plan(coordinator, name)`, `plans()` |
 | `@AgentRef` | Reference to a single agent by class (`type`) or name (`value`); attributes: `version`, `required`, `weight`, `maxRetries`, `circuitBreaker`, `timeoutMs` |
 | `AgentFleet` | Injected into `@Prompt` methods; provides `agent()`, `agents()`, `available()`, `call()`, `parallel()`, `pipeline()`, `evaluate()`, `journal()` |
 | `AgentProxy` | Proxy to a single agent; exposes `call()`, `callAsync()`, `stream()`, `isAvailable()`, `isLocal()`, `weight()` |
@@ -371,7 +427,7 @@ Circular fleet dependencies (coordinator A manages coordinator B which manages A
 | `DefaultAgentFleet` | Default `AgentFleet` — parallel fan-out on virtual threads, pipeline with abort-on-failure |
 | `CoordinatorProcessor` | `@AtmosphereAnnotation` processor; resolves fleet, wires journal/evaluators, registers protocol bridges |
 | `CoordinationJournal` | SPI for execution journaling; `NOOP` constant when not active |
-| `CoordinationEvent` | Sealed event hierarchy: `CoordinationStarted`, `AgentDispatched`, `AgentCompleted`, `AgentFailed`, `AgentEvaluated`, `CoordinationCompleted` |
+| `CoordinationEvent` | Sealed event hierarchy: `CoordinationStarted`, `AgentDispatched`, `AgentCompleted`, `AgentFailed`, `AgentSuperseded`, `AgentEvaluated`, `AgentHandoff`, `RouteEvaluated`, `CoordinationCompleted`, `AgentActivityChanged`, `CircuitStateChanged`, `CommitmentRecorded`, `ForkCreated`, `StepEntered`, `StepSettled` |
 | `CoordinationQuery` | Record for filtering journal queries; factory methods `all()`, `forCoordination()`, `forAgent()` |
 | `CoordinationJournalInspector` | Hook to filter events before recording; returning `false` discards the event |
 | `InMemoryCoordinationJournal` | Thread-safe in-memory journal (`ConcurrentHashMap` + `CopyOnWriteArrayList`) |

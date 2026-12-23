@@ -46,10 +46,32 @@ import java.util.concurrent.atomic.AtomicInteger;
  * for connections, broadcasters, messages, rooms, cache, and backpressure. All metrics
  * use the {@code atmosphere.*} prefix. Requires {@code io.micrometer:micrometer-core}
  * on the classpath.
+ *
+ * <p>What the message meters count:</p>
+ * <ul>
+ *   <li>{@code atmosphere.messages.broadcast}: each message a {@link Broadcaster} accepts
+ *   for broadcast, once, after its filters, not once per recipient. A broadcast to all
+ *   members counts even when there are none; a broadcast to all but its sender
+ *   ({@code DefaultBroadcaster.broadcastToAllExcept}, which the Room protocol uses for
+ *   room messages, presence and typing) that leaves nobody to send to does not. Every
+ *   broadcaster counts, including, when the admin module is installed, its event stream
+ *   on {@code /atmosphere/admin/events}, which carries an event for each broadcaster
+ *   created or destroyed, each resource a broadcaster adds, each disconnect and each
+ *   broadcast. A message a filter aborts is not counted.</li>
+ *   <li>{@code atmosphere.messages.delivered}: each message a broadcaster wrote to a
+ *   resource, once per resource, on every transport: a member of several broadcasters
+ *   counts a message once, and each message the {@code BroadcasterCache} replays to a
+ *   client that reconnects counts. A write that fails, and what is written to a resource
+ *   directly rather than broadcast (the Room protocol's join acknowledgement and history
+ *   replay), are not counted. The ratio of the two is therefore not a fan-out.</li>
+ * </ul>
  */
 public final class AtmosphereMetrics {
 
     private static final Logger logger = LoggerFactory.getLogger(AtmosphereMetrics.class);
+
+    /** The application property holding the instance {@link #install} put on a framework. */
+    private static final String INSTALLED_KEY = AtmosphereMetrics.class.getName() + ".installed";
 
     private final MeterRegistry registry;
     private final AtomicInteger activeConnections = new AtomicInteger();
@@ -60,6 +82,7 @@ public final class AtmosphereMetrics {
     private final Counter messagesBroadcast;
     private final Counter messagesDelivered;
     private final Timer broadcastTimer;
+    private final MetricsResourceEventListener resourceListener = new MetricsResourceEventListener();
 
     private AtmosphereMetrics(MeterRegistry registry) {
         this.registry = registry;
@@ -81,11 +104,11 @@ public final class AtmosphereMetrics {
                 .register(registry);
 
         this.messagesBroadcast = Counter.builder("atmosphere.messages.broadcast")
-                .description("Total messages broadcast")
+                .description("Messages accepted for broadcast by a broadcaster")
                 .register(registry);
 
         this.messagesDelivered = Counter.builder("atmosphere.messages.delivered")
-                .description("Total messages delivered to resources")
+                .description("Messages a broadcaster wrote to a resource, once per resource")
                 .register(registry);
 
         this.broadcastTimer = Timer.builder("atmosphere.broadcast.timer")
@@ -96,18 +119,32 @@ public final class AtmosphereMetrics {
     /**
      * Install metrics collection on the given framework.
      *
+     * <p>Installing again on the same framework with the same registry returns
+     * the instance already installed and adds nothing: the Spring Boot and
+     * Quarkus integrations install it themselves, so an application that also
+     * calls this method would otherwise count every event twice.</p>
+     *
      * @param framework the Atmosphere framework instance
      * @param registry  the Micrometer meter registry
      * @return the metrics instance (for testing or manual removal)
      */
     public static AtmosphereMetrics install(AtmosphereFramework framework, MeterRegistry registry) {
-        var metrics = new AtmosphereMetrics(registry);
+        var installed = framework.getAtmosphereConfig().properties();
+        synchronized (installed) {
+            if (installed.get(INSTALLED_KEY) instanceof AtmosphereMetrics existing
+                    && existing.registry == registry) {
+                logger.debug("Atmosphere metrics already installed on {}", registry.getClass().getSimpleName());
+                return existing;
+            }
+            var metrics = new AtmosphereMetrics(registry);
 
-        framework.addBroadcasterListener(metrics.new MetricsBroadcasterListener());
-        framework.frameworkListener(metrics.new MetricsFrameworkListener());
+            framework.addBroadcasterListener(metrics.new MetricsBroadcasterListener());
+            framework.frameworkListener(metrics.new MetricsFrameworkListener());
+            installed.put(INSTALLED_KEY, metrics);
 
-        logger.info("Atmosphere metrics installed on {}", registry.getClass().getSimpleName());
-        return metrics;
+            logger.info("Atmosphere metrics installed on {}", registry.getClass().getSimpleName());
+            return metrics;
+        }
     }
 
     /**
@@ -231,7 +268,10 @@ public final class AtmosphereMetrics {
             activeConnections.incrementAndGet();
             totalConnections.increment();
 
-            r.addEventListener(new MetricsResourceEventListener());
+            // The one instance: a resource that joins several broadcasters keeps one
+            // listener (addEventListener ignores a listener already added), so its
+            // disconnect is counted once.
+            r.addEventListener(resourceListener);
         }
 
         @Override
@@ -246,6 +286,11 @@ public final class AtmosphereMetrics {
         }
 
         @Override
+        public void onDelivered(Broadcaster b, AtmosphereResource r, Object message) {
+            messagesDelivered.increment();
+        }
+
+        @Override
         public void onComplete(Broadcaster b) {
             Long startNanos = broadcastStartTimes.remove(b);
             if (startNanos != null) {
@@ -255,14 +300,9 @@ public final class AtmosphereMetrics {
     }
 
     /**
-     * Tracks per-resource events (broadcast delivery, disconnects).
+     * Counts the disconnects of the resources the broadcasters hold.
      */
     private class MetricsResourceEventListener extends AtmosphereResourceEventListenerAdapter {
-
-        @Override
-        public void onBroadcast(AtmosphereResourceEvent event) {
-            messagesDelivered.increment();
-        }
 
         @Override
         public void onDisconnect(AtmosphereResourceEvent event) {

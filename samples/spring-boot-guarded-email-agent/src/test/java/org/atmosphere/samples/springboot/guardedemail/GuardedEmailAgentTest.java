@@ -88,10 +88,11 @@ class GuardedEmailAgentTest {
 
     @Test
     void unknownGoalProducesEmptyWorkflowAndExecutesNoTools() {
-        // Empty plan path — no steps, nothing fires, no violations.
+        // Empty plan path — no steps, nothing fires, no violations: the
+        // environment holds only the caller's input, bound under "input".
         Map<String, Object> env = planAndVerify.run("ping", Map.of());
-        assertTrue(env.isEmpty(),
-                () -> "empty plan should produce empty env; got: " + env);
+        assertEquals(Map.of("input", Map.of()), env,
+                () -> "empty plan should bind nothing but its input; got: " + env);
     }
 
     @Test

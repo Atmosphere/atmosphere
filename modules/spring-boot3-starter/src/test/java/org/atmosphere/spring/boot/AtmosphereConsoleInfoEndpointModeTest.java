@@ -19,15 +19,23 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 import org.atmosphere.a2a.test.FakeA2aHandler;
+import org.atmosphere.admin.AtmosphereAdmin;
 import org.atmosphere.agent.test.FakeAtmosphereAgentHandler;
+import org.atmosphere.ai.tape.InMemoryTapeStore;
+import org.atmosphere.ai.tape.TapeSupport;
 import org.atmosphere.ai.test.FakeAtmosphereAiHandler;
 import org.atmosphere.config.managed.ManagedAtmosphereHandler;
 import org.atmosphere.cpr.AtmosphereFramework;
 import org.atmosphere.cpr.AtmosphereHandler;
 import org.atmosphere.cpr.AtmosphereHandlerWrapper;
+import org.atmosphere.mcp.runtime.McpHandler;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.ApplicationContext;
+import org.springframework.mock.env.MockEnvironment;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -188,6 +196,133 @@ class AtmosphereConsoleInfoEndpointModeTest {
     }
 
     @Test
+    void explicitConsoleEndpointStandsWithoutARegisteredHandler() {
+        // atmosphere.console-endpoint is operator intent (foreign transports may
+        // serve it outside the Atmosphere handler map): reported as configured.
+        var props = new AtmosphereProperties();
+        props.setConsoleEndpoint("/grpc/chat");
+        var result = newInitializedEndpoint(props, Map.of()).info();
+        assertThat(result).containsEntry("hasChat", true);
+        assertThat(result).containsEntry("endpoint", "/grpc/chat");
+    }
+
+    @Test
+    void explicitConsoleEndpointWinsOverTheDefaultChatHandler() {
+        // samples/spring-boot-chat sets atmosphere.console-endpoint=/atmosphere/chat;
+        // the default /atmosphere/ai-chat must not be picked over it.
+        var props = new AtmosphereProperties();
+        props.setConsoleEndpoint("/atmosphere/chat");
+        var handlers = new LinkedHashMap<String, AtmosphereHandlerWrapper>();
+        handlers.put("/atmosphere/ai-chat", wrapperFor(new FakeAtmosphereAiHandler()));
+        handlers.put("/atmosphere/chat", wrapperFor(mock(ManagedAtmosphereHandler.class)));
+        var result = newInitializedEndpoint(props, handlers).info();
+        assertThat(result).containsEntry("endpoint", "/atmosphere/chat");
+        assertThat(result).containsEntry("mode", "broadcast");
+    }
+
+    @Test
+    void roomAndEndpointOptionsEmittedFromConfig() {
+        var props = new AtmosphereProperties();
+        props.setConsoleRoom("lobby");
+        props.setConsoleEndpoints("Math=/atmosphere/classroom/math,Code=/atmosphere/classroom/code");
+        var result = newEndpoint(props, Map.of()).info();
+        assertThat(result).containsEntry("room", "lobby");
+        assertThat(result.get("endpointOptions")).isEqualTo(java.util.List.of(
+                Map.of("label", "Math", "endpoint", "/atmosphere/classroom/math"),
+                Map.of("label", "Code", "endpoint", "/atmosphere/classroom/code")));
+    }
+
+    @Test
+    void malformedEndpointOptionsAreDroppedNotEchoed() {
+        // Boundary Safety: bad pairs (no '=', blank label, relative path) are
+        // dropped; an all-bad config omits the field entirely.
+        assertThat(AtmosphereConsoleInfoEndpoint.parseEndpointOptions(
+                "NoEquals,=/x,Label=relative,Ok=/fine"))
+                .isEqualTo(java.util.List.of(Map.of("label", "Ok", "endpoint", "/fine")));
+        var props = new AtmosphereProperties();
+        props.setConsoleEndpoints("broken");
+        assertThat(newEndpoint(props, Map.of()).info()).doesNotContainKey("endpointOptions");
+    }
+
+    @Test
+    void capabilityFlagsEmittedAsBooleansDefaultFalse() {
+        // The console gates its optional tabs on these flags instead of probing
+        // (which 404s). With no beans wired they must be present and false; in
+        // particular hasAdmin=false stops the governance/agents/lineage probes.
+        var result = newEndpoint(new AtmosphereProperties(), Map.of()).info();
+        assertThat(result).containsEntry("hasInteractions", false);
+        assertThat(result).containsEntry("hasVerifier", false);
+        assertThat(result).containsEntry("hasCheckpoints", false);
+        assertThat(result).containsEntry("hasRooms", false);
+        assertThat(result).containsEntry("hasActuator", false);
+        assertThat(result).containsEntry("hasMetrics", false);
+        assertThat(result).containsEntry("hasAdmin", false);
+        assertThat(result).containsEntry("hasWorkspace", false);
+        assertThat(result).doesNotContainKey("webTransport");
+    }
+
+    @Test
+    void routesThisStarterDoesNotServeStayAbsentWhateverBeansExist() {
+        // A RoomManager bean always exists here, and the admin plane may be live,
+        // but this starter maps no /api/admin/rooms and no workspace route.
+        var framework = mock(AtmosphereFramework.class);
+        when(framework.getAtmosphereHandlers()).thenReturn(Map.of());
+        var context = mock(ApplicationContext.class);
+        when(context.getClassLoader()).thenReturn(getClass().getClassLoader());
+        when(context.getEnvironment()).thenReturn(new MockEnvironment());
+        when(context.getBeanNamesForType(any(Class.class), anyBoolean(), anyBoolean()))
+                .thenReturn(new String[] {"bean"});
+        var result = new AtmosphereConsoleInfoEndpoint(new AtmosphereProperties(), framework, context)
+                .info();
+        assertThat(result).containsEntry("hasAdmin", true);
+        assertThat(result).containsEntry("hasActuator", true);
+        assertThat(result).containsEntry("hasWorkspace", false);
+        assertThat(result).containsEntry("hasRooms", false);
+        assertThat(result).containsEntry("hasInteractions", false);
+        assertThat(result).containsEntry("hasVerifier", false);
+        assertThat(result).containsEntry("hasCheckpoints", false);
+    }
+
+    @Test
+    void registeredMcpHandlerIsReportedAsTheMcpEndpoint() {
+        var mcp = new McpHandler(null);
+        try {
+            var handlers = new LinkedHashMap<String, AtmosphereHandlerWrapper>();
+            handlers.put("/atmosphere/ai-chat", wrapperFor(new FakeAtmosphereAiHandler()));
+            handlers.put("/atmosphere/mcp", wrapperFor(mcp));
+            assertThat(newEndpoint(new AtmosphereProperties(), handlers).info())
+                    .containsEntry("mcpEndpoint", "/atmosphere/mcp");
+            assertThat(newEndpoint(new AtmosphereProperties(),
+                    Map.of("/atmosphere/ai-chat", wrapperFor(new FakeAtmosphereAiHandler()))).info())
+                    .doesNotContainKey("mcpEndpoint");
+        } finally {
+            mcp.destroy();
+        }
+    }
+
+    @Test
+    void anInstalledTapeIsReportedOnlyWithTheAdminPlaneThatServesIt() {
+        // The Tape tab reads /api/admin/tape/*, mapped only with AtmosphereAdmin.
+        var recorder = TapeSupport.install(new InMemoryTapeStore());
+        try {
+            assertThat(newEndpoint(new AtmosphereProperties(), Map.of()).info())
+                    .containsEntry("hasTape", false);
+            var framework = mock(AtmosphereFramework.class);
+            when(framework.getAtmosphereHandlers()).thenReturn(Map.of());
+            var context = mock(ApplicationContext.class);
+            when(context.getClassLoader()).thenReturn(getClass().getClassLoader());
+            when(context.getEnvironment()).thenReturn(new MockEnvironment());
+            when(context.getBeanNamesForType(any(Class.class), anyBoolean(), anyBoolean()))
+                    .thenAnswer(invocation -> AtmosphereAdmin.class.equals(invocation.getArgument(0))
+                            ? new String[] {"atmosphereAdmin"} : new String[0]);
+            assertThat(new AtmosphereConsoleInfoEndpoint(new AtmosphereProperties(), framework, context)
+                    .info()).containsEntry("hasTape", true);
+        } finally {
+            TapeSupport.uninstall(recorder);
+        }
+    }
+
+    @Test
     void noWrapperRegisteredFallsBackToAiMode() {
         assertThat(newEndpoint(new AtmosphereProperties(), Map.of()).info())
                 .containsEntry("mode", "ai");
@@ -197,7 +332,8 @@ class AtmosphereConsoleInfoEndpointModeTest {
                                                       Map<String, AtmosphereHandlerWrapper> handlers) {
         var framework = mock(AtmosphereFramework.class);
         when(framework.getAtmosphereHandlers()).thenReturn(handlers);
-        return new AtmosphereConsoleInfoEndpoint(properties, framework);
+        return new AtmosphereConsoleInfoEndpoint(properties, framework,
+                ConsoleInfoTestContexts.noBeans());
     }
 
     private AtmosphereConsoleInfoEndpoint newInitializedEndpoint(AtmosphereProperties properties,
@@ -205,7 +341,8 @@ class AtmosphereConsoleInfoEndpointModeTest {
         var framework = mock(AtmosphereFramework.class);
         when(framework.getAtmosphereHandlers()).thenReturn(handlers);
         when(framework.initialized()).thenReturn(true);
-        return new AtmosphereConsoleInfoEndpoint(properties, framework);
+        return new AtmosphereConsoleInfoEndpoint(properties, framework,
+                ConsoleInfoTestContexts.noBeans());
     }
 
     private AtmosphereHandlerWrapper wrapperFor(AtmosphereHandler handler) {

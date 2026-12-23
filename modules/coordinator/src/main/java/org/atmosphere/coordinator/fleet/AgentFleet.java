@@ -478,21 +478,213 @@ public interface AgentFleet extends org.atmosphere.ai.TurnScoped {
      * {@link #route} — is recorded as a step of the run, and a resumed turn
      * takes a step already committed from the journal instead of calling the
      * agent again. {@link AgentProxy#stream} and the evaluators stay live.</p>
+     *
+     * <p>The human gates of a plan this view {@link #execute executes} ask the
+     * application's desk bound to the turn; that desk never parks the turn's
+     * durable run, which only the view {@link #forPromptTurn} returns may.</p>
      */
     @Override
     default AgentFleet forTurn(org.atmosphere.ai.StreamingSession session) {
-        var base = session == null ? this : withCancellation(session::isTurnCancelled);
-        return session == null ? base : DurableTurnFleet.forTurn(base, session);
+        return bindTurn(session, false);
+    }
+
+    /**
+     * {@link #forTurn}, bound on the turn's {@code @Prompt} thread: what the
+     * {@code @Prompt} parameter binding passes. The human gates of a plan this
+     * view {@link #execute executes} on that thread may park the turn's
+     * durable run.
+     */
+    @Override
+    default AgentFleet forPromptTurn(org.atmosphere.ai.StreamingSession session) {
+        return bindTurn(session, true);
+    }
+
+    private AgentFleet bindTurn(org.atmosphere.ai.StreamingSession session, boolean promptThread) {
+        if (session == null) {
+            return this;
+        }
+        var base = withCancellation(session::isTurnCancelled);
+        var support = base.planSupport();
+        var bound = promptThread ? support.forPromptTurn(session) : support.forTurn(session);
+        if (bound != support) {
+            base = base.withPlanSupport(bound);
+        }
+        return DurableTurnFleet.forTurn(base, session);
+    }
+
+    /**
+     * What {@link #execute} needs from the application that owns this fleet:
+     * its plan policy, its verifier chain and its human desk. A fleet built by
+     * the coordinator processor answers its application's; a fleet that
+     * decorates another one answers the decorated fleet's. Default
+     * {@link org.atmosphere.coordinator.plan.PlanSupport#none()}.
+     *
+     * @return the plan support, never {@code null}
+     */
+    default org.atmosphere.coordinator.plan.PlanSupport planSupport() {
+        return org.atmosphere.coordinator.plan.PlanSupport.none();
+    }
+
+    /**
+     * A view of this fleet whose {@link #planSupport()} is {@code support};
+     * a fleet that decorates another one keeps its decoration. Default
+     * returns {@code this}: a fleet that keeps no plan support ignores it.
+     *
+     * @param support the plan support
+     * @return the view
+     */
+    default AgentFleet withPlanSupport(org.atmosphere.coordinator.plan.PlanSupport support) {
+        return this;
+    }
+
+    /**
+     * Verify {@code plan} and run it on this fleet, with this fleet's
+     * application policy: {@link #execute(org.atmosphere.verifier.ast.Workflow, Map,
+     * org.atmosphere.ai.StreamingSession, org.atmosphere.verifier.policy.Policy)}
+     * with the policy the application published, if any, whose allowlist
+     * narrows this fleet's agents: a delegate is allowed only when that
+     * policy allows {@code agent.skill} or {@code agent.*} and the agent is
+     * one of {@link #agents()}. With no application policy, every agent of
+     * this fleet is allowed ({@code agent.*} for each name of
+     * {@link #agents()}, an optional agent that is absent included) and the
+     * control flow is
+     * {@link org.atmosphere.verifier.policy.ControlFlowMode#LINEAR_ONLY}, so a
+     * plan with a conditional is refused; pass a policy to admit one.
+     *
+     * @param plan    the plan
+     * @param input   the caller's input, the plan's {@code input} binding
+     * @param session the turn's session, or {@code null}
+     * @return how the plan ended
+     */
+    default org.atmosphere.coordinator.plan.PlanOutcome execute(
+            org.atmosphere.verifier.ast.Workflow plan, Map<String, Object> input,
+            org.atmosphere.ai.StreamingSession session) {
+        return execute(plan, input, session, FleetPlanExecutor.defaultPolicy(this, planSupport()));
+    }
+
+    /**
+     * Run the plan this fleet's coordinator declared under {@code name} (an
+     * {@code @Orchestration} method, verified when the coordinator
+     * registered): {@link #execute(org.atmosphere.verifier.ast.Workflow, Map,
+     * org.atmosphere.ai.StreamingSession, org.atmosphere.verifier.policy.Policy)}
+     * with this fleet's default policy in the plan's control-flow mode. The
+     * plan is verified again before anything is dispatched. A name this fleet
+     * has no plan for dispatches nothing and ends not completed, with
+     * {@code failedStep == null}.
+     *
+     * @param name    the plan's name
+     * @param input   the caller's input, the plan's {@code input} binding
+     * @param session the turn's session, or {@code null}
+     * @return how the plan ended
+     */
+    default org.atmosphere.coordinator.plan.PlanOutcome execute(
+            String name, Map<String, Object> input, org.atmosphere.ai.StreamingSession session) {
+        return FleetPlanExecutor.runNamed(this, name, input, session);
+    }
+
+    /**
+     * Verify {@code plan} against {@code policy} and run it on this fleet.
+     *
+     * <p>The plan is verified before anything is dispatched, on every call,
+     * by the verifier chain of {@link #planSupport()} (the
+     * {@link org.atmosphere.verifier.spi.PlanVerifier}s on the class path);
+     * an empty chain refuses every plan. A refused plan, a plan naming an
+     * agent that is not in this fleet, or a plan holding a tool call (which
+     * {@code WorkflowExecutor} runs, not a fleet) dispatches nothing and ends
+     * not completed, with {@code failedStep == null} and the reasons in
+     * {@code reason}.</p>
+     *
+     * <p>The steps then run in order on this fleet, the outermost one the
+     * {@code @Prompt} method received, so its governance interceptors,
+     * journal, {@code maxParallel} permits, turn cancellation and durable
+     * steps apply to each dispatch:</p>
+     * <ul>
+     *   <li>a delegate is {@code agent(name).call(skill, args)}, its
+     *       {@link org.atmosphere.verifier.ast.SymRef} arguments resolved
+     *       against the bindings so far; it binds the result text, and a
+     *       failed result stops the plan. An agent that is not available
+     *       stops the plan without being called ({@code agent x unavailable}),
+     *       unless the call is a step an earlier drive of the durable run
+     *       committed, which replays;</li>
+     *   <li>a fan-out is {@link #parallel(Gather, AgentCall...)} with the
+     *       matching rule; a {@code firstWhere} condition reads
+     *       {@code success}, {@code text}, {@code agent}, {@code skill} and,
+     *       when the text is JSON, {@code text.<field>}, and a condition that
+     *       cannot be evaluated is not satisfied. It binds a map of each
+     *       accepted branch's binding to its text, in branch order; an
+     *       unsatisfied gather stops the plan. The branch of an agent that is
+     *       not available is not dispatched and counts as failed: the others
+     *       run unless it already leaves the rule unsatisfiable. In a durable
+     *       run every branch is gathered on every drive, so a committed
+     *       branch replays even when its agent is no longer available, and
+     *       only a branch that would be dispatched live fails for it;</li>
+     *   <li>a conditional evaluates its predicate over the bindings and runs
+     *       one arm;</li>
+     *   <li>a human gate asks the desk bound to the turn a yes/no question
+     *       keyed after the step's label path; only a {@code true} answer goes
+     *       on. A refusal, a declined, expired or withdrawn question, or no
+     *       desk at all stops the plan: a gate fails closed. On the desk the
+     *       {@code @Prompt} thread received, a long question may park the
+     *       turn's durable run; the turn's body then runs again from its
+     *       start, and every step before the gate is replayed from the run's
+     *       journal.</li>
+     * </ul>
+     *
+     * <p>At most 256 calls are dispatched
+     * per run of a plan, each fan-out branch counting as one; the step that
+     * would dispatch more stops the plan before dispatching any of them.</p>
+     *
+     * <p>Each step records {@code StepEntered} when it starts and
+     * {@code StepSettled} when it ends in {@link #journal()}. In a durable run,
+     * each attempt at a step is also marked in the run's effect journal
+     * ({@link org.atmosphere.ai.resume.EffectKind#PLAN_STEP}), pending once
+     * its {@code StepEntered} is journaled, so a drive of the run that runs
+     * the step again journals only what no earlier drive did: nothing for a
+     * step an earlier drive settled, only the {@code StepSettled} of an
+     * attempt an earlier drive entered and never settled (a gate that parked
+     * the run), and a new attempt, with both events, for a step an earlier
+     * drive settled failed or that a crash stopped before its marker was
+     * written. A step whose marker cannot be written (the run's lease lost, a
+     * full journal) is journaled as if the run were not durable.</p>
+     *
+     * <p>A run whose turn is cancelled runs no step live: a step an earlier
+     * drive of the durable run committed still replays, and the first step
+     * that would run live stops the plan ({@code the run was cancelled}).</p>
+     *
+     * @param plan    the plan
+     * @param input   the caller's input, the plan's {@code input} binding
+     * @param session the turn's session, or {@code null}: a fleet already
+     *                bound to a turn ({@link #forTurn}, {@link #forPromptTurn})
+     *                runs the plan on that turn; one bound to none is bound to
+     *                this session's turn with {@link #forTurn} (its
+     *                cancellation, its durable run, the desk bound to it, which
+     *                never parks the turn) before the plan runs
+     * @param policy  the policy the plan is verified against
+     * @return how the plan ended; never throws for a step that fails
+     */
+    default org.atmosphere.coordinator.plan.PlanOutcome execute(
+            org.atmosphere.verifier.ast.Workflow plan, Map<String, Object> input,
+            org.atmosphere.ai.StreamingSession session, org.atmosphere.verifier.policy.Policy policy) {
+        return FleetPlanExecutor.run(this, plan, input, session, policy);
     }
 
     /**
      * The fleet a durable turn receives ({@link #forTurn}) records each call
      * it delegates as an {@link org.atmosphere.ai.resume.EffectKind#AGENT_CALL}
-     * step.
+     * step, and each step of a plan it {@link #execute executes} as an
+     * {@link org.atmosphere.ai.resume.EffectKind#PLAN_STEP} marker; when its
+     * {@link #planSupport()} has a desk, the answer to each human gate of a
+     * plan is a {@link org.atmosphere.ai.resume.EffectKind#HUMAN_INPUT} step.
      */
     @Override
     default java.util.Set<org.atmosphere.ai.resume.EffectKind> durableSteps() {
-        return java.util.Set.of(org.atmosphere.ai.resume.EffectKind.AGENT_CALL);
+        if (planSupport().hasDesk()) {
+            return java.util.Set.of(org.atmosphere.ai.resume.EffectKind.AGENT_CALL,
+                    org.atmosphere.ai.resume.EffectKind.PLAN_STEP,
+                    org.atmosphere.ai.resume.EffectKind.HUMAN_INPUT);
+        }
+        return java.util.Set.of(org.atmosphere.ai.resume.EffectKind.AGENT_CALL,
+                org.atmosphere.ai.resume.EffectKind.PLAN_STEP);
     }
 
     /**

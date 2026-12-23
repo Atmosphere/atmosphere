@@ -51,9 +51,15 @@ import org.springframework.context.annotation.Configuration;
  * {@link OpenTelemetry} bean (typically provided by Spring Boot's OTel auto-configuration
  * via {@code spring-boot-starter-actuator} + {@code opentelemetry-exporter-otlp}).</p>
  *
+ * <p>Ordered after Boot's {@code OpenTelemetrySdkAutoConfiguration}, which creates that bean: the
+ * {@code @ConditionalOnBean(OpenTelemetry.class)} below is evaluated when this class
+ * is processed, so running ahead of it would skip tracing whenever the bean comes
+ * from Boot rather than from application configuration.</p>
+ *
  * @since 4.0.5
  */
-@AutoConfiguration(after = AtmosphereAutoConfiguration.class)
+@AutoConfiguration(after = AtmosphereAutoConfiguration.class,
+        afterName = "org.springframework.boot.opentelemetry.autoconfigure.OpenTelemetrySdkAutoConfiguration")
 @ConditionalOnClass({OpenTelemetry.class, AtmosphereTracing.class})
 @ConditionalOnBean({AtmosphereFramework.class, OpenTelemetry.class})
 @ConditionalOnProperty(name = "atmosphere.tracing.enabled", matchIfMissing = true)

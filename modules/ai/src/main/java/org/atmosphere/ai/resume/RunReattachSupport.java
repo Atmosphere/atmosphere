@@ -175,6 +175,32 @@ public final class RunReattachSupport {
     }
 
     /**
+     * {@code connection} followed {@code run} when it answered the question the
+     * run parked on, and keeps following the woken run: nothing is replayed,
+     * since its subscriber was handed every event from its reattach on and
+     * writes it the rest, the run's end included. While the run goes on, its
+     * grace stays rescinded and its current session (a woken drive's is a new
+     * one) is registered under the connection. Once the run ended, or the
+     * connection's subscriber is gone, nothing is done: replaying the run then
+     * would write the connection every frame a second time.
+     *
+     * @param connection the connection that answered ({@link org.atmosphere.ai.RunScopedResource#connection})
+     * @param run        the run it follows
+     */
+    public static void keepFollowing(AtmosphereResource connection, AgentResumeHandle run) {
+        var followed = run.replayBuffer().follow(connection, event -> { });
+        if (followed.isEmpty()) {
+            RunDisconnectGrace.reattached(run.runId());
+            org.atmosphere.ai.AiStreamingSession.reattached(run.runId(), connection.uuid());
+            logger.debug("Woken run {}: connection {} follows it already", run.runId(), connection.uuid());
+        } else {
+            followed.get().cancel().run();
+            logger.debug("Woken run {}: connection {} no longer follows it; nothing more is written",
+                    run.runId(), connection.uuid());
+        }
+    }
+
+    /**
      * Request attribute naming the run a handoff comes from, set on the run's
      * view of its connection while the handoff dispatches the turn to the
      * target agent: the target's run is recorded as where that run's turn went.

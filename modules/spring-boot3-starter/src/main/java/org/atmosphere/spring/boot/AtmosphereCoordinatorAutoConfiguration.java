@@ -24,7 +24,9 @@ import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 
 /**
  * Auto-configuration that bridges a Spring-managed {@link CoordinationJournal}
@@ -55,6 +57,12 @@ import org.springframework.context.annotation.Bean;
  * is absent from the classpath (it is an optional dependency of
  * {@code atmosphere-spring-boot3-starter}), and when no
  * {@link CoordinationJournal} bean is present in the application context.</p>
+ *
+ * <p>It also bridges the application's plan policy: a
+ * {@code org.atmosphere.verifier.policy.Policy} bean is put under
+ * {@link CoordinatorProcessor#PLAN_POLICY_PROPERTY}, so the coordinators verify
+ * their {@code @Orchestration} plans, and every plan their fleets execute,
+ * against it ({@link PlanPolicyBridgeConfiguration}).</p>
  */
 @AutoConfiguration(after = AtmosphereAutoConfiguration.class)
 @ConditionalOnClass(CoordinatorProcessor.class)
@@ -97,5 +105,56 @@ public class AtmosphereCoordinatorAutoConfiguration {
      * @param journal the Spring-managed journal that was bridged
      */
     public record CoordinatorJournalBridge(CoordinationJournal journal) {
+    }
+
+    /**
+     * Bridges the application's plan {@link org.atmosphere.verifier.policy.Policy}
+     * bean into the framework's properties under
+     * {@link CoordinatorProcessor#PLAN_POLICY_PROPERTY}, before the coordinators
+     * register: the single {@code Policy} bean (or the primary one), else the
+     * one named {@value #ORCHESTRATION_POLICY_BEAN}. With several and none of
+     * them primary or so named, nothing is bridged and a warning says so: the
+     * plans are then verified against the coordinator's roster alone. Skipped
+     * when {@code atmosphere-verifier} is not on the class path.
+     */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "org.atmosphere.verifier.policy.Policy")
+    public static class PlanPolicyBridgeConfiguration {
+
+        /** The name of the {@code Policy} bean bridged when there are several. */
+        public static final String ORCHESTRATION_POLICY_BEAN = "orchestrationPolicy";
+
+        @Bean
+        @ConditionalOnBean(type = "org.atmosphere.verifier.policy.Policy")
+        @ConditionalOnMissingBean(CoordinatorPlanPolicyBridge.class)
+        public CoordinatorPlanPolicyBridge atmosphereCoordinatorPlanPolicyBridge(
+                AtmosphereFramework framework,
+                ObjectProvider<org.atmosphere.verifier.policy.Policy> policies,
+                org.springframework.beans.factory.ListableBeanFactory beanFactory) {
+            var policy = policies.getIfUnique();
+            if (policy == null && beanFactory.containsBean(ORCHESTRATION_POLICY_BEAN)
+                    && beanFactory.isTypeMatch(ORCHESTRATION_POLICY_BEAN, org.atmosphere.verifier.policy.Policy.class)) {
+                policy = beanFactory.getBean(ORCHESTRATION_POLICY_BEAN, org.atmosphere.verifier.policy.Policy.class);
+            }
+            if (policy == null) {
+                logger.warn("Several Policy beans and none is primary or named '{}': no plan policy is "
+                        + "bridged, so coordinators verify their plans against their roster alone",
+                        ORCHESTRATION_POLICY_BEAN);
+                return new CoordinatorPlanPolicyBridge(null);
+            }
+            framework.getAtmosphereConfig().properties().put(CoordinatorProcessor.PLAN_POLICY_PROPERTY, policy);
+            logger.info("Bridged the plan policy '{}' into CoordinatorProcessor", policy.name());
+            return new CoordinatorPlanPolicyBridge(policy);
+        }
+    }
+
+    /**
+     * Marker bean recording which plan policy was bridged into the
+     * coordinators, {@code null} when several {@code Policy} beans left the
+     * choice open.
+     *
+     * @param policy the bridged policy, or {@code null}
+     */
+    public record CoordinatorPlanPolicyBridge(org.atmosphere.verifier.policy.Policy policy) {
     }
 }

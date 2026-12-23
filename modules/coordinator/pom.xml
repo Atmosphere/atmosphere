@@ -3,7 +3,7 @@
     <parent>
         <groupId>org.atmosphere</groupId>
         <artifactId>atmosphere-project</artifactId>
-        <version>4.0.81-SNAPSHOT</version>
+        <version>4.0.82-SNAPSHOT</version>
         <relativePath>../../pom.xml</relativePath>
     </parent>
 
@@ -32,6 +32,12 @@
         <dependency>
             <groupId>org.atmosphere</groupId>
             <artifactId>atmosphere-agent</artifactId>
+        </dependency>
+
+        <!-- Verified plans: AgentFleet.execute verifies and runs the plan IR -->
+        <dependency>
+            <groupId>org.atmosphere</groupId>
+            <artifactId>atmosphere-verifier</artifactId>
         </dependency>
 
         <!-- Optional protocol modules — detected at runtime -->

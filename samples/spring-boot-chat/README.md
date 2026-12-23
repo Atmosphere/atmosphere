@@ -7,7 +7,7 @@ A real-time chat application on Spring Boot, demonstrating rooms, presence, mess
 - **`@ManagedService`** annotation-driven handler with Jackson encoding/decoding
 - **Room API** — `RoomManager`, `RoomProtocolInterceptor`, message history, presence events
 - **REST controller** — `GET /api/rooms` exposing room state and member details
-- **Observability** — `AtmosphereMetrics` wired to Micrometer / Spring Boot Actuator
+- **Observability** — `AtmosphereMetrics` installed on Micrometer / Spring Boot Actuator by the starter
 - **Spring DI** — `AtmosphereFramework` and `RoomManager` auto-exposed as beans
 - **GraalVM Native Image** — the `native` profile builds this sample into a
   native binary, with the `@ManagedService` chat endpoint discovered at build
@@ -104,18 +104,12 @@ public class ChatRoomsController {
 }
 ```
 
-### ObservabilityConfig.java — Metrics
+### Metrics
 
-```java
-@Configuration
-public class ObservabilityConfig {
-
-    @EventListener(ApplicationReadyEvent.class)
-    public void installMetrics() {
-        AtmosphereMetrics.install(framework, meterRegistry);
-    }
-}
-```
+The sample has no metrics code: with Actuator and Micrometer on the classpath, the starter's
+`AtmosphereMetricsAutoConfiguration` installs `AtmosphereMetrics` on Boot's `MeterRegistry`.
+Calling `AtmosphereMetrics.install(framework, registry)` yourself as well is harmless: a second
+install with the same registry returns the first one and counts nothing twice.
 
 Metrics available at `/actuator/metrics/atmosphere.*`:
 
@@ -236,7 +230,6 @@ spring-boot-chat/
     │   ├── ChatApplication.java         # @SpringBootApplication entry point
     │   ├── Chat.java                    # @ManagedService handler
     │   ├── RoomsConfig.java             # Room API + presence + history
-    │   ├── ObservabilityConfig.java     # Micrometer metrics
     │   ├── ChatRoomsController.java     # REST /api/rooms
     │   ├── Message.java                 # Message POJO
     │   ├── JacksonEncoder.java          # Message → JSON
