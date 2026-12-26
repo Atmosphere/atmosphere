@@ -288,20 +288,17 @@ public class AtmosphereAdminAutoConfiguration {
             // (Correctness Invariant #6). Demos that want the console
             // Workspace tab without a token opt out explicitly with
             // atmosphere.admin.workspace-read-auth-required=false.
-            var gate = principal == null && isReadMethod(httpReq) ? deniedBy(httpReq) : null;
+            String gate;
+            try {
+                gate = principal == null && isReadMethod(httpReq) ? deniedBy(httpReq) : null;
+            } catch (IllegalArgumentException e) {
+                // A path that cannot be decoded cannot be routed either.
+                logger.trace("Refusing an admin request whose path cannot be decoded", e);
+                ((HttpServletResponse) response).sendError(HttpServletResponse.SC_BAD_REQUEST);
+                return;
+            }
             if (gate != null) {
-                var httpRes = (HttpServletResponse) response;
-                httpRes.setStatus(401);
-                httpRes.setContentType("application/json");
-                // Name the gate that refused this read: the hint used to name
-                // the general read gate even when it was off and a content or
-                // workspace gate had refused, which sent operators to a flag
-                // that changed nothing.
-                httpRes.getWriter().write(
-                        "{\"error\":\"Admin read operations require authentication\","
-                        + "\"hint\":\"Send X-Atmosphere-Auth header or set "
-                        + gate + "=false\"}");
-                httpRes.getWriter().flush();
+                refuse((HttpServletResponse) response, gate);
                 return;
             }
             if (principal != null) {
@@ -316,16 +313,66 @@ public class AtmosphereAdminAutoConfiguration {
          * {@code req}, or {@code null} when no gate refuses it.
          */
         private String deniedBy(HttpServletRequest req) {
+            return deniedBy(routedPath(req));
+        }
+
+        /**
+         * The property of the read gate that refuses an anonymous read of
+         * {@code path}, or {@code null} when no gate refuses it. {@code path}
+         * is a path as Spring MVC routes it: the decoded path without
+         * {@code ;} parameters, or the pattern of the handler it matched.
+         */
+        String deniedBy(String path) {
             if (isReadAuthRequired()) {
                 return "atmosphere.admin.http-read-auth-required";
             }
-            if (isSensitiveWorkspaceRead(req)) {
+            if (isSensitiveWorkspaceRead(path)) {
                 return "atmosphere.admin.workspace-read-auth-required";
             }
-            if (isSensitiveContentRead(req)) {
+            if (isSensitiveContentRead(path)) {
                 return "atmosphere.admin.content-read-auth-required";
             }
             return null;
+        }
+
+        /**
+         * The request's path as Spring MVC routes it: each segment decoded and
+         * without its {@code ;} parameters, repeated and trailing slashes
+         * dropped. The raw {@code getRequestURI()} is not that path:
+         * {@code /audit;x} and {@code /audi%74} both reach the {@code /audit}
+         * handler.
+         *
+         * @throws IllegalArgumentException when a segment cannot be decoded
+         */
+        static String routedPath(HttpServletRequest req) {
+            var uri = req.getRequestURI();
+            if (uri == null) {
+                return "";
+            }
+            var path = new StringBuilder();
+            for (var element : org.springframework.http.server.PathContainer
+                    .parsePath(uri).elements()) {
+                if (element instanceof org.springframework.http.server.PathContainer.PathSegment segment
+                        && !segment.valueToMatch().isEmpty()) {
+                    path.append('/').append(segment.valueToMatch());
+                }
+            }
+            return path.toString();
+        }
+
+        /** Answers {@code 401} and names the gate that refused the read. */
+        static void refuse(HttpServletResponse httpRes, String gate) throws IOException {
+            httpRes.setStatus(401);
+            httpRes.setContentType("application/json");
+            // Name the gate that refused this read: the hint used to name
+            // the general read gate even when it was off and a content or
+            // workspace gate had refused, which sent operators to a flag
+            // that changed nothing.
+            httpRes.getWriter().write(
+                    "{\"error\":\"Admin read operations require authentication\","
+                    + "\"hint\":\"Send X-Atmosphere-Auth header or set "
+                    + gate + "=false\"}");
+            httpRes.getWriter().flush();
         }
 
         private boolean isReadAuthRequired() {
@@ -349,12 +396,11 @@ public class AtmosphereAdminAutoConfiguration {
          * Workspace tab. The sensitive data (plan text, file names, file
          * bodies) stays default-deny.</p>
          */
-        private boolean isSensitiveWorkspaceRead(HttpServletRequest req) {
+        private boolean isSensitiveWorkspaceRead(String uri) {
             if (!Boolean.parseBoolean(env.getProperty(
                     "atmosphere.admin.workspace-read-auth-required", "true"))) {
                 return false;
             }
-            var uri = req.getRequestURI();
             return uri != null
                     && uri.matches(".*/api/admin/agents/[^/]+/(plan|files|files/content)$");
         }
@@ -385,22 +431,79 @@ public class AtmosphereAdminAutoConfiguration {
          * the published key) — those carry no user/model content and stay on
          * the open read plane.</p>
          */
-        private boolean isSensitiveContentRead(HttpServletRequest req) {
+        private boolean isSensitiveContentRead(String uri) {
             if (!Boolean.parseBoolean(env.getProperty(
                     "atmosphere.admin.content-read-auth-required", "true"))) {
                 return false;
             }
-            var uri = req.getRequestURI();
             return uri != null
                     && uri.matches(".*/api/admin/(governance/decisions|audit|journal(/[^/]+(/log)?)?"
                             + "|tape/runs(/[^/]+/(steps|replay))?|ai/dev/inspector|ai/lineage)$");
         }
 
-        private static boolean isReadMethod(HttpServletRequest req) {
+        static boolean isReadMethod(HttpServletRequest req) {
             var method = req.getMethod();
             return "GET".equalsIgnoreCase(method)
                     || "HEAD".equalsIgnoreCase(method)
                     || "OPTIONS".equalsIgnoreCase(method);
+        }
+    }
+
+    /**
+     * Applies the admin read gates to the handler Spring MVC matched.
+     * {@link AdminApiAuthFilter} runs before routing and reads the path
+     * itself; this runs after routing and reads the matched handler's own
+     * pattern, so a path spelling the filter does not know still cannot reach
+     * a gated handler anonymously.
+     */
+    static class AdminReadGateInterceptor
+            implements org.springframework.web.servlet.HandlerInterceptor {
+
+        private final AdminApiAuthFilter gates;
+
+        AdminReadGateInterceptor(AdminApiAuthFilter gates) {
+            this.gates = gates;
+        }
+
+        @Override
+        public boolean preHandle(HttpServletRequest request, HttpServletResponse response,
+                                 Object handler) throws IOException {
+            if (request.getAttribute("org.atmosphere.auth.principal") != null
+                    || !AdminApiAuthFilter.isReadMethod(request)) {
+                return true;
+            }
+            var pattern = request.getAttribute(
+                    org.springframework.web.servlet.HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
+            if (!(pattern instanceof String matched)
+                    || !(matched.equals("/api/admin") || matched.startsWith("/api/admin/"))) {
+                return true;
+            }
+            var gate = gates.deniedBy(matched);
+            if (gate == null) {
+                return true;
+            }
+            AdminApiAuthFilter.refuse(response, gate);
+            return false;
+        }
+    }
+
+    /** Registers {@link AdminReadGateInterceptor} with Spring MVC. */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "org.springframework.web.servlet.config.annotation.WebMvcConfigurer")
+    static class AdminReadGateConfiguration {
+
+        @Bean
+        org.springframework.web.servlet.config.annotation.WebMvcConfigurer
+                atmosphereAdminReadGateConfigurer(
+                        FilterRegistrationBean<AdminApiAuthFilter> adminApiAuthFilter) {
+            var interceptor = new AdminReadGateInterceptor(adminApiAuthFilter.getFilter());
+            return new org.springframework.web.servlet.config.annotation.WebMvcConfigurer() {
+                @Override
+                public void addInterceptors(
+                        org.springframework.web.servlet.config.annotation.InterceptorRegistry registry) {
+                    registry.addInterceptor(interceptor);
+                }
+            };
         }
     }
 
