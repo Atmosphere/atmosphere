@@ -111,6 +111,13 @@
             <optional>true</optional>
         </dependency>
 
+        <!-- HandlerInterceptor, for the admin read gate that runs after Spring MVC has routed the request -->
+        <dependency>
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-webmvc</artifactId>
+            <optional>true</optional>
+        </dependency>
+
         <!-- Spring Boot 3.x: health is part of spring-boot-actuator (not separate spring-boot-health) -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

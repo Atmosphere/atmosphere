@@ -385,6 +385,102 @@ class AdminApiAuthFilterReadGateTest {
         verify(chain, times(1)).doFilter(any(), any());
     }
 
+    @Test
+    void anonymousContentRead_isRefusedHoweverThePathIsSpelled() throws Exception {
+        for (var uri : java.util.List.of("/api/admin/audit;x", "/api/admin/audi%74",
+                "/api/admin;x/audit", "/api/admin/audit/", "/api/admin//audit",
+                "/api/admin/journal;a=b/c1;x/log", "/api/admin/tape/run%73")) {
+            var filter = new AtmosphereAdminAutoConfiguration.AdminApiAuthFilter(
+                    tokenValidatorRejectingEverything(), new MockEnvironment());
+            var req = new MockHttpServletRequest("GET", uri);
+            var res = new MockHttpServletResponse();
+            var chain = Mockito.mock(FilterChain.class);
+
+            filter.doFilter(req, res, chain);
+
+            assertEquals(401, res.getStatus(), "anonymous read of " + uri);
+            verify(chain, never()).doFilter(any(), any());
+        }
+    }
+
+    @Test
+    void aPathThatCannotBeDecoded_isABadRequest() throws Exception {
+        var filter = new AtmosphereAdminAutoConfiguration.AdminApiAuthFilter(
+                tokenValidatorRejectingEverything(), new MockEnvironment());
+        var req = new MockHttpServletRequest("GET", "/api/admin/audi%zz");
+        var res = new MockHttpServletResponse();
+        var chain = Mockito.mock(FilterChain.class);
+
+        filter.doFilter(req, res, chain);
+
+        assertEquals(400, res.getStatus());
+        verify(chain, never()).doFilter(any(), any());
+    }
+
+    @Test
+    void interceptor_refusesAnAnonymousReadOfAGatedHandler() throws Exception {
+        var interceptor = interceptor(new MockEnvironment());
+        for (var pattern : java.util.List.of("/api/admin/audit", "/api/admin/journal/{coordinationId}/log",
+                "/api/admin/tape/runs/{runId}/steps")) {
+            // The path is one the filter does not read as gated: only the
+            // matched handler's pattern says what is being read.
+            var req = new MockHttpServletRequest("GET", "/api/admin/overview");
+            req.setAttribute(HANDLER_PATTERN, pattern);
+            var res = new MockHttpServletResponse();
+
+            assertEquals(false, interceptor.preHandle(req, res, new Object()), pattern);
+            assertEquals(401, res.getStatus(), pattern);
+            assertTrue(res.getContentAsString()
+                    .contains("atmosphere.admin.content-read-auth-required"), pattern);
+        }
+    }
+
+    @Test
+    void interceptor_servesAnAuthenticatedReaderAndTheOpenReadPlane() throws Exception {
+        var interceptor = interceptor(new MockEnvironment());
+
+        var authenticated = new MockHttpServletRequest("GET", "/api/admin/audit");
+        authenticated.setAttribute(HANDLER_PATTERN, "/api/admin/audit");
+        Principal alice = () -> "alice";
+        authenticated.setAttribute("org.atmosphere.auth.principal", alice);
+        assertTrue(interceptor.preHandle(authenticated, new MockHttpServletResponse(), new Object()));
+
+        var open = new MockHttpServletRequest("GET", "/api/admin/overview");
+        open.setAttribute(HANDLER_PATTERN, "/api/admin/overview");
+        assertTrue(interceptor.preHandle(open, new MockHttpServletResponse(), new Object()));
+
+        var write = new MockHttpServletRequest("POST", "/api/admin/audit");
+        write.setAttribute(HANDLER_PATTERN, "/api/admin/audit");
+        assertTrue(interceptor.preHandle(write, new MockHttpServletResponse(), new Object()),
+                "writes are gated by the endpoint, not by the read gate");
+    }
+
+    @Test
+    void interceptor_leavesHandlersOutsideTheAdminApiAlone() throws Exception {
+        var interceptor = interceptor(new MockEnvironment()
+                .withProperty("atmosphere.admin.http-read-auth-required", "true"));
+
+        var other = new MockHttpServletRequest("GET", "/orders/audit");
+        other.setAttribute(HANDLER_PATTERN, "/orders/audit");
+        assertTrue(interceptor.preHandle(other, new MockHttpServletResponse(), new Object()));
+
+        var admin = new MockHttpServletRequest("GET", "/api/admin/overview");
+        admin.setAttribute(HANDLER_PATTERN, "/api/admin/overview");
+        var res = new MockHttpServletResponse();
+        assertEquals(false, interceptor.preHandle(admin, res, new Object()));
+        assertEquals(401, res.getStatus());
+    }
+
+    private static final String HANDLER_PATTERN =
+            org.springframework.web.servlet.HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE;
+
+    private static AtmosphereAdminAutoConfiguration.AdminReadGateInterceptor interceptor(
+            MockEnvironment env) {
+        return new AtmosphereAdminAutoConfiguration.AdminReadGateInterceptor(
+                new AtmosphereAdminAutoConfiguration.AdminApiAuthFilter(
+                        tokenValidatorRejectingEverything(), env));
+    }
+
     private static TokenValidator tokenValidatorRejectingEverything() {
         var v = Mockito.mock(TokenValidator.class);
         when(v.validate(Mockito.anyString()))
