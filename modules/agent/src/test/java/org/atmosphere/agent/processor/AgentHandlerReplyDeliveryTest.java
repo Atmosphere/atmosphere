@@ -395,8 +395,9 @@ class AgentHandlerReplyDeliveryTest {
         var written = new ArrayList<String>();
         var mallory = connect(id, AtmosphereResource.TRANSPORT.LONG_POLLING, written, () -> "mallory");
 
+        // Mallory is refused a poll under alice's id, and written nothing of hers.
         assertEquals(List.of(), written);
-        verify(mallory).suspend(anyLong());
+        verify(mallory, never()).suspend(anyLong());
         assertTrue(LongPollingReplies.hasParked(id, "alice"::equals));
     }
 
