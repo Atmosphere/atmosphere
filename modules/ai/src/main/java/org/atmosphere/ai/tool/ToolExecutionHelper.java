@@ -658,7 +658,9 @@ public final class ToolExecutionHelper {
                 tool.executionTimeout(), tool.kind());
         var answer = executeWithApproval(tool.name(), gated, args, null, null, null, Map.of());
         var outcome = call.outcome.get();
-        if (outcome == null) {
+        // A tool that ran past its time limit is reported as timed out, even
+        // when it ignored the interrupt and returned, or threw for it.
+        if (outcome == null || answer != null && answer.startsWith(TIMEOUT_ANSWER_PREFIX)) {
             throw new ToolNotExecutedException(notExecutedReason(answer));
         }
         if (outcome.thrown() != null) {
@@ -666,6 +668,9 @@ public final class ToolExecutionHelper {
         }
         return outcome.value();
     }
+
+    /** How the answer for a tool stopped at its execution time limit starts. */
+    private static final String TIMEOUT_ANSWER_PREFIX = "{\"error\":\"tool_timeout\",\"tool\":\"";
 
     /** The reason in the JSON a gate answered with, or that answer itself. */
     private static String notExecutedReason(String answer) {
