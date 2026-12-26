@@ -631,6 +631,100 @@ public final class ToolExecutionHelper {
     }
 
     /**
+     * Run a tool for a caller that is not a model's turn, such as an MCP
+     * {@code tools/call}, and return what the tool returned.
+     *
+     * <p>The call passes the gates of
+     * {@link #executeWithApproval(String, ToolDefinition, Map, StreamingSession, ApprovalStrategy, ToolApprovalPolicy, Map)}:
+     * argument validation, {@code @Authorize}, the tool permission policy,
+     * {@code @RequiresApproval} and the execution time limit. Such a caller has
+     * no turn to ask an approver in and carries no roles or permissions, so a
+     * tool that needs an approval and a tool that requires a role or a
+     * permission are refused (default deny).</p>
+     *
+     * @param tool the tool
+     * @param args the arguments
+     * @return the tool's own return value
+     * @throws ToolNotExecutedException when the tool did not run to its end:
+     *                                  refused by a gate, invalid arguments, or
+     *                                  the execution time limit
+     * @throws Exception                what the tool itself threw
+     */
+    public static Object executeOutsideTurn(ToolDefinition tool, Map<String, Object> args)
+            throws Exception {
+        var call = new CapturingExecutor(tool.executor());
+        var gated = new ToolDefinition(tool.name(), tool.description(), tool.parameters(),
+                tool.returnType(), call, tool.approvalMessage(), tool.approvalTimeout(),
+                tool.executionTimeout(), tool.kind());
+        var answer = executeWithApproval(tool.name(), gated, args, null, null, null, Map.of());
+        var outcome = call.outcome.get();
+        if (outcome == null) {
+            throw new ToolNotExecutedException(notExecutedReason(answer));
+        }
+        if (outcome.thrown() != null) {
+            throw outcome.thrown();
+        }
+        return outcome.value();
+    }
+
+    /** The reason in the JSON a gate answered with, or that answer itself. */
+    private static String notExecutedReason(String answer) {
+        try {
+            var node = RESPONSE_JSON.readTree(answer);
+            if (node.path("message").isString()) {
+                return node.path("message").stringValue();
+            }
+            if (node.path("error").isString()) {
+                var reason = new StringBuilder(node.path("error").stringValue());
+                var separator = ": ";
+                for (var detail : node.path("details")) {
+                    reason.append(separator).append(detail.asString());
+                    separator = "; ";
+                }
+                return reason.toString();
+            }
+        } catch (RuntimeException e) {
+            logger.trace("A gate's answer is not JSON; reporting it as written", e);
+        }
+        return answer;
+    }
+
+    /**
+     * Records what the executor it wraps did, so the caller of a gate can tell
+     * a tool that ran from one that was refused, and read its return value.
+     */
+    private static final class CapturingExecutor implements ToolExecutor {
+
+        private record Ran(Object value, Exception thrown) { }
+
+        private final ToolExecutor delegate;
+        private final java.util.concurrent.atomic.AtomicReference<Ran> outcome =
+                new java.util.concurrent.atomic.AtomicReference<>();
+
+        CapturingExecutor(ToolExecutor delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public Object execute(Map<String, Object> arguments) throws Exception {
+            return execute(arguments, Map.of());
+        }
+
+        @Override
+        public Object execute(Map<String, Object> arguments, Map<Class<?>, Object> injectables)
+                throws Exception {
+            try {
+                var value = delegate.execute(arguments, injectables);
+                outcome.set(new Ran(value, null));
+                return value;
+            } catch (Exception e) {
+                outcome.set(new Ran(null, e));
+                throw e;
+            }
+        }
+    }
+
+    /**
      * The body of
      * {@link #executeWithApproval(String, ToolDefinition, Map, StreamingSession, ApprovalStrategy, ToolApprovalPolicy, Map)}
      * once the call may run: the durable-run memo around the live path.

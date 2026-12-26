@@ -94,9 +94,12 @@ final class McpAgentRegistration {
                             p.name(), p.description(), p.required(),
                             jsonSchemaTypeToClass(p.type()), schemaFacets(p)));
                 }
-                var executor = tool.executor();
-                mcpRegistry.registerTool(tool.name(), tool.description(),
-                        params, (Map<String, Object> args) -> executor.execute(args));
+                // The gates a model's turn passes: an MCP caller cannot be asked
+                // for an approval and carries no roles, so @RequiresApproval and
+                // @Authorize tools are refused.
+                mcpRegistry.registerTool(tool.name(), tool.description(), params,
+                        (Map<String, Object> args) -> org.atmosphere.ai.tool.ToolExecutionHelper
+                                .executeOutsideTurn(tool, args));
             }
 
             // Also scan for @McpTool, @McpResource, @McpPrompt directly on the instance.
