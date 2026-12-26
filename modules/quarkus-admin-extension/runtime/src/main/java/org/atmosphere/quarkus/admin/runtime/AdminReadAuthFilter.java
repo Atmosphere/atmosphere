@@ -53,6 +53,10 @@ public class AdminReadAuthFilter implements ContainerRequestFilter {
     private static final Logger logger = LoggerFactory.getLogger(AdminReadAuthFilter.class);
     private static final String ADMIN_PREFIX = "/api/admin";
 
+    /** The resource method the router matched for the request; not set outside a container. */
+    @jakarta.ws.rs.core.Context
+    jakarta.ws.rs.container.ResourceInfo resourceInfo;
+
     @Override
     public void filter(ContainerRequestContext requestContext) {
         var method = requestContext.getMethod();
@@ -63,7 +67,8 @@ public class AdminReadAuthFilter implements ContainerRequestFilter {
             // don't double-charge.
             return;
         }
-        var path = requestContext.getUriInfo().getPath();
+        // As the router reads it: it serves a path whatever its spelling.
+        var path = routedPath(requestContext.getUriInfo().getPath());
         // The filter is per-request and this deployment may host other
         // resources; only intervene for admin URIs.
         if (!path.startsWith("api/admin") && !path.startsWith("/api/admin")
@@ -78,7 +83,8 @@ public class AdminReadAuthFilter implements ContainerRequestFilter {
         // default-DENY regardless, mirroring the Spring starter's
         // AdminApiAuthFilter (Correctness Invariant #6 + #7 mode parity). A demo
         // reopens them with content-read-auth-required=false.
-        if (!isReadAuthRequired() && !isSensitiveContentRead(path)) {
+        if (!isReadAuthRequired() && !isSensitiveContentRead(path)
+                && !isSensitiveContentRead(matchedTemplate())) {
             return;
         }
         if (hasPrincipal(requestContext)) {
@@ -92,6 +98,52 @@ public class AdminReadAuthFilter implements ContainerRequestFilter {
                         "hint", "Send X-Atmosphere-Auth header or disable "
                                 + "atmosphere.admin.http-read-auth-required"))
                 .build());
+    }
+
+    /**
+     * The request path as the router matches it: without the matrix
+     * parameters ({@code ;x}) of its segments and without empty segments
+     * (a repeated or trailing slash). {@code UriInfo.getPath()} has decoded it
+     * already. The gates below match on a path, and the router serves
+     * {@code /api/admin/audit/} and {@code /api/admin/audit;x} as
+     * {@code /api/admin/audit}: matched as spelled, those would pass a gate
+     * that names the latter.
+     */
+    static String routedPath(String path) {
+        if (path == null) {
+            return "";
+        }
+        var routed = new StringBuilder();
+        for (var segment : path.split("/")) {
+            var end = segment.indexOf(';');
+            var name = end < 0 ? segment : segment.substring(0, end);
+            if (!name.isEmpty()) {
+                routed.append('/').append(name);
+            }
+        }
+        return routed.toString();
+    }
+
+    /**
+     * The path template of the resource method the router matched, such as
+     * {@code /api/admin/journal/{coordinationId}/log}; {@code null} when it is
+     * not known (no method matched, or the filter runs outside a container).
+     * The template is what is served, however the request spelled its path.
+     */
+    private String matchedTemplate() {
+        try {
+            if (resourceInfo == null || resourceInfo.getResourceMethod() == null
+                    || resourceInfo.getResourceClass() == null) {
+                return null;
+            }
+            var onClass = resourceInfo.getResourceClass().getAnnotation(jakarta.ws.rs.Path.class);
+            var onMethod = resourceInfo.getResourceMethod().getAnnotation(jakarta.ws.rs.Path.class);
+            return routedPath((onClass != null ? onClass.value() : "") + "/"
+                    + (onMethod != null ? onMethod.value() : ""));
+        } catch (RuntimeException e) {
+            logger.trace("Could not read the matched resource method", e);
+            return null;
+        }
     }
 
     private static boolean isReadAuthRequired() {

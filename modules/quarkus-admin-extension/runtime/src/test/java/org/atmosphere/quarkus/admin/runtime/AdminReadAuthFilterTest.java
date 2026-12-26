@@ -192,6 +192,46 @@ class AdminReadAuthFilterTest {
         verify(ctx, never()).abortWith(Mockito.any());
     }
 
+    /**
+     * The router serves a gated read however its path is spelled: with a
+     * trailing or repeated slash, or matrix parameters on a segment. The gate
+     * must refuse each spelling it refuses the plain path for.
+     */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "/api/admin/audit/", "/api/admin//audit", "/api/admin/audit;x", "/api/admin/audit;x=y/",
+            "/api;a/admin;b/audit", "/api/admin/governance/decisions/", "/api/admin/journal/",
+            "/api/admin/journal/c-1/log/", "/api/admin/journal;x/c-1;y/log", "/api/admin/ai/lineage/"})
+    void aGatedContentReadIsRefusedHoweverItsPathIsSpelled(String path) throws Exception {
+        var filter = new AdminReadAuthFilter();
+        var ctx = mockReadRequest(path, null, null);
+
+        filter.filter(ctx);
+
+        var captor = ArgumentCaptor.forClass(Response.class);
+        verify(ctx).abortWith(captor.capture());
+        assertEquals(401, captor.getValue().getStatus(), path + " must be refused like the plain path");
+    }
+
+    /** The template of the matched method decides, whatever path the request spelled. */
+    @Test
+    void aGatedContentReadIsRefusedByTheMethodTheRouterMatched() throws Exception {
+        var filter = new AdminReadAuthFilter();
+        var matched = Mockito.mock(jakarta.ws.rs.container.ResourceInfo.class);
+        Mockito.doReturn(AdminResource.class).when(matched).getResourceClass();
+        when(matched.getResourceMethod()).thenReturn(java.util.Arrays.stream(AdminResource.class.getMethods())
+                .filter(m -> m.getAnnotation(jakarta.ws.rs.Path.class) != null
+                        && "/audit".equals(m.getAnnotation(jakarta.ws.rs.Path.class).value()))
+                .findFirst().orElseThrow());
+        filter.resourceInfo = matched;
+        // A spelling the path gate does not know, served by the audit method.
+        var ctx = mockReadRequest("/api/admin/some-other-spelling", null, null);
+
+        filter.filter(ctx);
+
+        verify(ctx).abortWith(Mockito.any());
+    }
+
     private static ContainerRequestContext mockReadRequest(
             String path, Principal principal, String authHeader) {
         var ctx = Mockito.mock(ContainerRequestContext.class);
