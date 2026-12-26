@@ -50,6 +50,42 @@ class ToolExecutionHelperOutsideTurnTest {
                 });
     }
 
+    /**
+     * A tool stopped at its execution time limit did not run to its end,
+     * whether it gave up on the interrupt or ignored it and returned late: its
+     * late value is not handed back as a result.
+     */
+    @Test
+    void aToolThatRunsPastItsTimeLimitIsReportedNotExecuted() {
+        var late = ToolDefinition.builder("slow", "test tool")
+                .parameter("id", "an id", "string", true)
+                .executionTimeout(1)
+                .executor(args -> {
+                    var until = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(2_500);
+                    while (System.nanoTime() < until) {
+                        // Ignores the interrupt, as blocking I/O may.
+                        Thread.interrupted();
+                        Thread.onSpinWait();
+                    }
+                    return "late";
+                })
+                .build();
+        var gaveUp = ToolDefinition.builder("slow_interruptible", "test tool")
+                .parameter("id", "an id", "string", true)
+                .executionTimeout(1)
+                .executor(args -> {
+                    Thread.sleep(5_000);
+                    return "never";
+                })
+                .build();
+
+        for (var slow : java.util.List.of(late, gaveUp)) {
+            var refused = assertThrows(ToolNotExecutedException.class,
+                    () -> ToolExecutionHelper.executeOutsideTurn(slow, Map.of("id", "A-1")), slow.name());
+            assertTrue(refused.getMessage().contains("exceeded the 1s deadline"), refused.getMessage());
+        }
+    }
+
     @Test
     void anUngatedToolRunsAndReturnsItsOwnValue() throws Exception {
         var result = ToolExecutionHelper.executeOutsideTurn(tool("lookup").build(), Map.of("id", "A-1"));
