@@ -23,6 +23,7 @@ import org.atmosphere.cpr.AtmosphereRequest;
 import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.AtmosphereResourceEventImpl;
 import org.atmosphere.cpr.AtmosphereResourceImpl;
+import org.atmosphere.cpr.FrameworkConfig;
 import org.atmosphere.cpr.HeaderConfig;
 import org.atmosphere.util.Utils;
 import org.slf4j.Logger;
@@ -69,6 +70,12 @@ public class OnDisconnectInterceptor extends AtmosphereInterceptorAdapter {
                 return r;
             });
 
+            if (ss != r && !sameClient(ss, request)) {
+                // Not logged with the id: it is another user's.
+                logger.debug("Close message ignored: it names the connection of another authenticated user");
+                return Action.CANCELLED;
+            }
+
             logger.debug("AtmosphereResource {} disconnected", uuid);
 
             // Block websocket closing detection
@@ -89,6 +96,42 @@ public class OnDisconnectInterceptor extends AtmosphereInterceptorAdapter {
             return Action.CANCELLED;
         }
         return Action.CONTINUE;
+    }
+
+    /**
+     * Whether the close message {@code closing} may end {@code suspended}, the
+     * connection registered under the tracking id it names. A client may name
+     * any tracking id, so the close message of one authenticated user must not
+     * end the connection of another: a connection that carries a principal is
+     * ended only by a close message that carries the same one. A connection
+     * nobody authenticated is ended by any close message naming it, as the
+     * tracking id is then all that identifies its client.
+     */
+    private boolean sameClient(AtmosphereResource suspended, AtmosphereRequest closing) {
+        var owner = principalName(suspended.getRequest());
+        return owner == null || owner.equals(principalName(closing));
+    }
+
+    /**
+     * The name of the principal {@code request} was authenticated as, by the
+     * framework ({@link FrameworkConfig#AUTH_PRINCIPAL}) or by the container;
+     * {@code null} for none.
+     */
+    private String principalName(AtmosphereRequest request) {
+        if (request == null) {
+            return null;
+        }
+        try {
+            if (request.getAttribute(FrameworkConfig.AUTH_PRINCIPAL) instanceof java.security.Principal p) {
+                return p.getName();
+            }
+            var principal = request.getUserPrincipal();
+            return principal != null ? principal.getName() : null;
+        } catch (RuntimeException e) {
+            // A request its container recycled: nothing left to read it from.
+            logger.trace("Could not read the principal of a request", e);
+            return null;
+        }
     }
 
     /**

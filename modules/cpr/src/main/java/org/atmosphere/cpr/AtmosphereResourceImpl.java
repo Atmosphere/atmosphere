@@ -185,6 +185,32 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
         this.uuid = uuid;
     }
 
+    /**
+     * Replace the uuid this resource took from its client's request with one
+     * the server generates. Resources are equal by uuid, and ending one
+     * (a close, a cancel, the end of its WebSocket) removes the resource
+     * registered under its uuid from the factory and from its broadcasters. A
+     * connection that names the uuid of another client's connection and is
+     * refused must therefore stop sharing it before it is closed, or its end
+     * takes the other connection down with it.
+     *
+     * @return this resource
+     * @throws IllegalStateException if the resource is suspended: it is then
+     *                               registered and subscribed under its uuid
+     */
+    public AtmosphereResourceImpl renewUuid() {
+        if (isSuspended()) {
+            throw new IllegalStateException("A suspended resource keeps its uuid");
+        }
+        var renewed = config.uuidProvider().generateUuid();
+        setUUID(renewed);
+        if (req != null) {
+            // What cancel() looks up as the resource a WebSocket frame belongs to.
+            req.setAttribute(SUSPENDED_ATMOSPHERE_RESOURCE_UUID, renewed);
+        }
+        return this;
+    }
+
 
     protected void register() {
         if (!Utils.pollableTransport(transport()) && !Utils.webSocketMessage(this)) {

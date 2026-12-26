@@ -243,15 +243,18 @@ class AiEndpointHandlerLongPollingReadyTest {
     }
 
     @Test
-    void aPollOfAnotherIdentityInheritsNothingAndRunsReady() throws Exception {
+    void aPollOfAnotherIdentityIsRefusedTheIdAndInheritsNothing() throws Exception {
         var id = newId();
-        poll(id, "shared-token", "alice").resumed();
+        var alices = poll(id, "shared-token", "alice");
+        alices.resumed();
 
+        // The id is alice's between her polls: bob gets no connection under it.
         var bobs = poll(id, "shared-token", "bob");
 
-        assertEquals(2, endpoint.readyCount(id));
-        assertEquals("shared-token", bobs.attributes().get("ai.userId"),
-                "bob's poll ran @Ready itself");
+        assertEquals(1, endpoint.readyCount(id), "@Ready must not run for a poll refused the id");
+        assertNull(bobs.attributes().get("ai.userId"),
+                "bob's poll must not inherit the identity @Ready set for alice's connection");
+        assertTrue(suspended.get(id) == alices, "bob's poll must not be suspended under alice's id");
     }
 
     @Test

@@ -68,6 +68,47 @@ class AtmosphereResourceImplStateTest {
         framework.destroy();
     }
 
+    /** A resource of the tracking id {@code uuid}, as its client's request names it. */
+    private AtmosphereResourceImpl resourceNaming(String uuid) {
+        AtmosphereRequest req = new AtmosphereRequestImpl.Builder()
+                .headers(new java.util.HashMap<>(java.util.Map.of(HeaderConfig.X_ATMOSPHERE_TRACKING_ID, uuid)))
+                .build();
+        var named = new AtmosphereResourceImpl();
+        named.initialize(config, broadcaster, req, AtmosphereResponseImpl.newInstance(req),
+                framework.getAsyncSupport(), resource.getAtmosphereHandler());
+        return named;
+    }
+
+    /**
+     * Resources are equal by uuid, so ending one that shares the uuid of a
+     * registered resource takes that one out of the factory and its
+     * broadcasters. With a uuid of its own, the resource ends alone.
+     */
+    @Test
+    void aResourceWithARenewedUuidEndsWithoutRemovingTheOneItSharedItWith() throws Exception {
+        var held = resourceNaming("held-id");
+        config.resourcesFactory().registerUuidForFindCandidate(held);
+        broadcaster.addAtmosphereResource(held);
+        var other = resourceNaming("held-id");
+        assertEquals(held, other, "precondition: the two are equal by the uuid their clients named");
+
+        other.renewUuid();
+        assertFalse("held-id".equals(other.uuid()), "the renewed uuid is the server's");
+        assertEquals(other.uuid(), other.getRequest().getAttribute(ApplicationConfig.SUSPENDED_ATMOSPHERE_RESOURCE_UUID));
+        other.close();
+
+        assertSame(held, config.resourcesFactory().findResource("held-id").orElse(null),
+                "the registered resource must still be found under its uuid");
+        assertTrue(broadcaster.getAtmosphereResources().contains(held),
+                "and must still be subscribed to its broadcaster");
+    }
+
+    @Test
+    void aSuspendedResourceKeepsItsUuid() {
+        resource.suspend();
+        assertThrows(IllegalStateException.class, resource::renewUuid);
+    }
+
     @Test
     void uuidShouldBeNonNullAfterInitialization() {
         assertNotNull(resource.uuid());
