@@ -308,29 +308,24 @@ class AiEndpointHandlerPromptRepollTest {
     }
 
     /**
-     * A client may open a poll under any tracking id, and the factory then lists
-     * that poll under it in place of the earlier one. Bob does so with Alice's
-     * id: Alice's prompt must not run on Bob's poll, as Bob, with its reply sent
-     * to him. It waits instead, and runs on Alice's next poll. Bob's prompt
-     * naming the id then never runs on Alice's poll, as Alice.
+     * A client may open a poll under any tracking id. Bob does so with Alice's
+     * id: he is refused the poll, so the factory still lists hers under it, and
+     * Alice's prompt runs on it, never on a poll of Bob's with its reply sent
+     * to him. Bob's prompt naming the id then never runs on Alice's poll, as
+     * Alice.
      */
     @Test
     void promptRunsOnlyOnAPollOfItsSendersIdentity() throws Exception {
         var alicePoll = poll("alice-id", "alice");
         var bobPoll = poll("alice-id", "bob");
+        verify(bobPoll, never()).suspend(30_000L);
+        assertTrue(registered.get("alice-id") == alicePoll, "alice's poll must still hold her id");
 
         var alicePost = post("alice-id", "alice's prompt");
         signedIn(alicePost, "alice");
-        var pending = send(alicePost);
-        Thread.sleep(200);
-        assertFalse(pending.isDone(), "the prompt must wait for a poll of its sender");
+        send(alicePost).get(5, TimeUnit.SECONDS);
+        assertDispatchedOnce(alicePoll, "alice's prompt");
         assertNothingDispatchedTo(bobPoll);
-
-        var nextAlicePoll = poll("alice-id", "alice");
-        pending.get(5, TimeUnit.SECONDS);
-        assertDispatchedOnce(nextAlicePoll, "alice's prompt");
-        assertNothingDispatchedTo(bobPoll);
-        assertNothingDispatchedTo(alicePoll);
 
         var bobPost = post("alice-id", "bob's prompt");
         signedIn(bobPost, "bob");

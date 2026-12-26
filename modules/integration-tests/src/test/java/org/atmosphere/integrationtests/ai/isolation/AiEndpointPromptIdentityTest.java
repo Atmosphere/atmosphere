@@ -50,7 +50,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * proof of who holds a connection: any client may name one, and a connection
  * opened under an id replaces the earlier one in the resource factory. Bob's
  * prompt naming Alice's connection must not run on it, as Alice, with the reply
- * sent to her; nor may Alice's prompt run on a connection Bob opened under her id.
+ * sent to her; nor may Alice's prompt run on a connection Bob opened under her id:
+ * he is refused one (see {@link AiEndpointTrackingIdOwnershipTest}).
  */
 @Tag("core")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -117,23 +118,22 @@ public class AiEndpointPromptIdentityTest {
     @Test
     public void connectionOpenedUnderAnotherUsersIdNeverRunsTheirPrompt() throws Exception {
         var aliceId = "alice-" + UUID.randomUUID();
-        poll(aliceId, "alice");
+        var alicePoll = poll(aliceId, "alice");
         awaitRegistered(aliceId);
-        // Bob opens a poll under Alice's id: the factory now lists his under it.
-        var bobPoll = poll(aliceId, "bob");
-        awaitTrue(() -> server.getFramework().atmosphereFactory().findResource(aliceId)
+        // Bob opens a poll under Alice's id: he gets none, and hers stays registered.
+        assertEquals(403, poll(aliceId, "bob").get(10, TimeUnit.SECONDS).statusCode(),
+                "Bob's poll under Alice's id must be refused");
+        assertTrue(server.getFramework().atmosphereFactory().findResource(aliceId)
                         .map(r -> r.getRequest().getAttribute(FrameworkConfig.AUTH_PRINCIPAL)
-                                instanceof Principal p && "bob".equals(p.getName()))
+                                instanceof Principal p && "alice".equals(p.getName()))
                         .orElse(false),
-                "Bob's poll must replace Alice's under her id");
+                "Bob's poll must not replace Alice's under her id");
+        assertFalse(alicePoll.isDone(), "Bob's poll must not end Alice's");
 
-        var alicePost = post(aliceId, "alice", "alice-prompt");
-        assertEquals(503, alicePost.get(10, TimeUnit.SECONDS).statusCode(),
-                "Alice's prompt must not run on Bob's connection");
-        Thread.sleep(300);
-        assertTrue(PromptIsolationTestEndpoint.INVOCATIONS.isEmpty(),
-                "Alice's prompt must not run, got " + PromptIsolationTestEndpoint.INVOCATIONS);
-        assertFalse(bobPoll.isDone(), "Bob must not be sent Alice's prompt or its answer");
+        // Alice's prompt runs on her own connection, the only one under her id.
+        assertEquals(200, post(aliceId, "alice", "alice-prompt").get(10, TimeUnit.SECONDS).statusCode());
+        awaitTrue(() -> !PromptIsolationTestEndpoint.INVOCATIONS.isEmpty(), "Alice's prompt must run");
+        assertEquals(List.of(aliceId + "|alice-prompt"), PromptIsolationTestEndpoint.INVOCATIONS);
     }
 
     @Timeout(value = 30, unit = TimeUnit.SECONDS)

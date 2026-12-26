@@ -806,6 +806,99 @@ class AiEndpointHandlerReattachGraceTest {
                 "with nobody listening, the run waits out the grace again and is cancelled");
     }
 
+    /**
+     * A tracking id belongs to the identity that connected under it for as
+     * long as its conversation is kept, not only while its connection is open:
+     * the run of a lost connection keeps the conversation going, and a
+     * connection of another identity under the id would carry it on. The id is
+     * free again once that state is released.
+     */
+    @Test
+    void theIdOfALostConnectionStaysItsOwnersWhileItsRunKeepsTheConversation() throws Exception {
+        System.setProperty(GRACE_PROPERTY, "5s");
+        var memory = new InMemoryConversationMemory();
+        var runtime = new HeldRuntime();
+        newHandler(runtime, memory);
+        var alice = connectionOf("alice", java.util.UUID.randomUUID().toString());
+        handler.onRequest(alice);
+        assertTrue(alice.isSuspended(), "Alice's connection is suspended");
+        var uuid = alice.uuid();
+        handler.dispatchPrompt(alice, "explain");
+        assertTrue(runtime.streaming.await(10, TimeUnit.SECONDS), "the model call must be in flight");
+
+        handler.onStateChange(new AtmosphereResourceEventImpl(alice, true, false));
+        // The run goes on for the reattach grace, and records its turn in the
+        // conversation kept under the id: the id is still Alice's.
+        assertEquals("alice", handler.trackingIdOwner(uuid), "the id of the lost connection is still Alice's");
+        assertEquals(AiEndpointHandler.Admission.REFUSED, handler.admitConnection(connectionOf("bob", uuid)),
+                "Bob must not get a connection under the id while Alice's conversation is kept");
+        assertEquals(AiEndpointHandler.Admission.REFUSED, handler.admitConnection(connectionOf(null, uuid)),
+                "nor must a connection nobody authenticated");
+        assertEquals(AiEndpointHandler.Admission.HOLDING, handler.admitConnection(connectionOf("alice", uuid)),
+                "Alice may come back under her id");
+        handler.admissionSettled(uuid);
+
+        runtime.finish();
+        awaitRunEndCallbacks();
+        assertEquals(List.of(), memory.getHistory(uuid), "the run ended: the conversation is released");
+        assertEquals(null, handler.trackingIdOwner(uuid), "and the id with it");
+        assertEquals(AiEndpointHandler.Admission.HOLDING, handler.admitConnection(connectionOf("bob", uuid)),
+                "an id that holds nothing any more is free for another identity");
+    }
+
+    /**
+     * A client reconnects under its id while the departure of the connection it
+     * replaces is still to be handled. The reconnection is tracked as live only
+     * once it is set up: the departure handled in between must not free the id,
+     * or another identity takes it from under the connection being opened.
+     */
+    @Test
+    void theDepartureOfTheConnectionAReconnectReplacesDoesNotFreeTheId() throws Exception {
+        newHandler(new HeldRuntime(), new InMemoryConversationMemory());
+        var alice = connectionOf("alice", java.util.UUID.randomUUID().toString());
+        handler.onRequest(alice);
+        assertTrue(alice.isSuspended(), "Alice's connection is suspended");
+        var uuid = alice.uuid();
+
+        assertEquals(AiEndpointHandler.Admission.HOLDING, handler.admitConnection(connectionOf("alice", uuid)),
+                "Alice's reconnection is admitted");
+        handler.onStateChange(leaving(alice));
+
+        assertEquals("alice", handler.trackingIdOwner(uuid),
+                "the id stays Alice's while her reconnection is being opened");
+        assertEquals(AiEndpointHandler.Admission.REFUSED, handler.admitConnection(connectionOf("bob", uuid)),
+                "Bob must not take the id from under it");
+    }
+
+    /** A connection nobody authenticated holds no id: any client that names it carries it on, as without authentication. */
+    @Test
+    void aConnectionNobodyAuthenticatedHoldsNoId() throws Exception {
+        newHandler(new HeldRuntime(), null);
+        var uuid = java.util.UUID.randomUUID().toString();
+
+        assertEquals(AiEndpointHandler.Admission.UNCLAIMED, handler.admitConnection(connectionOf(null, uuid)));
+        assertEquals(null, handler.trackingIdOwner(uuid), "nobody holds the id");
+        assertEquals(AiEndpointHandler.Admission.UNCLAIMED, handler.admitConnection(connectionOf(null, uuid)),
+                "another anonymous connection under it is admitted");
+        assertEquals(AiEndpointHandler.Admission.HOLDING, handler.admitConnection(connectionOf("alice", uuid)),
+                "and a client that signed in keeps the id it had, which is its own from then on");
+        assertEquals(AiEndpointHandler.Admission.REFUSED, handler.admitConnection(connectionOf(null, uuid)));
+    }
+
+    /** A WebSocket connection of {@code user} ({@code null} for nobody) naming the tracking id {@code uuid}. */
+    private AtmosphereResourceImpl connectionOf(String user, String uuid) {
+        var request = new AtmosphereRequestImpl.Builder().method("GET").pathInfo("/ai/grace")
+                .headers(new HashMap<>(Map.of(HeaderConfig.X_ATMOSPHERE_TRANSPORT, "websocket",
+                        HeaderConfig.X_ATMOSPHERE_TRACKING_ID, uuid)))
+                .build();
+        if (user != null) {
+            java.security.Principal principal = () -> user;
+            request.setAttribute(org.atmosphere.cpr.FrameworkConfig.AUTH_PRINCIPAL, principal);
+        }
+        return new AtmosphereResourceImpl(config, room, request, AtmosphereResponseImpl.newInstance(),
+                mock(BlockingIOCometSupport.class), handler);
+    }
+
     /** {@code resource}'s client closing it on purpose. */
     private static org.atmosphere.cpr.AtmosphereResourceEvent leaving(AtmosphereResource resource) {
         var leave = mock(org.atmosphere.cpr.AtmosphereResourceEvent.class);

@@ -222,6 +222,66 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     private final ConcurrentHashMap<String, AtmosphereResource> liveConnections = new ConcurrentHashMap<>();
 
     /**
+     * The identity each tracking id belongs to here: the one of the first
+     * authenticated connection opened under it. A client may name any tracking
+     * id, and what is kept by id (the conversation memory, the runs, the
+     * replies waiting for a poll) goes on with the next connection under it,
+     * so a connection of another identity is refused the id
+     * ({@link #admitConnection}). Held for as long as that state is: released
+     * with it ({@link #releaseConnectionState}, {@link #releaseKeptMemory}),
+     * so the id of a connection that left is not free while its conversation
+     * is kept for a run or a reconnect. A connection nobody authenticated
+     * holds no id: the tracking id is then the only credential, and any
+     * client that names it carries the connection on. At most
+     * {@link #MAX_TRACKING_ID_OWNERS} ids.
+     */
+    private final ConcurrentHashMap<String, TrackingIdClaim> trackingIdOwners = new ConcurrentHashMap<>();
+
+    /**
+     * Whose a tracking id is.
+     *
+     * @param owner     the identity, as {@link #requestIdentity} gives it
+     * @param admitting the connections of the owner admitted under the id and
+     *                  not yet tracked as live or given up: the id is not
+     *                  released under them
+     * @param seenNanos when a connection of the owner was last admitted
+     */
+    private record TrackingIdClaim(Object owner, int admitting, long seenNanos) {
+    }
+
+    /** What {@link #admitConnection} decided for a connection. */
+    enum Admission {
+        /** Admitted under an id its identity holds; {@link #admissionSettled} ends the admission. */
+        HOLDING,
+        /** Admitted under an id nobody holds: the connection has no identity to hold it by. */
+        UNCLAIMED,
+        /** Refused: the id is another identity's. */
+        REFUSED,
+        /** Refused: no room to record the id as its identity's. */
+        FULL
+    }
+
+    /**
+     * How many tracking ids {@link #trackingIdOwners} holds at most. At the
+     * bound, the ids that hold nothing (no connection, no conversation) and
+     * were not connected to for {@link #TRACKING_ID_IDLE} are dropped, and
+     * when every id still holds something an authenticated connection under a
+     * new id is refused rather than left without an owner.
+     */
+    static final int MAX_TRACKING_ID_OWNERS = 100_000;
+
+    /** How long an id that holds nothing stays its owner's: longer than a long-polling client is between polls. */
+    private static final Duration TRACKING_ID_IDLE = Duration.ofMinutes(10);
+
+    /** When {@link #trackingIdOwners} was last pruned, so a full map is not scanned per connection. */
+    private final java.util.concurrent.atomic.AtomicLong trackingIdOwnersPrunedAt =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /** When a refused connection was last logged at WARN: a client decides how often it is refused. */
+    private final java.util.concurrent.atomic.AtomicLong refusalWarnedAt =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /**
      * The sessions of the runs this endpoint left open after their
      * {@code @Prompt} returned, until each run ends: {@link #destroy()} ends
      * them. Bounded by the run registry's cap on such runs
@@ -730,104 +790,125 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 || resource.transport() == AtmosphereResource.TRANSPORT.SSE
                 || resource.transport() == AtmosphereResource.TRANSPORT.STREAMING
                 || resource.transport() == AtmosphereResource.TRANSPORT.LONG_POLLING) {
-            resource.getRequest().setAttribute(ENDPOINT_HANDLER_ATTRIBUTE, this);
-            // Until @Ready ran: suspending writes the protocol handshake, and a
-            // prompt naming the id it assigns waits for the set-up to end.
-            resource.getRequest().setAttribute(CONNECTION_SETTING_UP_ATTRIBUTE, Boolean.TRUE);
-            repollGate.idAssigned(resource.uuid());
-            var owner = requestIdentity(resource.getRequest());
-            if (owner != null) {
-                resource.getRequest().setAttribute(CONNECTION_OWNER_ATTRIBUTE, owner);
+            // First: suspending the connection closes the one open under its id.
+            var admission = admitConnection(resource);
+            if (admission == Admission.REFUSED || admission == Admission.FULL) {
+                refuseConnection(resource, admission);
+                return;
             }
-            assignPerPathBroadcaster(resource);
-            registerBroadcastFilters(resource.getBroadcaster());
-            registerCacheInspector(resource.getBroadcaster());
-            if (broadcastReply) {
-                // Before the suspend: the poll subscribing makes a long-polling client a room member.
-                LongPollingRoomReplies.install(resource.getBroadcaster());
-                if (resource.transport() != AtmosphereResource.TRANSPORT.LONG_POLLING) {
-                    resource.getRequest().setAttribute(ROOM_BROADCASTER_ATTRIBUTE, resource.getBroadcaster());
-                    // Before the suspend: the room's cache writes what it kept as
-                    // the connection joins, merged with the catch-up of a
-                    // reconnect that says what its client last received.
-                    org.atmosphere.ai.resume.RoomCatchUp.prepare(resource,
-                            runRegistry(resource), resource.getBroadcaster().getID());
-                }
-            }
-            // Before the suspend, not once the connection is set up: suspending
-            // it closes a connection of its id still subscribed to the
-            // broadcaster (a poll the client gave up on), and that departure,
-            // like a later one or the end of a run it left going, may land
-            // while the suspend, onReady or a run replayed to it runs.
-            trackLiveConnection(resource);
+            var admittedUnder = resource.uuid();
             try {
-                resource.suspend(suspendTimeout);
+                openConnection(resource);
             } finally {
-                // Not suspended, or already resumed: no end of it is left to untrack it.
-                if (!resource.isSuspended()) {
-                    untrackLiveConnection(resource.uuid(), resource);
+                if (admission == Admission.HOLDING) {
+                    admissionSettled(admittedUnder);
                 }
             }
-            if (resource.isSuspended()) {
-                // A connection back under the id of a lost one owns the state the
-                // lost one's runs kept: its own departure releases it.
-                deferredReleases.computeIfPresent(resource.uuid(),
-                        (uuid, deferred) -> new DeferredRelease(deferred.runs(), true));
+        }
+    }
+
+    /**
+     * Set up and suspend {@code resource}, a connection admitted under its
+     * tracking id.
+     */
+    private void openConnection(AtmosphereResource resource) {
+        resource.getRequest().setAttribute(ENDPOINT_HANDLER_ATTRIBUTE, this);
+        // Until @Ready ran: suspending writes the protocol handshake, and a
+        // prompt naming the id it assigns waits for the set-up to end.
+        resource.getRequest().setAttribute(CONNECTION_SETTING_UP_ATTRIBUTE, Boolean.TRUE);
+        repollGate.idAssigned(resource.uuid());
+        var owner = requestIdentity(resource.getRequest());
+        if (owner != null) {
+            resource.getRequest().setAttribute(CONNECTION_OWNER_ATTRIBUTE, owner);
+        }
+        assignPerPathBroadcaster(resource);
+        registerBroadcastFilters(resource.getBroadcaster());
+        registerCacheInspector(resource.getBroadcaster());
+        if (broadcastReply) {
+            // Before the suspend: the poll subscribing makes a long-polling client a room member.
+            LongPollingRoomReplies.install(resource.getBroadcaster());
+            if (resource.transport() != AtmosphereResource.TRANSPORT.LONG_POLLING) {
+                resource.getRequest().setAttribute(ROOM_BROADCASTER_ATTRIBUTE, resource.getBroadcaster());
+                // Before the suspend: the room's cache writes what it kept as
+                // the connection joins, merged with the catch-up of a
+                // reconnect that says what its client last received.
+                org.atmosphere.ai.resume.RoomCatchUp.prepare(resource,
+                        runRegistry(resource), resource.getBroadcaster().getID());
             }
-            if (resource.isSuspended() && resource.transport() != AtmosphereResource.TRANSPORT.LONG_POLLING) {
-                // Suspended, the connection is a member of its room: the events of
-                // the run it reattaches to captured from now on reach it through
-                // the room, so its replay below writes those before this mark only.
-                // After the claim above, so a run ending meanwhile leaves its state.
-                org.atmosphere.ai.resume.RunReattachSupport.markRoomJoin(resource,
-                        runRegistry(resource));
+        }
+        // Before the suspend, not once the connection is set up: suspending
+        // it closes a connection of its id still subscribed to the
+        // broadcaster (a poll the client gave up on), and that departure,
+        // like a later one or the end of a run it left going, may land
+        // while the suspend, onReady or a run replayed to it runs.
+        trackLiveConnection(resource);
+        try {
+            resource.suspend(suspendTimeout);
+        } finally {
+            // Not suspended, or already resumed: no end of it is left to untrack it.
+            if (!resource.isSuspended()) {
+                untrackLiveConnection(resource.uuid(), resource);
             }
-            if (!systemPrompt.isEmpty()) {
-                resource.getRequest().setAttribute(SYSTEM_PROMPT_ATTRIBUTE, systemPrompt);
-            }
-            extractPathParams(resource);
-            lifecycle.injectPathParams(target, resource, pathTemplate,
-                    resource.getAtmosphereConfig());
-            connectionReady(resource, owner);
-            // Consume the X-Atmosphere-Run-Id header that
-            // DurableSessionInterceptor stashes on reconnection: if the run
-            // is still live in the RunRegistry, replay the buffered events
-            // to THIS resource so the client catches up on what it missed
-            // mid-stream. Silent no-op when the attr is absent (fresh
-            // connection) or the run is unknown (expired or never existed).
-            // The poll of a long-polling client whose reply is still running, or
-            // waits for its next poll, is not a reconnection: that reply reaches it
-            // in full, and replaying the run here would hand it the frames twice.
-            if (resource.transport() == AtmosphereResource.TRANSPORT.WEBSOCKET) {
-                // Off the thread that opened the connection: see webSocketReattach.
-                webSocketReattach.execute(() -> {
-                    try {
-                        catchUpOnRoom(resource);
-                        reattachPendingRun(resource);
-                    } catch (RuntimeException e) {
-                        logger.warn("Reattach of WebSocket {} to its run failed", resource.uuid(), e);
-                    }
-                });
-            } else if (resource.transport() != AtmosphereResource.TRANSPORT.LONG_POLLING
-                    || !LongPollingReplies.inFlight(resource.uuid())
-                    && !LongPollingReplies.hasParked(resource.uuid(), parkedOwner -> true)) {
-                catchUpOnRoom(resource);
-                reattachPendingRun(resource);
-            }
-            // Last: the connection now carries its path params and system prompt,
-            // so a prompt that waited for it may be dispatched to it.
-            if (resource.isSuspended()) {
-                resource.getRequest().removeAttribute(CONNECTION_SETTING_UP_ATTRIBUTE);
-                repollGate.connectionReady(resource.uuid());
-            }
-            // A reply parked after this poll looked for one and before it was
-            // suspended found no poll to resume: resume this one, empty, so the
-            // client comes back for the reply now rather than at the poll's timeout.
-            if (resource.transport() == AtmosphereResource.TRANSPORT.LONG_POLLING
-                    && resource.isSuspended() && LongPollingReplies.hasParked(resource.uuid(),
-                            parkedOwner -> sameIdentity(parkedOwner, resource.getRequest()))) {
-                resource.resume();
-            }
+        }
+        if (resource.isSuspended()) {
+            // A connection back under the id of a lost one owns the state the
+            // lost one's runs kept: its own departure releases it.
+            deferredReleases.computeIfPresent(resource.uuid(),
+                    (uuid, deferred) -> new DeferredRelease(deferred.runs(), true));
+        }
+        if (resource.isSuspended() && resource.transport() != AtmosphereResource.TRANSPORT.LONG_POLLING) {
+            // Suspended, the connection is a member of its room: the events of
+            // the run it reattaches to captured from now on reach it through
+            // the room, so its replay below writes those before this mark only.
+            // After the claim above, so a run ending meanwhile leaves its state.
+            org.atmosphere.ai.resume.RunReattachSupport.markRoomJoin(resource,
+                    runRegistry(resource));
+        }
+        if (!systemPrompt.isEmpty()) {
+            resource.getRequest().setAttribute(SYSTEM_PROMPT_ATTRIBUTE, systemPrompt);
+        }
+        extractPathParams(resource);
+        lifecycle.injectPathParams(target, resource, pathTemplate,
+                resource.getAtmosphereConfig());
+        connectionReady(resource, owner);
+        // Consume the X-Atmosphere-Run-Id header that
+        // DurableSessionInterceptor stashes on reconnection: if the run
+        // is still live in the RunRegistry, replay the buffered events
+        // to THIS resource so the client catches up on what it missed
+        // mid-stream. Silent no-op when the attr is absent (fresh
+        // connection) or the run is unknown (expired or never existed).
+        // The poll of a long-polling client whose reply is still running, or
+        // waits for its next poll, is not a reconnection: that reply reaches it
+        // in full, and replaying the run here would hand it the frames twice.
+        if (resource.transport() == AtmosphereResource.TRANSPORT.WEBSOCKET) {
+            // Off the thread that opened the connection: see webSocketReattach.
+            webSocketReattach.execute(() -> {
+                try {
+                    catchUpOnRoom(resource);
+                    reattachPendingRun(resource);
+                } catch (RuntimeException e) {
+                    logger.warn("Reattach of WebSocket {} to its run failed", resource.uuid(), e);
+                }
+            });
+        } else if (resource.transport() != AtmosphereResource.TRANSPORT.LONG_POLLING
+                || !LongPollingReplies.inFlight(resource.uuid())
+                && !LongPollingReplies.hasParked(resource.uuid(), parkedOwner -> true)) {
+            catchUpOnRoom(resource);
+            reattachPendingRun(resource);
+        }
+        // Last: the connection now carries its path params and system prompt,
+        // so a prompt that waited for it may be dispatched to it.
+        if (resource.isSuspended()) {
+            resource.getRequest().removeAttribute(CONNECTION_SETTING_UP_ATTRIBUTE);
+            repollGate.connectionReady(resource.uuid());
+        }
+        // A reply parked after this poll looked for one and before it was
+        // suspended found no poll to resume: resume this one, empty, so the
+        // client comes back for the reply now rather than at the poll's timeout.
+        if (resource.transport() == AtmosphereResource.TRANSPORT.LONG_POLLING
+                && resource.isSuspended() && LongPollingReplies.hasParked(resource.uuid(),
+                        parkedOwner -> sameIdentity(parkedOwner, resource.getRequest()))) {
+            resource.resume();
         }
     }
 
@@ -848,6 +929,178 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             longPollingClients.ready(resource, owner, ready);
         } else {
             ready.run();
+        }
+    }
+
+    /**
+     * Whether {@code resource}, a connection about to be suspended, may have
+     * the tracking id its client named: the id is held by nobody, or by the
+     * connection's own identity ({@link #sameIdentity}). An id nobody holds
+     * becomes the identity's. An id another identity holds, here or on a
+     * connection of another AI endpoint, is refused: the connection would
+     * close that identity's connection and carry on its conversation.
+     *
+     * <p>A connection nobody authenticated has no identity to hold an id by:
+     * it is admitted under an id nobody holds, which stays free, and refused
+     * one an identity holds.</p>
+     *
+     * <p>An admission that is {@link Admission#HOLDING} keeps the id from
+     * being released until {@link #admissionSettled}: the connection is
+     * tracked as live only once it is set up, and the departure of the one it
+     * replaces may be handled in between.</p>
+     */
+    Admission admitConnection(AtmosphereResource resource) {
+        var request = resource.getRequest();
+        var uuid = resource.uuid();
+        var identity = requestIdentity(request);
+        var admission = new java.util.concurrent.atomic.AtomicReference<>(Admission.UNCLAIMED);
+        if (trackingIdOwners.size() >= MAX_TRACKING_ID_OWNERS && !trackingIdOwners.containsKey(uuid)) {
+            // Before the id's entry is locked: pruning removes other entries.
+            pruneTrackingIdOwners();
+        }
+        var now = System.nanoTime();
+        trackingIdOwners.compute(uuid, (id, held) -> {
+            if (held != null) {
+                if (!sameIdentity(held.owner(), request)) {
+                    admission.set(Admission.REFUSED);
+                    return held;
+                }
+                admission.set(Admission.HOLDING);
+                return new TrackingIdClaim(held.owner(), held.admitting() + 1, now);
+            }
+            if (heldOnAnotherEndpoint(resource, request)) {
+                admission.set(Admission.REFUSED);
+                return null;
+            }
+            if (identity == null || identity == UNRESOLVED_IDENTITY) {
+                // Nobody, or an identity that matches none, its own next poll included.
+                return null;
+            }
+            if (trackingIdOwners.size() >= MAX_TRACKING_ID_OWNERS) {
+                admission.set(Admission.FULL);
+                return null;
+            }
+            admission.set(Admission.HOLDING);
+            return new TrackingIdClaim(identity, 1, now);
+        });
+        return admission.get();
+    }
+
+    /**
+     * The connection {@link #admitConnection} admitted as
+     * {@link Admission#HOLDING} under {@code uuid} is tracked as live, or was
+     * given up: its admission no longer keeps the id from being released.
+     */
+    void admissionSettled(String uuid) {
+        trackingIdOwners.computeIfPresent(uuid, (id, held) ->
+                new TrackingIdClaim(held.owner(), Math.max(0, held.admitting() - 1), held.seenNanos()));
+    }
+
+    /**
+     * Whether the connection registered under {@code resource}'s tracking id
+     * is one of another AI endpoint, held by another identity than
+     * {@code request}'s.
+     */
+    private boolean heldOnAnotherEndpoint(AtmosphereResource resource, AtmosphereRequest request) {
+        try {
+            var config = resource.getAtmosphereConfig();
+            if (config == null || config.resourcesFactory() == null) {
+                return false;
+            }
+            var live = config.resourcesFactory().findResource(resource.uuid()).orElse(null);
+            if (live == null || live == resource || live.isCancelled() || live.getRequest() == null) {
+                return false;
+            }
+            var endpoint = live.getRequest().getAttribute(ENDPOINT_HANDLER_ATTRIBUTE);
+            return endpoint instanceof AiEndpointHandler && endpoint != this
+                    && !sameIdentity(live.getRequest().getAttribute(CONNECTION_OWNER_ATTRIBUTE), request);
+        } catch (RuntimeException e) {
+            // A recycled request: nothing left to tell whose connection it was.
+            logger.trace("Could not read the connection registered under a tracking id", e);
+            return false;
+        }
+    }
+
+    /**
+     * Drop the tracking ids that hold nothing: no connection live or being
+     * admitted, no conversation memory, no memory kept for a parked run, no
+     * run a lost connection left going, and no connection for
+     * {@link #TRACKING_ID_IDLE} (a long-polling client holds nothing between
+     * its first polls). At most once a second, so a full map is not scanned
+     * for every connection.
+     */
+    private void pruneTrackingIdOwners() {
+        var now = System.nanoTime();
+        var last = trackingIdOwnersPrunedAt.get();
+        if (last != 0 && now - last < java.util.concurrent.TimeUnit.SECONDS.toNanos(1)
+                || !trackingIdOwnersPrunedAt.compareAndSet(last, now == 0 ? 1 : now)) {
+            return;
+        }
+        // Removes an entry only as it was read: one admitted to meanwhile stays.
+        trackingIdOwners.entrySet().removeIf(claim -> claim.getValue().admitting() == 0
+                && now - claim.getValue().seenNanos() > TRACKING_ID_IDLE.toNanos()
+                && holdsNothing(claim.getKey()));
+    }
+
+    /** Whether nothing is kept here under the tracking id {@code uuid}. */
+    private boolean holdsNothing(String uuid) {
+        return !liveConnections.containsKey(uuid) && !keptMemory.contains(uuid)
+                && !deferredReleases.containsKey(uuid)
+                && (memory == null || memory.getHistory(uuid).isEmpty());
+    }
+
+    /**
+     * What the tracking id {@code uuid} held here was released: the id is
+     * free for any identity, unless a connection of its owner is live under
+     * it or being admitted.
+     */
+    private void releaseTrackingId(String uuid) {
+        trackingIdOwners.computeIfPresent(uuid, (id, held) ->
+                held.admitting() > 0 || liveConnections.containsKey(uuid) ? held : null);
+    }
+
+    /** The identity {@code uuid} belongs to here, {@code null} for none; for tests. */
+    Object trackingIdOwner(String uuid) {
+        var held = trackingIdOwners.get(uuid);
+        return held != null ? held.owner() : null;
+    }
+
+    /**
+     * Refuse a connection {@link #admitConnection} did not admit: {@code 403}
+     * to an HTTP transport when the id is another identity's, {@code 503}
+     * when there is no room to record it, and the connection is closed. It is
+     * closed under a uuid of its own ({@link AtmosphereResourceImpl#renewUuid}),
+     * so that its end removes nothing of the connection that holds the id.
+     */
+    private void refuseConnection(AtmosphereResource resource, Admission admission) {
+        // Not logged with the id or the identities: they are another user's.
+        var reason = admission == Admission.FULL
+                ? MAX_TRACKING_ID_OWNERS + " tracking ids are held; no room for a new one"
+                : "it names a tracking id held by another identity";
+        var now = System.nanoTime();
+        var last = refusalWarnedAt.get();
+        if ((last == 0 || now - last > java.util.concurrent.TimeUnit.SECONDS.toNanos(10))
+                && refusalWarnedAt.compareAndSet(last, now == 0 ? 1 : now)) {
+            logger.warn("Refusing a connection to {}: {} (further refusals are logged at DEBUG for 10s)",
+                    pathTemplate, reason);
+        } else {
+            logger.debug("Refusing a connection to {}: {}", pathTemplate, reason);
+        }
+        try {
+            if (resource instanceof AtmosphereResourceImpl impl) {
+                impl.renewUuid();
+            }
+            if (resource.transport() != AtmosphereResource.TRANSPORT.WEBSOCKET
+                    && resource.getResponse() != null) {
+                resource.getResponse().setStatus(admission == Admission.FULL ? 503 : 403);
+            }
+        } catch (RuntimeException e) {
+            logger.debug("Could not answer a refused connection to {}", pathTemplate, e);
+        }
+        try {
+            resource.close();
+        } catch (IOException | RuntimeException e) {
+            logger.debug("Could not close a refused connection to {}", pathTemplate, e);
         }
     }
 
@@ -1873,6 +2126,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             } catch (RuntimeException e) {
                 logger.warn("Conversation memory {} could not be cleared ({})", memoryKey, e.toString());
             }
+            releaseTrackingId(memoryKey);
         }
     }
 
@@ -3296,7 +3550,10 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 logger.debug("Conversation memory of {} kept: a parked run of it goes on with it", uuid);
             } else {
                 memory.clear(uuid);
+                releaseTrackingId(uuid);
             }
+        } else {
+            releaseTrackingId(uuid);
         }
         // Session tape: cancel-mark every open taped run of this resource.
         // atmosphere.js reconnects under the uuid it holds, so this runs only
@@ -3375,6 +3632,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             org.atmosphere.ai.resume.RunDisconnectGrace.release();
         }
         liveConnections.clear();
+        trackingIdOwners.clear();
         var deployedIn = durableConfig;
         if (deployedIn != null) {
             org.atmosphere.ai.resume.DurableRuns.of(deployedIn).removeEndpoint(pathTemplate, runtime);
