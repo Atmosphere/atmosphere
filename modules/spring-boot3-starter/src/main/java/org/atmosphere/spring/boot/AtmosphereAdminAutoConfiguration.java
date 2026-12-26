@@ -559,7 +559,8 @@ public class AtmosphereAdminAutoConfiguration {
                     .parsePath(uri).elements()) {
                 if (element instanceof org.springframework.http.server.PathContainer.PathSegment segment
                         && !segment.valueToMatch().isEmpty()) {
-                    path.append('/').append(segment.valueToMatch());
+                    // A slash the segment encoded (%2F) is part of its value, not a separator.
+                    path.append('/').append(segment.valueToMatch().replace("/", "%2F"));
                 }
             }
             return path.toString();
@@ -674,11 +675,16 @@ public class AtmosphereAdminAutoConfiguration {
             }
             var pattern = request.getAttribute(
                     org.springframework.web.servlet.HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
-            if (!(pattern instanceof String matched)
-                    || !(matched.equals("/api/admin") || matched.startsWith("/api/admin/"))) {
+            // Anywhere in the pattern: an application may serve its controllers under a prefix.
+            var admin = pattern instanceof String matched ? matched.indexOf("/api/admin") : -1;
+            if (admin < 0) {
                 return true;
             }
-            var gate = gates.deniedBy(matched);
+            var route = ((String) pattern).substring(admin);
+            if (!route.equals("/api/admin") && !route.startsWith("/api/admin/")) {
+                return true;
+            }
+            var gate = gates.deniedBy(route);
             if (gate == null) {
                 return true;
             }

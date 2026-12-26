@@ -52,6 +52,26 @@ class AdminReadGateRoutingHttpTest {
     @LocalServerPort
     private int port;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    @org.springframework.beans.factory.annotation.Qualifier("requestMappingHandlerMapping")
+    private org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping handlerMapping;
+
+    /**
+     * The gate after routing is in the chain of the admin handlers: it is what
+     * refuses a read whose path the filter did not recognise, by the pattern
+     * Spring MVC matched.
+     */
+    @org.junit.jupiter.api.Test
+    void theGateAfterRoutingIsInTheChainOfAnAdminRead() throws Exception {
+        var request = new org.springframework.mock.web.MockHttpServletRequest("GET", "/api/admin/audit");
+        var chain = handlerMapping.getHandler(request);
+
+        org.junit.jupiter.api.Assertions.assertNotNull(chain, "the audit read is routed");
+        org.junit.jupiter.api.Assertions.assertTrue(chain.getInterceptorList().stream()
+                        .anyMatch(i -> i.getClass().getSimpleName().equals("AdminReadGateInterceptor")),
+                "the admin read gate must intercept it: " + chain.getInterceptorList());
+    }
+
     static List<String> spellings() {
         var all = new ArrayList<String>();
         for (var path : GATED) {
