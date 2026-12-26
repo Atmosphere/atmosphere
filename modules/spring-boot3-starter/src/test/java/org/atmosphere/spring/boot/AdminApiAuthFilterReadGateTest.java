@@ -400,6 +400,21 @@ class AdminApiAuthFilterReadGateTest {
         }
     }
 
+    /** A slash a segment encoded is part of an id, not a separator: the read stays the gated one. */
+    @Test
+    void anEncodedSlashInAnId_isStillTheGatedRead() throws Exception {
+        var filter = new AtmosphereAdminAutoConfiguration.AdminApiAuthFilter(
+                tokenValidatorRejectingEverything(), new MockEnvironment());
+        var req = new MockHttpServletRequest("GET", "/api/admin/journal/a%2Fb/log");
+        var res = new MockHttpServletResponse();
+        var chain = Mockito.mock(FilterChain.class);
+
+        filter.doFilter(req, res, chain);
+
+        assertEquals(401, res.getStatus());
+        verify(chain, never()).doFilter(any(), any());
+    }
+
     @Test
     void aPathThatCannotBeDecoded_isABadRequest() throws Exception {
         var filter = new AtmosphereAdminAutoConfiguration.AdminApiAuthFilter(
@@ -417,8 +432,9 @@ class AdminApiAuthFilterReadGateTest {
     @Test
     void interceptor_refusesAnAnonymousReadOfAGatedHandler() throws Exception {
         var interceptor = interceptor(new MockEnvironment());
+        // The last one as an application serving its controllers under a prefix has it.
         for (var pattern : java.util.List.of("/api/admin/audit", "/api/admin/journal/{coordinationId}/log",
-                "/api/admin/tape/runs/{runId}/steps")) {
+                "/api/admin/tape/runs/{runId}/steps", "/v1/api/admin/audit")) {
             // The path is one the filter does not read as gated: only the
             // matched handler's pattern says what is being read.
             var req = new MockHttpServletRequest("GET", "/api/admin/overview");
