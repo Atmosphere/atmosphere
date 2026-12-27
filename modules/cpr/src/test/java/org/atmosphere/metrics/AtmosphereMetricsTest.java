@@ -172,6 +172,38 @@ public class AtmosphereMetricsTest {
         assertEquals(0.0, activeGauge.value(), "Should have 0 active connections after removal");
     }
 
+    @Test
+    public void testSameResourceInMultipleBroadcastersCountedOnce() throws Exception {
+        var second = config.getBroadcasterFactory().get(DefaultBroadcaster.class, "second");
+        try {
+            var latch = new CountDownLatch(1);
+            var r1 = createResource(latch);
+            var r2 = createResource(latch);
+
+            broadcaster.addAtmosphereResource(r1);
+            second.addAtmosphereResource(r1);
+            broadcaster.addAtmosphereResource(r2);
+            second.addAtmosphereResource(r2);
+
+            assertEquals(2.0, registry.find("atmosphere.connections.active").gauge().value(),
+                    "one active connection per resource, not per broadcaster membership");
+            assertEquals(2.0, registry.find("atmosphere.connections.total").counter().count(),
+                    "one total connection per resource, not per broadcaster membership");
+
+            // leaving one broadcaster keeps the connection active in the other
+            broadcaster.removeAtmosphereResource(r1);
+            assertEquals(2.0, registry.find("atmosphere.connections.active").gauge().value(),
+                    "connection still active while member of another broadcaster");
+
+            // last broadcaster membership removed: connection is gone
+            second.removeAtmosphereResource(r1);
+            assertEquals(1.0, registry.find("atmosphere.connections.active").gauge().value(),
+                    "connection ends once removed from its last broadcaster");
+        } finally {
+            second.destroy();
+        }
+    }
+
     @SuppressWarnings("deprecation")
     private AtmosphereResource createResource(CountDownLatch latch) throws IOException {
         return new AtmosphereResourceImpl(config,

@@ -248,6 +248,8 @@ Registers the `atmosphere.connections.*` (active/total/disconnects), `atmosphere
 
 | Meter | Counts |
 |---|---|
+| `atmosphere.connections.active` / `atmosphere.connections.total` | One per `AtmosphereResource` (connection), not one per broadcaster membership. A resource that joins several broadcasters is counted once; `active` drops when the resource leaves its last broadcaster or disconnects. |
+| `atmosphere.connections.disconnects` | One per connection disconnect event. |
 | `atmosphere.messages.broadcast` | Each message a broadcaster accepts for broadcast, once, after its filters, not once per recipient. A broadcast to all members counts even when there are none; a broadcast to all but its sender (`broadcastToAllExcept`, used by the Room protocol for room messages, presence and typing) that leaves nobody to send to does not. Every broadcaster counts, including, with the admin module installed, its `/atmosphere/admin/events` stream (an event per broadcaster created or destroyed, per resource a broadcaster adds, per disconnect and per broadcast). A message a filter aborts is not counted. |
 | `atmosphere.messages.delivered` | Each message a broadcaster wrote to a resource, once per resource, on every transport. A resource in several broadcasters (an endpoint and a room) counts a message once; messages the `BroadcasterCache` replays to a reconnecting client count one each. Failed writes and direct writes (the Room protocol's join acknowledgement and history replay) do not count. |
 
