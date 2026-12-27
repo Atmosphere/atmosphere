@@ -6,7 +6,7 @@
 
 set -e
 
-VERSION="4.0.82"
+VERSION="4.0.83"
 INSTALL_DIR="${ATMOSPHERE_INSTALL_DIR:-/usr/local/bin}"
 ATMOSPHERE_HOME="${ATMOSPHERE_HOME:-$HOME/.atmosphere}"
 
