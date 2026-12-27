@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.82] - 2026-12-27
+
+### Fixed
+
+- keep an expiring tracking id with its holder until what it held is released
+- apply the read gate to the admin controller itself under a path prefix
+- an idle tracking id expires, and only its holder's close message releases it
+- apply the gate after routing under a controller path prefix
+- report a tool stopped at its time limit as not executed
+- gate admin reads on the path the router serves
+- a tracking id stays with the identity that holds its conversation
+- an @AiTool called over MCP passes the gates it has in a model's turn
+- gate admin reads on the path Spring MVC routes, not the raw request URI
+
+### Changed
+
+- keep the first version that knows plan steps on one line
+- a poll of another user under a client's id is refused, not suspended
+
 ## [4.0.81] - 2026-12-19
 
 ### Added
