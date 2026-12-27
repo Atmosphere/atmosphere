@@ -863,14 +863,6 @@ public final class McpProtocolHandler {
     }
 
     /**
-     * Resolve the authenticated caller for the current MCP tool
-     * invocation. Reads the servlet {@link java.security.Principal} first
-     * (Spring Security / Jakarta Security), then falls back to the
-     * {@code ai.userId} request attribute that the AI pipeline sets.
-     * Returns {@code null} for anonymous requests — downstream authorizer
-     * decides whether to admit them.
-     */
-    /**
      * Who sent the request: its principal, and the roles and permissions its
      * request carries in {@code ai.userRoles} and {@code ai.userPermissions},
      * the attributes the {@code @Authorize} gate reads in a model's turn. Read
@@ -882,6 +874,14 @@ public final class McpProtocolHandler {
                 org.atmosphere.ai.tool.ToolExecutionHelper.extractCallerSet(resource, "ai.userPermissions"));
     }
 
+    /**
+     * Resolve the authenticated caller for the current MCP tool
+     * invocation. Reads the servlet {@link java.security.Principal} first
+     * (Spring Security / Jakarta Security), then falls back to the
+     * {@code ai.userId} request attribute that the AI pipeline sets.
+     * Returns {@code null} for anonymous requests — downstream authorizer
+     * decides whether to admit them.
+     */
     private static String resolvePrincipal(AtmosphereResource resource) {
         if (resource == null || resource.getRequest() == null) {
             return null;
