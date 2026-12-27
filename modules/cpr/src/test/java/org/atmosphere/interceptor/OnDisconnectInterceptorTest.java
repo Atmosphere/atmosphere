@@ -49,6 +49,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -294,6 +295,70 @@ class OnDisconnectInterceptorTest {
                 return null;
             }
         };
+    }
+
+    /**
+     * A handler that knows its client by more than the container's principal
+     * sets a guard on the connection it suspends: a close message the guard
+     * does not allow ends nothing, one it allows ends the connection.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void theGuardOfTheSuspendedConnectionDecidesWhichCloseMessageEndsIt(boolean allowed) {
+        var suspended = mock(AtmosphereResourceImpl.class);
+        var suspendedEvent = mock(AtmosphereResourceEventImpl.class);
+        var asyncSupport = closeMessageFor(suspended, suspendedEvent, mock(AtmosphereResourceEventImpl.class));
+        var suspendedRequest = mock(AtmosphereRequest.class);
+        when(suspended.getRequest(false)).thenReturn(suspendedRequest);
+        var asked = new java.util.ArrayList<AtmosphereRequest>();
+        OnDisconnectInterceptor.CloseGuard guard = closing -> {
+            asked.add(closing);
+            return allowed;
+        };
+        when(suspendedRequest.getAttribute(OnDisconnectInterceptor.CLOSE_GUARD_ATTRIBUTE)).thenReturn(guard);
+
+        assertEquals(Action.CANCELLED, interceptor.inspect(resource));
+
+        assertEquals(java.util.List.of(request), asked, "the guard is asked about the close message");
+        verify(suspendedEvent, allowed ? times(1) : never()).isClosedByClient(true);
+        verify(asyncSupport, allowed ? times(1) : never()).completeLifecycle(suspended, false);
+    }
+
+    /** A close message of another principal does not end an authenticated connection; its own does. */
+    @ParameterizedTest
+    @ValueSource(strings = {"alice", "bob", ""})
+    void onlyACloseMessageOfTheSamePrincipalEndsAnAuthenticatedConnection(String closer) {
+        var suspended = mock(AtmosphereResourceImpl.class);
+        var suspendedEvent = mock(AtmosphereResourceEventImpl.class);
+        var asyncSupport = closeMessageFor(suspended, suspendedEvent, mock(AtmosphereResourceEventImpl.class));
+        var suspendedRequest = mock(AtmosphereRequest.class);
+        when(suspended.getRequest(false)).thenReturn(suspendedRequest);
+        java.security.Principal alice = () -> "alice";
+        when(suspendedRequest.getUserPrincipal()).thenReturn(alice);
+        if (!closer.isEmpty()) {
+            java.security.Principal closing = () -> closer;
+            when(request.getAttribute(FrameworkConfig.AUTH_PRINCIPAL)).thenReturn(closing);
+        }
+
+        assertEquals(Action.CANCELLED, interceptor.inspect(resource));
+
+        var ends = closer.equals("alice");
+        verify(asyncSupport, ends ? times(1) : never()).completeLifecycle(suspended, false);
+    }
+
+    /** A connection whose principal cannot be read is ended by no close message: none is known to be its client's. */
+    @Test
+    void aConnectionWhosePrincipalCannotBeReadIsEndedByNoCloseMessage() {
+        var suspended = mock(AtmosphereResourceImpl.class);
+        var suspendedEvent = mock(AtmosphereResourceEventImpl.class);
+        var asyncSupport = closeMessageFor(suspended, suspendedEvent, mock(AtmosphereResourceEventImpl.class));
+        var suspendedRequest = mock(AtmosphereRequest.class);
+        when(suspended.getRequest(false)).thenReturn(suspendedRequest);
+        when(suspendedRequest.getUserPrincipal()).thenThrow(new IllegalStateException("recycled"));
+
+        assertEquals(Action.CANCELLED, interceptor.inspect(resource));
+
+        verify(asyncSupport, never()).completeLifecycle(suspended, false);
     }
 
     /** A close message from {@link #resource} naming the distinct {@code suspended} resource. */
