@@ -27,7 +27,6 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 /**
  * MCP-protocol coordinator registration bridge. Separated from
@@ -91,11 +90,13 @@ final class McpCoordinatorRegistration {
                             jsonSchemaTypeToClass(p.type()), schemaFacets(p)));
                 }
                 // The gates a model's turn passes: an MCP caller cannot be asked
-                // for an approval and carries no roles, so @RequiresApproval and
-                // @Authorize tools are refused.
+                // for an approval, so a @RequiresApproval tool is refused; an
+                // @Authorize tool runs for a caller whose request carries the
+                // role or permission it requires, and is refused for any other.
                 mcpRegistry.registerTool(tool.name(), tool.description(), params,
-                        (Map<String, Object> args) -> org.atmosphere.ai.tool.ToolExecutionHelper
-                                .executeOutsideTurn(tool, args));
+                        (McpRegistry.CallerAwareToolHandler) (args, caller) ->
+                                org.atmosphere.ai.tool.ToolExecutionHelper.executeOutsideTurn(
+                                        tool, args, caller.roles(), caller.permissions()));
             }
 
             var protocolHandler = new McpProtocolHandler(

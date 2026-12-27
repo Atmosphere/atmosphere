@@ -28,10 +28,10 @@ import java.util.Map;
  *
  * @param tool        the tool to re-invoke
  * @param arguments   the original {@code tools/call} arguments
- * @param principal   the authenticated caller, captured at create time
+ * @param caller      who sent the call, captured at create time
  * @param accumulated input responses gathered from prior rounds
  * @param inputRequests the outstanding requests surfaced to the client via {@code tasks/get}
  */
-record TaskResumption(McpRegistry.ToolEntry tool, JsonNode arguments, String principal,
+record TaskResumption(McpRegistry.ToolEntry tool, JsonNode arguments, McpRegistry.Caller caller,
                       Map<String, Object> accumulated, Map<String, Object> inputRequests) {
 }

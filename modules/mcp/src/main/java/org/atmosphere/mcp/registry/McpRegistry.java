@@ -84,6 +84,45 @@ public final class McpRegistry {
     }
 
     /**
+     * Who sent a {@code tools/call}, as its request carried it.
+     *
+     * @param principal   the caller's principal name, {@code null} when anonymous
+     * @param roles       the caller's roles (the {@code ai.userRoles} request
+     *                    attribute); empty when it has none
+     * @param permissions the caller's permissions (the
+     *                    {@code ai.userPermissions} request attribute); empty
+     *                    when it has none
+     */
+    public record Caller(String principal, Set<String> roles, Set<String> permissions) {
+
+        /** A caller with no principal, no roles and no permissions. */
+        public static final Caller ANONYMOUS = new Caller(null, Set.of(), Set.of());
+
+        public Caller {
+            roles = roles == null ? Set.of() : Set.copyOf(roles);
+            permissions = permissions == null ? Set.of() : Set.copyOf(permissions);
+        }
+    }
+
+    /**
+     * Tool handler that is told who sent the call. {@code McpProtocolHandler}
+     * invokes this variant when the registered handler implements it. Used by
+     * the {@code @AiTool} bridges so a tool's {@code @Authorize} is decided on
+     * the caller's roles and permissions.
+     */
+    @FunctionalInterface
+    public interface CallerAwareToolHandler extends ToolHandler {
+        /** Execute for {@code caller}; never {@code null}. */
+        Object execute(Map<String, Object> arguments, Caller caller) throws Exception;
+
+        /** Default delegates to the caller-aware form with an anonymous caller. */
+        @Override
+        default Object execute(Map<String, Object> arguments) throws Exception {
+            return execute(arguments, Caller.ANONYMOUS);
+        }
+    }
+
+    /**
      * Functional interface for dynamically registered resources.
      * Receives a map of argument name → value, returns the resource content.
      */

@@ -42,6 +42,11 @@ import java.lang.annotation.Target;
  * authentication layer via an {@link org.atmosphere.ai.AiInterceptor},
  * a Spring {@code SecurityContext} bridge, etc.</p>
  *
+ * <p>A tool called over MCP {@code tools/call} is decided the same way, on
+ * the attributes of the request that carried the call. No
+ * {@link org.atmosphere.ai.AiInterceptor} runs there: set them from an
+ * {@link org.atmosphere.cpr.AtmosphereInterceptor} or a servlet filter.</p>
+ *
  * <p>If the caller has neither a populated role set nor a populated
  * permission set, every {@code @Authorize}-annotated tool fails closed —
  * an unauthenticated user cannot run a privileged tool by default.</p>
