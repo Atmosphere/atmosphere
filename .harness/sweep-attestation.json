@@ -1,5 +1,5 @@
 {
-  "sha": "a1b9607e8243aa8d7f173be616b9d9163ff56411",
+  "sha": "270316b97ac1daa708a026353061b13e71166d1d",
   "version": "4.0.82",
   "date": "2026-12-27",
   "verdict": "clean",
@@ -7,7 +7,7 @@
     "sample-sweep-2026-12-27-hotfix-4.0.83"
   ],
   "skipped": [
-    "re-test of the blast-radius subset, not a full sweep: 21 samples driven on a1b9607e82 (20 PASS, 1 PARTIAL on a key gate, 0 FAIL) for the changes since 155bb1386b to modules/cpr, modules/ai, modules/mcp, modules/agent, modules/coordinator, modules/admin, both Spring Boot starters and the Quarkus admin extensions",
+    "re-test of the blast-radius subset, not a full sweep: 21 samples driven on a1b9607e82 (20 PASS, 1 PARTIAL on a key gate, 0 FAIL) for the changes since 155bb1386b to modules/cpr, modules/ai, modules/mcp, modules/agent, modules/coordinator, modules/admin, both Spring Boot starters and the Quarkus admin extensions; 270316b97a then moved one Javadoc comment in McpProtocolHandler (no statement changed) and the two samples that serve MCP (mcp-server, rag-chat) were rebuilt and re-driven over the wire on 270316b97a, both PASS; the other 19 were not re-driven on it",
     "the other 12 samples (guarded-email-agent, a2a-agent, passivation-agent, durable-sessions, reattach-harness, spring-ai-advisors, channels-chat, ai-classroom, coding-agent, otel-chat, team-rooms, low-level-handlers) not re-driven: outside the blast-radius subset of the changed modules",
     "Expo and CLI not re-run: atmosphere.js, the Console bundle and cli/ are unchanged since 155bb1386b",
     "Spring Boot 3 starter and the Quarkus 4 line not driven in a browser: no sample boots on them by default; their admin read gate is covered by module tests in the cloud build and CI",
