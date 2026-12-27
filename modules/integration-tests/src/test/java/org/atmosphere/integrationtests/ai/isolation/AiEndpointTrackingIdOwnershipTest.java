@@ -199,6 +199,36 @@ public class AiEndpointTrackingIdOwnershipTest {
                 "Alice's own close message must end her connection");
     }
 
+    /**
+     * Between two polls no connection is suspended under a long-polling
+     * client's id. Bob's close message naming Alice's id then must release
+     * nothing of hers: the id stays hers, so his poll under it is still
+     * refused and her next one is taken.
+     */
+    @Timeout(value = 30, unit = TimeUnit.SECONDS)
+    @Test
+    public void closeMessageOfAnotherUserBetweenPollsLeavesTheIdWithItsOwner() throws Exception {
+        var aliceId = "alice-" + UUID.randomUUID();
+        var alicePoll = poll(aliceId, "alice");
+        awaitRegistered(aliceId);
+        assertEquals(200, post(aliceId, "alice", "alice-prompt").get(10, TimeUnit.SECONDS).statusCode());
+        alicePoll.get(10, TimeUnit.SECONDS);
+        awaitTrue(() -> server.getFramework().atmosphereFactory().findResource(aliceId).isEmpty(),
+                "Alice is between two polls");
+
+        closeMessage(aliceId, "bob").get(10, TimeUnit.SECONDS);
+
+        assertEquals(403, poll(aliceId, "bob").get(10, TimeUnit.SECONDS).statusCode(),
+                "the id is still Alice's after Bob's close message");
+        // Taken either way: answered at once with what was kept for her, or left waiting.
+        var next = poll(aliceId, "alice");
+        try {
+            assertEquals(200, next.get(2, TimeUnit.SECONDS).statusCode(), "Alice's next poll is taken under her id");
+        } catch (java.util.concurrent.TimeoutException waiting) {
+            assertTrue(registeredTo(aliceId, "alice"), "Alice's next poll waits under her id");
+        }
+    }
+
     private CompletableFuture<HttpResponse<String>> closeMessage(String trackingId, String user) {
         return httpClient.sendAsync(HttpRequest.newBuilder(uri(trackingId, "close", user, server.getBaseUrl()))
                 .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());

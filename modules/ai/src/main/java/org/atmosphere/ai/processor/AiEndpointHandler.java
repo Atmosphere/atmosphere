@@ -230,7 +230,10 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * ({@link #admitConnection}). Held for as long as that state is: released
      * with it ({@link #releaseConnectionState}, {@link #releaseKeptMemory}),
      * so the id of a connection that left is not free while its conversation
-     * is kept for a run or a reconnect. A connection nobody authenticated
+     * is kept for a run or a reconnect. A client that stops without a
+     * departure (a suspend timeout, a long-polling client that polls no more)
+     * releases nothing: its id expires instead ({@link #expireTrackingId}).
+     * A connection nobody authenticated
      * holds no id: the tracking id is then the only credential, and any
      * client that names it carries the connection on. At most
      * {@link #MAX_TRACKING_ID_OWNERS} ids.
@@ -263,15 +266,23 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
 
     /**
      * How many tracking ids {@link #trackingIdOwners} holds at most. At the
-     * bound, the ids that hold nothing (no connection, no conversation) and
-     * were not connected to for {@link #TRACKING_ID_IDLE} are dropped, and
-     * when every id still holds something an authenticated connection under a
-     * new id is refused rather than left without an owner.
+     * bound the idle ids expire ({@link #expireTrackingId}), and when none is
+     * idle an authenticated connection under a new id is refused rather than
+     * left without an owner.
      */
     static final int MAX_TRACKING_ID_OWNERS = 100_000;
 
-    /** How long an id that holds nothing stays its owner's: longer than a long-polling client is between polls. */
-    private static final Duration TRACKING_ID_IDLE = Duration.ofMinutes(10);
+    /**
+     * How long an id stays its owner's with no connection of the owner under
+     * it and no run going on for it: longer than a long-polling client is
+     * between polls. Past it the id expires ({@link #expireTrackingId}).
+     */
+    private volatile Duration trackingIdIdle = Duration.ofMinutes(10);
+
+    /** Set how long an idle tracking id stays its owner's; for tests. */
+    void trackingIdIdle(Duration idle) {
+        this.trackingIdIdle = idle;
+    }
 
     /** When {@link #trackingIdOwners} was last pruned, so a full map is not scanned per connection. */
     private final java.util.concurrent.atomic.AtomicLong trackingIdOwnersPrunedAt =
@@ -820,6 +831,12 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         var owner = requestIdentity(resource.getRequest());
         if (owner != null) {
             resource.getRequest().setAttribute(CONNECTION_OWNER_ATTRIBUTE, owner);
+            // A close message naming the id ends the connection only when it
+            // carries the identity recorded here, not one read later.
+            resource.getRequest().setAttribute(
+                    org.atmosphere.interceptor.OnDisconnectInterceptor.CLOSE_GUARD_ATTRIBUTE,
+                    (org.atmosphere.interceptor.OnDisconnectInterceptor.CloseGuard)
+                            closing -> sameIdentity(owner, closing));
         }
         assignPerPathBroadcaster(resource);
         registerBroadcastFilters(resource.getBroadcaster());
@@ -959,6 +976,11 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             pruneTrackingIdOwners();
         }
         var now = System.nanoTime();
+        var claimed = trackingIdOwners.get(uuid);
+        if (claimed != null && idle(uuid, claimed, now) && !sameIdentity(claimed.owner(), request)) {
+            // Its owner is long gone: what it left is released before the id changes hands.
+            expireTrackingId(uuid);
+        }
         trackingIdOwners.compute(uuid, (id, held) -> {
             if (held != null) {
                 if (!sameIdentity(held.owner(), request)) {
@@ -1022,12 +1044,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     }
 
     /**
-     * Drop the tracking ids that hold nothing: no connection live or being
-     * admitted, no conversation memory, no memory kept for a parked run, no
-     * run a lost connection left going, and no connection for
-     * {@link #TRACKING_ID_IDLE} (a long-polling client holds nothing between
-     * its first polls). At most once a second, so a full map is not scanned
-     * for every connection.
+     * Expire the idle tracking ids ({@link #expireTrackingId}). At most once
+     * a second, so a full map is not scanned for every connection.
      */
     private void pruneTrackingIdOwners() {
         var now = System.nanoTime();
@@ -1036,17 +1054,60 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 || !trackingIdOwnersPrunedAt.compareAndSet(last, now == 0 ? 1 : now)) {
             return;
         }
-        // Removes an entry only as it was read: one admitted to meanwhile stays.
-        trackingIdOwners.entrySet().removeIf(claim -> claim.getValue().admitting() == 0
-                && now - claim.getValue().seenNanos() > TRACKING_ID_IDLE.toNanos()
-                && holdsNothing(claim.getKey()));
+        for (var claim : trackingIdOwners.entrySet()) {
+            if (idle(claim.getKey(), claim.getValue(), now)) {
+                expireTrackingId(claim.getKey());
+            }
+        }
     }
 
-    /** Whether nothing is kept here under the tracking id {@code uuid}. */
-    private boolean holdsNothing(String uuid) {
-        return !liveConnections.containsKey(uuid) && !keptMemory.contains(uuid)
-                && !deferredReleases.containsKey(uuid)
-                && (memory == null || memory.getHistory(uuid).isEmpty());
+    /**
+     * Whether the tracking id {@code uuid} is idle: no connection of its
+     * owner live under it or being admitted, none for
+     * {@link #trackingIdIdle}, no run a lost connection left going and no
+     * memory kept for a parked run. Its owner stopped without a departure,
+     * or left nothing.
+     */
+    private boolean idle(String uuid, TrackingIdClaim claim, long now) {
+        return claim.admitting() == 0 && now - claim.seenNanos() > trackingIdIdle.toNanos()
+                && !liveConnections.containsKey(uuid) && !keptMemory.contains(uuid)
+                && !deferredReleases.containsKey(uuid);
+    }
+
+    /**
+     * End what an idle tracking id still holds, as the departure its owner
+     * never signalled ({@link #cleanupDisconnected}: the conversation memory
+     * is cleared, the interceptors are told), then free the id. The id stays
+     * its owner's while that runs, and after it when a run of the owner turns
+     * out to go on with the conversation.
+     */
+    private void expireTrackingId(String uuid) {
+        var now = System.nanoTime();
+        var expiring = new java.util.concurrent.atomic.AtomicBoolean();
+        trackingIdOwners.computeIfPresent(uuid, (id, held) -> {
+            if (!idle(uuid, held, now)) {
+                return held;
+            }
+            expiring.set(true);
+            // Held as an admission: not released, and not another identity's, until the cleanup ends.
+            return new TrackingIdClaim(held.owner(), 1, held.seenNanos());
+        });
+        if (!expiring.get()) {
+            return;
+        }
+        try {
+            cleanupDisconnected(recallRunOwner(uuid), uuid, false, true);
+        } catch (RuntimeException e) {
+            logger.warn("Could not release what an idle connection to {} left ({})", pathTemplate, e.toString());
+        } finally {
+            trackingIdOwners.computeIfPresent(uuid, (id, held) -> {
+                var admitting = Math.max(0, held.admitting() - 1);
+                return admitting == 0 && !liveConnections.containsKey(uuid) && !keptMemory.contains(uuid)
+                        && !deferredReleases.containsKey(uuid)
+                        ? null
+                        : new TrackingIdClaim(held.owner(), admitting, held.seenNanos());
+            });
+        }
     }
 
     /**
@@ -1138,6 +1199,10 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      */
     private void untrackLiveConnection(String uuid, AtmosphereResource resource) {
         liveConnections.computeIfPresent(uuid, (id, live) -> live == resource ? null : live);
+        // Idle from now, not from when it connected: its client may be about to reconnect.
+        var now = System.nanoTime();
+        trackingIdOwners.computeIfPresent(uuid, (id, held) ->
+                new TrackingIdClaim(held.owner(), held.admitting(), now));
     }
 
     /**
@@ -3342,6 +3407,12 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             lifecycle.onDisconnect(target, event);
             return;
         }
+        if (closeMessageOfAnotherIdentity(resource)) {
+            // Not logged with the id: it is another user's.
+            logger.debug("Close message to {} ignored: it names a tracking id held by another identity",
+                    pathTemplate);
+            return;
+        }
         if (!replacedUnderItsId(resource, event, resource.uuid())) {
             if (org.atmosphere.ai.resume.RunDisconnectGrace.isTransportLoss(event)) {
                 keepRoomCacheFor(resource);
@@ -3356,6 +3427,32 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         }
         lifecycle.onDisconnect(target, event);
         logger.info(logMessage, resource.uuid());
+    }
+
+    /**
+     * Whether {@code resource} is a close message, not a connection opened
+     * here, that names a tracking id another identity holds. With no
+     * connection suspended under the id (a long-polling client between two
+     * polls) the close message is itself the departing resource, and what it
+     * would release is that identity's.
+     */
+    private boolean closeMessageOfAnotherIdentity(AtmosphereResource resource) {
+        var claim = trackingIdOwners.get(resource.uuid());
+        if (claim == null) {
+            return false;
+        }
+        try {
+            var request = resource.getRequest();
+            return request != null
+                    && request.getAttribute(ENDPOINT_HANDLER_ATTRIBUTE) == null
+                    && org.atmosphere.cpr.HeaderConfig.DISCONNECT_TRANSPORT_MESSAGE.equalsIgnoreCase(
+                            request.getHeader(org.atmosphere.cpr.HeaderConfig.X_ATMOSPHERE_TRANSPORT))
+                    && !sameIdentity(claim.owner(), request);
+        } catch (RuntimeException e) {
+            // A recycled request is a connection's, not a close message being served.
+            logger.trace("Could not read a departing request", e);
+            return false;
+        }
     }
 
     /**

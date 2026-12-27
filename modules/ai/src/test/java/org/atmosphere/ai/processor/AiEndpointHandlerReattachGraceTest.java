@@ -76,6 +76,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -883,6 +884,126 @@ class AiEndpointHandlerReattachGraceTest {
         assertEquals(AiEndpointHandler.Admission.HOLDING, handler.admitConnection(connectionOf("alice", uuid)),
                 "and a client that signed in keeps the id it had, which is its own from then on");
         assertEquals(AiEndpointHandler.Admission.REFUSED, handler.admitConnection(connectionOf(null, uuid)));
+    }
+
+    /**
+     * A client that stops without a departure (its suspend timed out and it
+     * never came back) releases nothing. Its id stays its own while it may
+     * still return, then expires: what it left is released and the id is free
+     * for another identity, instead of being held, with its conversation,
+     * until the application stops.
+     */
+    @Test
+    void theIdOfAClientThatStoppedWithoutADepartureExpiresWithItsConversation() throws Exception {
+        var memory = new InMemoryConversationMemory();
+        newHandler(new HeldRuntime(), memory);
+        var alice = connectionOf("alice", java.util.UUID.randomUUID().toString());
+        handler.onRequest(alice);
+        assertTrue(alice.isSuspended(), "Alice's connection is suspended");
+        var uuid = alice.uuid();
+        memory.addMessage(uuid, org.atmosphere.ai.llm.ChatMessage.user("Alice's question"));
+
+        assertTrue(new BlockingIOCometSupport(config).completeLifecycle(alice, false));
+        assertTrue(handler.liveConnection(uuid).isEmpty(), "the timed-out connection is gone");
+        assertEquals("alice", handler.trackingIdOwner(uuid), "no departure: the id is still Alice's");
+        assertEquals(AiEndpointHandler.Admission.REFUSED, handler.admitConnection(connectionOf("bob", uuid)),
+                "Bob must not get the id while Alice may still come back");
+        assertEquals(1, memory.getHistory(uuid).size(), "and her conversation is kept for her");
+
+        handler.trackingIdIdle(java.time.Duration.ZERO);
+        assertEquals(AiEndpointHandler.Admission.HOLDING, handler.admitConnection(connectionOf("bob", uuid)),
+                "an id idle for long enough is free for another identity");
+        assertEquals("bob", handler.trackingIdOwner(uuid));
+        assertEquals(List.of(), memory.getHistory(uuid), "Alice's conversation was released first, not handed to Bob");
+    }
+
+    /** An id does not expire under a connection of its owner, however long that connection has been open. */
+    @Test
+    void anIdDoesNotExpireUnderALiveConnectionOfItsOwner() throws Exception {
+        var memory = new InMemoryConversationMemory();
+        newHandler(new HeldRuntime(), memory);
+        var alice = connectionOf("alice", java.util.UUID.randomUUID().toString());
+        handler.onRequest(alice);
+        var uuid = alice.uuid();
+        memory.addMessage(uuid, org.atmosphere.ai.llm.ChatMessage.user("Alice's question"));
+
+        handler.trackingIdIdle(java.time.Duration.ZERO);
+        assertEquals(AiEndpointHandler.Admission.REFUSED, handler.admitConnection(connectionOf("bob", uuid)),
+                "Alice is connected: her id is not idle");
+        assertEquals("alice", handler.trackingIdOwner(uuid));
+        assertEquals(1, memory.getHistory(uuid).size(), "her conversation is untouched");
+    }
+
+    /**
+     * With no connection suspended under an id (a long-polling client between
+     * two polls) a close message naming it is itself the departing resource.
+     * One of another identity must release nothing of the id's owner; the
+     * owner's own ends the conversation as before.
+     */
+    @Test
+    void aCloseMessageOfAnotherIdentityReleasesNothingOfAnIdWithNoConnection() throws Exception {
+        var memory = new InMemoryConversationMemory();
+        newHandler(new HeldRuntime(), memory);
+        var alice = connectionOf("alice", java.util.UUID.randomUUID().toString());
+        handler.onRequest(alice);
+        var uuid = alice.uuid();
+        memory.addMessage(uuid, org.atmosphere.ai.llm.ChatMessage.user("Alice's question"));
+        // Her poll ended without a departure: nothing is suspended under the id.
+        assertTrue(new BlockingIOCometSupport(config).completeLifecycle(alice, false));
+
+        handler.onStateChange(leaving(closeMessageOf("bob", uuid)));
+        assertEquals("alice", handler.trackingIdOwner(uuid), "Bob's close message must not free Alice's id");
+        assertEquals(1, memory.getHistory(uuid).size(), "nor clear her conversation");
+        handler.onStateChange(leaving(closeMessageOf(null, uuid)));
+        assertEquals("alice", handler.trackingIdOwner(uuid), "nor must one nobody authenticated");
+        assertEquals(1, memory.getHistory(uuid).size());
+
+        handler.onStateChange(leaving(closeMessageOf("alice", uuid)));
+        assertEquals(null, handler.trackingIdOwner(uuid), "Alice's own close message ends her conversation");
+        assertEquals(List.of(), memory.getHistory(uuid));
+    }
+
+    /**
+     * The connection carries a guard for the close messages naming its id:
+     * it lets through the identity the connection was opened with, as the
+     * handler knows it (here an {@code ai.userId} with no principal), and no
+     * other.
+     */
+    @Test
+    void theConnectionsCloseGuardAllowsOnlyTheIdentityItWasOpenedWith() throws Exception {
+        newHandler(new HeldRuntime(), null);
+        var alice = connectionOf(null, java.util.UUID.randomUUID().toString());
+        alice.getRequest().setAttribute("ai.userId", "alice");
+        handler.onRequest(alice);
+        assertTrue(alice.isSuspended(), "Alice's connection is suspended");
+
+        var guard = (OnDisconnectInterceptor.CloseGuard) alice.getRequest()
+                .getAttribute(OnDisconnectInterceptor.CLOSE_GUARD_ATTRIBUTE);
+        assertNotNull(guard, "an identified connection carries a close guard");
+
+        var bobs = closeMessageOf(null, alice.uuid()).getRequest();
+        bobs.setAttribute("ai.userId", "bob");
+        assertFalse(guard.allows(bobs), "Bob's close message must not end Alice's connection");
+        assertFalse(guard.allows(closeMessageOf(null, alice.uuid()).getRequest()), "nor one of nobody");
+        assertFalse(guard.allows(closeMessageOf("alice-the-principal", alice.uuid()).getRequest()));
+        var alices = closeMessageOf(null, alice.uuid()).getRequest();
+        alices.setAttribute("ai.userId", "alice");
+        assertTrue(guard.allows(alices), "her own does");
+    }
+
+    /** The close message of {@code user} ({@code null} for nobody) naming the tracking id {@code uuid}. */
+    private AtmosphereResourceImpl closeMessageOf(String user, String uuid) {
+        var request = new AtmosphereRequestImpl.Builder().method("POST").pathInfo("/ai/grace")
+                .headers(new HashMap<>(Map.of(
+                        HeaderConfig.X_ATMOSPHERE_TRANSPORT, HeaderConfig.DISCONNECT_TRANSPORT_MESSAGE,
+                        HeaderConfig.X_ATMOSPHERE_TRACKING_ID, uuid)))
+                .build();
+        if (user != null) {
+            java.security.Principal principal = () -> user;
+            request.setAttribute(org.atmosphere.cpr.FrameworkConfig.AUTH_PRINCIPAL, principal);
+        }
+        return new AtmosphereResourceImpl(config, room, request, AtmosphereResponseImpl.newInstance(),
+                mock(BlockingIOCometSupport.class), handler);
     }
 
     /** A WebSocket connection of {@code user} ({@code null} for nobody) naming the tracking id {@code uuid}. */
