@@ -432,16 +432,17 @@ class AdminApiAuthFilterReadGateTest {
     @Test
     void interceptor_refusesAnAnonymousReadOfAGatedHandler() throws Exception {
         var interceptor = interceptor(new MockEnvironment());
-        // The last one as an application serving its controllers under a prefix has it.
+        // The last two as an application serving its controllers under a prefix has them.
         for (var pattern : java.util.List.of("/api/admin/audit", "/api/admin/journal/{coordinationId}/log",
-                "/api/admin/tape/runs/{runId}/steps", "/v1/api/admin/audit")) {
+                "/api/admin/tape/runs/{runId}/steps", "/v1/api/admin/audit",
+                "/api/admin-v2/api/admin/audit")) {
             // The path is one the filter does not read as gated: only the
             // matched handler's pattern says what is being read.
             var req = new MockHttpServletRequest("GET", "/api/admin/overview");
             req.setAttribute(HANDLER_PATTERN, pattern);
             var res = new MockHttpServletResponse();
 
-            assertEquals(false, interceptor.preHandle(req, res, new Object()), pattern);
+            assertEquals(false, interceptor.preHandle(req, res, handlerOf(AtmosphereAdminEndpoint.class)), pattern);
             assertEquals(401, res.getStatus(), pattern);
             assertTrue(res.getContentAsString()
                     .contains("atmosphere.admin.content-read-auth-required"), pattern);
@@ -451,21 +452,45 @@ class AdminApiAuthFilterReadGateTest {
     @Test
     void interceptor_servesAnAuthenticatedReaderAndTheOpenReadPlane() throws Exception {
         var interceptor = interceptor(new MockEnvironment());
+        var adminHandler = handlerOf(AtmosphereAdminEndpoint.class);
 
         var authenticated = new MockHttpServletRequest("GET", "/api/admin/audit");
         authenticated.setAttribute(HANDLER_PATTERN, "/api/admin/audit");
         Principal alice = () -> "alice";
         authenticated.setAttribute("org.atmosphere.auth.principal", alice);
-        assertTrue(interceptor.preHandle(authenticated, new MockHttpServletResponse(), new Object()));
+        assertTrue(interceptor.preHandle(authenticated, new MockHttpServletResponse(), adminHandler));
 
         var open = new MockHttpServletRequest("GET", "/api/admin/overview");
         open.setAttribute(HANDLER_PATTERN, "/api/admin/overview");
-        assertTrue(interceptor.preHandle(open, new MockHttpServletResponse(), new Object()));
+        assertTrue(interceptor.preHandle(open, new MockHttpServletResponse(), adminHandler));
 
         var write = new MockHttpServletRequest("POST", "/api/admin/audit");
         write.setAttribute(HANDLER_PATTERN, "/api/admin/audit");
-        assertTrue(interceptor.preHandle(write, new MockHttpServletResponse(), new Object()),
+        assertTrue(interceptor.preHandle(write, new MockHttpServletResponse(), adminHandler),
                 "writes are gated by the endpoint, not by the read gate");
+    }
+
+    @Test
+    void interceptor_readsTheTokenTheFilterDidNotSeeUnderAPrefix() throws Exception {
+        // Under a controller prefix the filter, mapped to /api/admin/*, never ran.
+        var interceptor = new AtmosphereAdminAutoConfiguration.AdminReadGateInterceptor(
+                new AtmosphereAdminAutoConfiguration.AdminApiAuthFilter(
+                        tokenValidatorAccepting("good", "alice"), new MockEnvironment()));
+
+        var withToken = new MockHttpServletRequest("GET", "/v1/api/admin/audit");
+        withToken.setAttribute(HANDLER_PATTERN, "/v1/api/admin/audit");
+        withToken.addHeader("X-Atmosphere-Auth", "good");
+        assertTrue(interceptor.preHandle(withToken, new MockHttpServletResponse(),
+                handlerOf(AtmosphereAdminEndpoint.class)));
+        assertEquals("alice",
+                ((Principal) withToken.getAttribute("org.atmosphere.auth.principal")).getName());
+
+        var badToken = new MockHttpServletRequest("GET", "/v1/api/admin/audit");
+        badToken.setAttribute(HANDLER_PATTERN, "/v1/api/admin/audit");
+        badToken.addHeader("X-Atmosphere-Auth", "bad");
+        var res = new MockHttpServletResponse();
+        assertEquals(false, interceptor.preHandle(badToken, res, handlerOf(AtmosphereAdminEndpoint.class)));
+        assertEquals(401, res.getStatus());
     }
 
     @Test
@@ -473,15 +498,28 @@ class AdminApiAuthFilterReadGateTest {
         var interceptor = interceptor(new MockEnvironment()
                 .withProperty("atmosphere.admin.http-read-auth-required", "true"));
 
-        var other = new MockHttpServletRequest("GET", "/orders/audit");
-        other.setAttribute(HANDLER_PATTERN, "/orders/audit");
-        assertTrue(interceptor.preHandle(other, new MockHttpServletResponse(), new Object()));
+        // The application's own controllers, whatever their paths look like.
+        for (var pattern : java.util.List.of("/orders/audit", "/tenants/{tenant}/api/admin/audit",
+                "/partner/api/admin/journal/{id}", "/api/admin/audit")) {
+            var other = new MockHttpServletRequest("GET", "/orders/audit");
+            other.setAttribute(HANDLER_PATTERN, pattern);
+            assertTrue(interceptor.preHandle(other, new MockHttpServletResponse(), handlerOf(Object.class)),
+                    pattern);
+            assertTrue(interceptor.preHandle(other, new MockHttpServletResponse(), new Object()), pattern);
+        }
 
         var admin = new MockHttpServletRequest("GET", "/api/admin/overview");
         admin.setAttribute(HANDLER_PATTERN, "/api/admin/overview");
         var res = new MockHttpServletResponse();
-        assertEquals(false, interceptor.preHandle(admin, res, new Object()));
+        assertEquals(false, interceptor.preHandle(admin, res, handlerOf(AtmosphereAdminEndpoint.class)));
         assertEquals(401, res.getStatus());
+    }
+
+    /** A handler method of a controller of type {@code controller}, as Spring MVC hands it to an interceptor. */
+    private static Object handlerOf(Class<?> controller) {
+        var handler = Mockito.mock(org.springframework.web.method.HandlerMethod.class);
+        Mockito.doReturn(controller).when(handler).getBeanType();
+        return handler;
     }
 
     private static final String HANDLER_PATTERN =

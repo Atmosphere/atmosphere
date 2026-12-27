@@ -258,22 +258,7 @@ public class AtmosphereAdminAutoConfiguration {
         public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
                 throws IOException, ServletException {
             var httpReq = (HttpServletRequest) request;
-            var token = httpReq.getHeader("X-Atmosphere-Auth");
-            if (token == null || token.isBlank()) {
-                // Fall back to the ?X-Atmosphere-Auth= query string
-                // since browsers cannot set custom headers on WebSocket /
-                // EventSource upgrades; the REST surface supports it too
-                // so test fixtures that share the token-in-query flow
-                // work.
-                token = httpReq.getParameter("X-Atmosphere-Auth");
-            }
-            java.security.Principal principal = null;
-            if (validator != null && token != null && !token.isBlank()
-                    && validator.validate(token)
-                            instanceof org.atmosphere.auth.TokenValidator.Valid valid) {
-                principal = valid.principal();
-                httpReq.setAttribute("org.atmosphere.auth.principal", principal);
-            }
+            var principal = authenticate(httpReq);
             // Opt-in read auth gate: when
             // atmosphere.admin.http-read-auth-required=true, reject
             // anonymous reads (GET/HEAD/OPTIONS) too. Default false so
@@ -306,6 +291,30 @@ public class AtmosphereAdminAutoConfiguration {
                 return;
             }
             chain.doFilter(request, response);
+        }
+
+        /**
+         * The principal of the {@code X-Atmosphere-Auth} token {@code httpReq}
+         * carries, also set as its {@code org.atmosphere.auth.principal}
+         * attribute; {@code null} without a valid token.
+         */
+        java.security.Principal authenticate(HttpServletRequest httpReq) {
+            var token = httpReq.getHeader("X-Atmosphere-Auth");
+            if (token == null || token.isBlank()) {
+                // Fall back to the ?X-Atmosphere-Auth= query string
+                // since browsers cannot set custom headers on WebSocket /
+                // EventSource upgrades; the REST surface supports it too
+                // so test fixtures that share the token-in-query flow
+                // work.
+                token = httpReq.getParameter("X-Atmosphere-Auth");
+            }
+            if (validator != null && token != null && !token.isBlank()
+                    && validator.validate(token)
+                            instanceof org.atmosphere.auth.TokenValidator.Valid valid) {
+                httpReq.setAttribute("org.atmosphere.auth.principal", valid.principal());
+                return valid.principal();
+            }
+            return null;
         }
 
         /**
@@ -470,22 +479,18 @@ public class AtmosphereAdminAutoConfiguration {
         public boolean preHandle(HttpServletRequest request, HttpServletResponse response,
                                  Object handler) throws IOException {
             if (request.getAttribute("org.atmosphere.auth.principal") != null
-                    || !AdminApiAuthFilter.isReadMethod(request)) {
+                    || !AdminApiAuthFilter.isReadMethod(request)
+                    || !(handler instanceof org.springframework.web.method.HandlerMethod method)
+                    || !AtmosphereAdminEndpoint.class.isAssignableFrom(method.getBeanType())) {
+                // Authenticated, a write, or a handler of the application's own.
                 return true;
             }
+            // The whole pattern: an application may serve its controllers under a prefix.
             var pattern = request.getAttribute(
                     org.springframework.web.servlet.HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
-            // Anywhere in the pattern: an application may serve its controllers under a prefix.
-            var admin = pattern instanceof String matched ? matched.indexOf("/api/admin") : -1;
-            if (admin < 0) {
-                return true;
-            }
-            var route = ((String) pattern).substring(admin);
-            if (!route.equals("/api/admin") && !route.startsWith("/api/admin/")) {
-                return true;
-            }
-            var gate = gates.deniedBy(route);
-            if (gate == null) {
+            var gate = pattern instanceof String matched ? gates.deniedBy(matched) : null;
+            // Under a prefix the filter, mapped to /api/admin/*, did not read the token.
+            if (gate == null || gates.authenticate(request) != null) {
                 return true;
             }
             AdminApiAuthFilter.refuse(response, gate);
