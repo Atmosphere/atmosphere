@@ -204,6 +204,34 @@ public class AtmosphereMetricsTest {
         }
     }
 
+    @Test
+    public void testDisconnectOnMultiBroadcasterResourceCountedOnce() throws Exception {
+        var second = config.getBroadcasterFactory().get(DefaultBroadcaster.class, "second");
+        try {
+            var latch = new CountDownLatch(1);
+            var ar = createResource(latch);
+            broadcaster.addAtmosphereResource(ar);
+            second.addAtmosphereResource(ar);
+
+            ((AtmosphereResourceImpl) ar).dirtyClose();
+
+            assertEquals(0.0, registry.find("atmosphere.connections.active").gauge().value(),
+                    "disconnect ends one connection even when it belonged to several broadcasters");
+            assertEquals(1.0, registry.find("atmosphere.connections.total").counter().count(),
+                    "total counts the connection once");
+            assertEquals(1.0, registry.find("atmosphere.connections.disconnects").counter().count(),
+                    "disconnect is counted once");
+
+            // late broadcaster removals after disconnect must not change the meters
+            broadcaster.removeAtmosphereResource(ar);
+            second.removeAtmosphereResource(ar);
+            assertEquals(0.0, registry.find("atmosphere.connections.active").gauge().value());
+            assertEquals(1.0, registry.find("atmosphere.connections.disconnects").counter().count());
+        } finally {
+            second.destroy();
+        }
+    }
+
     @SuppressWarnings("deprecation")
     private AtmosphereResource createResource(CountDownLatch latch) throws IOException {
         return new AtmosphereResourceImpl(config,
