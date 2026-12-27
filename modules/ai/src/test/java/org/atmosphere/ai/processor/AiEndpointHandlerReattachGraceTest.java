@@ -917,6 +917,75 @@ class AiEndpointHandlerReattachGraceTest {
         assertEquals(List.of(), memory.getHistory(uuid), "Alice's conversation was released first, not handed to Bob");
     }
 
+    /**
+     * What an expiring id held is released before the id changes hands. When
+     * that release fails the id stays its owner's, with the conversation that
+     * could not be cleared, instead of going to the other identity over it.
+     */
+    @Test
+    void anIdWhoseConversationCannotBeReleasedStaysItsOwners() throws Exception {
+        var failing = new java.util.concurrent.atomic.AtomicBoolean();
+        var memory = new InMemoryConversationMemory() {
+            @Override
+            public void clear(String conversationId) {
+                if (failing.get()) {
+                    throw new IllegalStateException("the store is down");
+                }
+                super.clear(conversationId);
+            }
+        };
+        newHandler(new HeldRuntime(), memory);
+        var alice = connectionOf("alice", java.util.UUID.randomUUID().toString());
+        handler.onRequest(alice);
+        var uuid = alice.uuid();
+        memory.addMessage(uuid, org.atmosphere.ai.llm.ChatMessage.user("Alice's question"));
+        assertTrue(new BlockingIOCometSupport(config).completeLifecycle(alice, false));
+        handler.trackingIdIdle(java.time.Duration.ZERO);
+
+        failing.set(true);
+        assertEquals(AiEndpointHandler.Admission.REFUSED, handler.admitConnection(connectionOf("bob", uuid)),
+                "Bob must not get the id over a conversation that was not released");
+        assertEquals("alice", handler.trackingIdOwner(uuid));
+        assertEquals(1, memory.getHistory(uuid).size());
+
+        failing.set(false);
+        assertEquals(AiEndpointHandler.Admission.HOLDING, handler.admitConnection(connectionOf("bob", uuid)),
+                "once it can be released the id is free");
+        assertEquals(List.of(), memory.getHistory(uuid));
+    }
+
+    /**
+     * While what an expiring id held is being released, no connection is
+     * admitted under it, its owner's included: the release would take the
+     * conversation and the runs of the connection being opened.
+     */
+    @Test
+    void noConnectionIsAdmittedUnderAnIdWhileWhatItHeldIsReleased() throws Exception {
+        var duringRelease = new java.util.concurrent.atomic.AtomicReference<AiEndpointHandler.Admission>();
+        var uuid = java.util.UUID.randomUUID().toString();
+        var memory = new InMemoryConversationMemory() {
+            @Override
+            public void clear(String conversationId) {
+                if (duringRelease.get() == null) {
+                    duringRelease.set(handler.admitConnection(connectionOf("alice", uuid)));
+                }
+                super.clear(conversationId);
+            }
+        };
+        newHandler(new HeldRuntime(), memory);
+        var alice = connectionOf("alice", uuid);
+        handler.onRequest(alice);
+        memory.addMessage(uuid, org.atmosphere.ai.llm.ChatMessage.user("Alice's question"));
+        assertTrue(new BlockingIOCometSupport(config).completeLifecycle(alice, false));
+        handler.trackingIdIdle(java.time.Duration.ZERO);
+
+        assertEquals(AiEndpointHandler.Admission.HOLDING, handler.admitConnection(connectionOf("bob", uuid)));
+
+        assertEquals(AiEndpointHandler.Admission.EXPIRING, duringRelease.get(),
+                "Alice's reconnection must wait for the release under way to end");
+        assertEquals("bob", handler.trackingIdOwner(uuid));
+    }
+
     /** An id does not expire under a connection of its owner, however long that connection has been open. */
     @Test
     void anIdDoesNotExpireUnderALiveConnectionOfItsOwner() throws Exception {

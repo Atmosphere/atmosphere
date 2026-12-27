@@ -508,11 +508,32 @@ class AdminApiAuthFilterReadGateTest {
             assertTrue(interceptor.preHandle(other, new MockHttpServletResponse(), new Object()), pattern);
         }
 
+        // A controller of the starter that is not the admin API.
+        for (var pattern : java.util.List.of("/api/console/info", "/api/admin-v2/api/console/info")) {
+            var console = new MockHttpServletRequest("GET", "/api/console/info");
+            console.setAttribute(HANDLER_PATTERN, pattern);
+            assertTrue(interceptor.preHandle(console, new MockHttpServletResponse(),
+                    handlerOf(AtmosphereConsoleInfoEndpoint.class)), pattern);
+        }
+
         var admin = new MockHttpServletRequest("GET", "/api/admin/overview");
         admin.setAttribute(HANDLER_PATTERN, "/api/admin/overview");
         var res = new MockHttpServletResponse();
         assertEquals(false, interceptor.preHandle(admin, res, handlerOf(AtmosphereAdminEndpoint.class)));
         assertEquals(401, res.getStatus());
+    }
+
+    @Test
+    void interceptor_gatesEveryControllerOfTheAdminApi() throws Exception {
+        var interceptor = interceptor(new MockEnvironment());
+        // Not the admin endpoint's own handler: any controller this starter serves the admin API from.
+        var req = new MockHttpServletRequest("GET", "/v1/api/admin/agents/shop/files/content");
+        req.setAttribute(HANDLER_PATTERN, "/v1/api/admin/agents/{name}/files/content");
+        var res = new MockHttpServletResponse();
+
+        assertEquals(false, interceptor.preHandle(req, res, handlerOf(AtmosphereConsoleInfoEndpoint.class)));
+        assertEquals(401, res.getStatus());
+        assertTrue(res.getContentAsString().contains("atmosphere.admin.workspace-read-auth-required"));
     }
 
     /** A handler method of a controller of type {@code controller}, as Spring MVC hands it to an interceptor. */
