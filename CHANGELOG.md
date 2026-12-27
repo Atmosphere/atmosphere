@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.83] - 2026-12-27
+
+### Fixed
+
+- a tool that requires a role runs over tools/call for a caller that holds it
+
+### Changed
+
+- attest the sample sweep re-test at 270316b97a
+- keep each caller lookup's comment on its own method
+- attest the sample sweep re-test at a1b9607e82
+
 ## [4.0.82] - 2026-12-27
 
 ### Fixed
