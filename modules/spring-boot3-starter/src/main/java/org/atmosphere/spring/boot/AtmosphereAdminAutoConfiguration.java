@@ -681,14 +681,16 @@ public class AtmosphereAdminAutoConfiguration {
             if (request.getAttribute("org.atmosphere.auth.principal") != null
                     || !AdminApiAuthFilter.isReadMethod(request)
                     || !(handler instanceof org.springframework.web.method.HandlerMethod method)
-                    || !AtmosphereAdminEndpoint.class.isAssignableFrom(method.getBeanType())) {
+                    || !isAdminController(method.getBeanType())) {
                 // Authenticated, a write, or a handler of the application's own.
                 return true;
             }
             // The whole pattern: an application may serve its controllers under a prefix.
             var pattern = request.getAttribute(
                     org.springframework.web.servlet.HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
-            var gate = pattern instanceof String matched ? gates.deniedBy(matched) : null;
+            // An admin path of theirs: the starter's other controllers are not the admin API.
+            var gate = pattern instanceof String matched && matched.matches(".*/api/admin(/.*)?")
+                    ? gates.deniedBy(matched) : null;
             // Under a prefix the filter, mapped to /api/admin/*, did not read the token.
             if (gate == null || gates.authenticate(request) != null) {
                 return true;
@@ -696,6 +698,15 @@ public class AtmosphereAdminAutoConfiguration {
             AdminApiAuthFilter.refuse(response, gate);
             return false;
         }
+    }
+
+    /**
+     * Whether {@code controller} is one of this starter's controllers: the
+     * ones that serve the admin API, whatever prefix the application puts
+     * before their paths. A proxy of one is in its package too.
+     */
+    static boolean isAdminController(Class<?> controller) {
+        return controller.getPackageName().equals(AtmosphereAdminEndpoint.class.getPackageName());
     }
 
     /** Registers {@link AdminReadGateInterceptor} with Spring MVC. */
