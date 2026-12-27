@@ -1,23 +1,20 @@
 {
-  "sha": "155bb1386baa3cdac3db4922a3b9d349f3d141f2",
-  "version": "4.0.81-SNAPSHOT",
-  "date": "2026-12-18",
+  "sha": "a1b9607e8243aa8d7f173be616b9d9163ff56411",
+  "version": "4.0.82",
+  "date": "2026-12-27",
   "verdict": "clean",
   "ledgers": [
-    "sample-sweep-2026-12-18-4081",
-    "sample-sweep-2026-12-18-retest-final",
-    "sample-sweep-2026-12-18-full2"
+    "sample-sweep-2026-12-27-hotfix-4.0.83"
   ],
   "skipped": [
-    "full pass drove all 33 samples + Expo + CLI on 78917292f0 (29 PASS, 3 PARTIAL on key/token gates, 1 FAIL: rag-chat Observability showed a percentile estimate above the timer's max); fixed in 155bb1386b and every sample on the Console-change re-test list (15) re-driven on 155bb1386b, all PASS, the cap observed on rag-chat and quarkus-ai-chat",
-    "atmosphere.messages.delivered checked against frames received on the five samples that expose metrics (spring-boot-chat Boot 4 and Boot 3, rag-chat, otel-chat, quarkus-ai-chat) on 78917292f0; Boot 3 re-checked on 155bb1386b",
-    "PostgreSQL effect journal: no sample uses it; covered by its module and Quarkus/Spring tests in the cloud build and CI only",
-    "AI metering: only the success path driven end to end; failed and cancelled prompt metering covered by AiTurnMetricsRecordedOnceTest, CancelledCallMeteredOnceTest and MetricsCapturingSessionTest",
-    "Expo, CLI and the Quarkus 4 line not re-run on 155bb1386b: that commit changes only the Console bundle, which they do not serve (Quarkus 4 admin jar checked to point at the new bundle)",
+    "re-test of the blast-radius subset, not a full sweep: 21 samples driven on a1b9607e82 (20 PASS, 1 PARTIAL on a key gate, 0 FAIL) for the changes since 155bb1386b to modules/cpr, modules/ai, modules/mcp, modules/agent, modules/coordinator, modules/admin, both Spring Boot starters and the Quarkus admin extensions",
+    "the other 12 samples (guarded-email-agent, a2a-agent, passivation-agent, durable-sessions, reattach-harness, spring-ai-advisors, channels-chat, ai-classroom, coding-agent, otel-chat, team-rooms, low-level-handlers) not re-driven: outside the blast-radius subset of the changed modules",
+    "Expo and CLI not re-run: atmosphere.js, the Console bundle and cli/ are unchanged since 155bb1386b",
+    "Spring Boot 3 starter and the Quarkus 4 line not driven in a browser: no sample boots on them by default; their admin read gate is covered by module tests in the cloud build and CI",
+    "the release commit changed the version in every pom.xml; no managed dependency version changed, so no full re-sweep",
+    "@Authorize over MCP tools/call: no sample carries an @Authorize tool; covered by AgentMcpToolAuthorizationIntegrationTest (live HTTP and WebSocket) and the module tests; an ungated @AiTool over MCP driven on rag-chat and mcp-server",
     "browser-agent: no COHERE_API_KEY (paid keys off-limits), graceful degradation verified only",
-    "dentist-agent, channels-chat: external messaging channels need tokens; web channel only",
-    "Expo offline banner: needs host network loss (forbidden); room replay on reconnect needs a real device",
-    "otel-chat OTLP export: no collector running; spans produced, exporter connection refused",
-    "CLI: new templates compiled against released 4.0.80 (4.0.81 not on Central yet); run builds GitHub main at 72660c3a26 (samples/cli differ from HEAD only in Console bundle files); post-publish channel checks pending the release"
+    "dentist-agent: external messaging channels need tokens; web channel only",
+    "multi-agent-startup-team: web_search not configured on the server, reported by the fleet; the other three agents completed"
   ]
 }
