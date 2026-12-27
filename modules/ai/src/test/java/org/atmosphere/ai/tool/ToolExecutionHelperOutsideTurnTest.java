@@ -29,8 +29,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A tool called outside a model's turn (an MCP {@code tools/call}) passes the
- * same gates as one a model calls: with nobody to ask and no roles, a tool
- * that needs an approval or a role does not run.
+ * same gates as one a model calls: with nobody to ask, a tool that needs an
+ * approval does not run, and a tool that requires a role or a permission runs
+ * only for a caller that holds it.
  */
 class ToolExecutionHelperOutsideTurnTest {
 
@@ -114,6 +115,56 @@ class ToolExecutionHelperOutsideTurnTest {
 
         assertTrue(refused.getMessage().contains("insufficient authorization"), refused.getMessage());
         assertEquals(0, runs.get(), "a tool the caller has no role for must not run");
+    }
+
+    @Test
+    void aToolThatRequiresARoleRunsForACallerThatHoldsIt() throws Exception {
+        ToolAuthorizationRegistry.register("delete_user", new ToolAuthorization(Set.of("admin"), Set.of()));
+
+        var result = ToolExecutionHelper.executeOutsideTurn(tool("delete_user").build(), Map.of("id", "dave"),
+                Set.of("admin"), Set.of());
+
+        assertEquals(Map.of("done", "dave"), result);
+        assertEquals(1, runs.get());
+    }
+
+    @Test
+    void aToolThatRequiresARoleIsRefusedForACallerWithAnotherRole() {
+        ToolAuthorizationRegistry.register("delete_user", new ToolAuthorization(Set.of("admin"), Set.of()));
+
+        var refused = assertThrows(ToolNotExecutedException.class,
+                () -> ToolExecutionHelper.executeOutsideTurn(tool("delete_user").build(), Map.of("id", "dave"),
+                        Set.of("support"), Set.of()));
+
+        assertTrue(refused.getMessage().contains("insufficient authorization"), refused.getMessage());
+        assertEquals(0, runs.get());
+    }
+
+    @Test
+    void aToolThatRequiresAPermissionRunsForACallerThatHoldsIt() throws Exception {
+        ToolAuthorizationRegistry.register("delete_user",
+                new ToolAuthorization(Set.of(), Set.of("users:delete")));
+
+        assertThrows(ToolNotExecutedException.class,
+                () -> ToolExecutionHelper.executeOutsideTurn(tool("delete_user").build(), Map.of("id", "dave"),
+                        Set.of("admin"), Set.of()));
+        assertEquals(0, runs.get(), "a role is not the permission the tool asks for");
+
+        ToolExecutionHelper.executeOutsideTurn(tool("delete_user").build(), Map.of("id", "dave"),
+                Set.of(), Set.of("users:delete"));
+        assertEquals(1, runs.get());
+    }
+
+    @Test
+    void aRoleDoesNotStandInForAnApproval() {
+        var refund = tool("issue_refund").requiresApproval("Refund this order?").build();
+
+        var refused = assertThrows(ToolNotExecutedException.class,
+                () -> ToolExecutionHelper.executeOutsideTurn(refund, Map.of("id", "A-1"),
+                        Set.of("admin"), Set.of()));
+
+        assertTrue(refused.getMessage().contains("requires approval"), refused.getMessage());
+        assertEquals(0, runs.get());
     }
 
     @Test

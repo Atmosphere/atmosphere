@@ -36,6 +36,7 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -638,9 +639,10 @@ public final class ToolExecutionHelper {
      * {@link #executeWithApproval(String, ToolDefinition, Map, StreamingSession, ApprovalStrategy, ToolApprovalPolicy, Map)}:
      * argument validation, {@code @Authorize}, the tool permission policy,
      * {@code @RequiresApproval} and the execution time limit. Such a caller has
-     * no turn to ask an approver in and carries no roles or permissions, so a
-     * tool that needs an approval and a tool that requires a role or a
-     * permission are refused (default deny).</p>
+     * no turn to ask an approver in, and this form carries no roles or
+     * permissions, so a tool that needs an approval and a tool that requires a
+     * role or a permission are refused (default deny). A caller whose roles
+     * are known uses {@link #executeOutsideTurn(ToolDefinition, Map, Set, Set)}.</p>
      *
      * @param tool the tool
      * @param args the arguments
@@ -652,11 +654,41 @@ public final class ToolExecutionHelper {
      */
     public static Object executeOutsideTurn(ToolDefinition tool, Map<String, Object> args)
             throws Exception {
+        return executeOutsideTurn(tool, args, Set.of(), Set.of());
+    }
+
+    /**
+     * Run a tool for a caller that is not a model's turn and whose roles and
+     * permissions are known, such as an authenticated MCP {@code tools/call}.
+     *
+     * <p>As {@link #executeOutsideTurn(ToolDefinition, Map)}, with
+     * {@code @Authorize} decided on the roles and permissions given: a tool
+     * that requires a role or a permission runs for a caller that holds it and
+     * is refused for any other. A tool that needs an approval is still refused:
+     * a role does not stand in for an approver.</p>
+     *
+     * @param tool        the tool
+     * @param args        the arguments
+     * @param roles       the caller's roles; empty for a caller with none
+     * @param permissions the caller's permissions; empty for a caller with none
+     * @return the tool's own return value
+     * @throws ToolNotExecutedException when the tool did not run to its end:
+     *                                  refused by a gate, invalid arguments, or
+     *                                  the execution time limit
+     * @throws Exception                what the tool itself threw
+     */
+    public static Object executeOutsideTurn(ToolDefinition tool, Map<String, Object> args,
+                                            Set<String> roles, Set<String> permissions)
+            throws Exception {
+        var caller = new CallerAuthorities(
+                roles == null ? Set.of() : Set.copyOf(roles),
+                permissions == null ? Set.of() : Set.copyOf(permissions));
         var call = new CapturingExecutor(tool.executor());
         var gated = new ToolDefinition(tool.name(), tool.description(), tool.parameters(),
                 tool.returnType(), call, tool.approvalMessage(), tool.approvalTimeout(),
                 tool.executionTimeout(), tool.kind());
-        var answer = executeWithApproval(tool.name(), gated, args, null, null, null, Map.of());
+        var answer = executeWithApproval(tool.name(), gated, args, null, null, null,
+                Map.<Class<?>, Object>of(CallerAuthorities.class, caller));
         var outcome = call.outcome.get();
         // A tool that ran past its time limit is reported as timed out, even
         // when it ignored the interrupt and returned, or threw for it.
@@ -667,6 +699,14 @@ public final class ToolExecutionHelper {
             throw outcome.thrown();
         }
         return outcome.value();
+    }
+
+    /**
+     * The roles and permissions of a caller that has no connection to read
+     * them from, carried in the scope of one call for the {@code @Authorize}
+     * gate.
+     */
+    private record CallerAuthorities(Set<String> roles, Set<String> permissions) {
     }
 
     /** How the answer for a tool stopped at its execution time limit starts. */
@@ -966,8 +1006,14 @@ public final class ToolExecutionHelper {
         // have to release it.
         var authorization = ToolAuthorizationRegistry.get(toolName);
         if (!authorization.isEmpty()) {
-            var callerRoles = extractCallerSet(resource, "ai.userRoles");
-            var callerPermissions = extractCallerSet(resource, "ai.userPermissions");
+            // A caller with a connection is read from its request; one without
+            // (an MCP tools/call) brings what its own request carried.
+            var carried = resource == null && scope.get(CallerAuthorities.class)
+                    instanceof CallerAuthorities authorities ? authorities : null;
+            var callerRoles = carried != null ? carried.roles()
+                    : extractCallerSet(resource, "ai.userRoles");
+            var callerPermissions = carried != null ? carried.permissions()
+                    : extractCallerSet(resource, "ai.userPermissions");
             if (!authorization.isAuthorized(callerRoles, callerPermissions)) {
                 logger.info("Tool {} denied by @Authorize: required roles={}, "
                                 + "required permissions={}, caller roles={}, caller permissions={}",

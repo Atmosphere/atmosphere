@@ -47,9 +47,10 @@ import static org.mockito.Mockito.when;
 
 /**
  * An {@code @AiTool} served over the MCP endpoint keeps the gates it has in a
- * model's turn: an MCP {@code tools/call} cannot be asked for an approval and
- * carries no roles, so a {@code @RequiresApproval} tool and an
- * {@code @Authorize} tool are refused there and do not run.
+ * model's turn: an MCP {@code tools/call} cannot be asked for an approval, so
+ * a {@code @RequiresApproval} tool is refused there and does not run; an
+ * {@code @Authorize} tool runs for a caller whose request carries the role it
+ * requires and is refused for every other.
  */
 class CoordinatorMcpToolGateTest {
 
@@ -107,9 +108,16 @@ class CoordinatorMcpToolGateTest {
     }
 
     private JsonNode call(String tool, String arguments) {
+        return call(tool, arguments, null);
+    }
+
+    /** A {@code tools/call} of a caller whose request carries {@code roles} as {@code ai.userRoles}. */
+    private JsonNode call(String tool, String arguments, Object roles) {
         var handler = (McpHandler) framework.getAtmosphereHandlers().get("/atmosphere/agent/mcp-gate-coordinator/mcp").atmosphereHandler();
         var resource = mock(AtmosphereResource.class);
-        when(resource.getRequest()).thenReturn(mock(AtmosphereRequest.class));
+        var request = mock(AtmosphereRequest.class);
+        when(request.getAttribute("ai.userRoles")).thenReturn(roles);
+        when(resource.getRequest()).thenReturn(request);
         when(resource.uuid()).thenReturn("mcp-caller");
         var response = handler.protocolHandler().handleMessage(resource,
                 "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\""
@@ -144,5 +152,22 @@ class CoordinatorMcpToolGateTest {
         assertTrue(result.get("content").get(0).get("text").stringValue().contains("insufficient authorization"),
                 result.toString());
         assertEquals(List.of(), RAN, "a tool reserved for a role must not run for a caller without it");
+    }
+
+    @Test
+    void aToolThatRequiresARoleRunsForACallerThatHoldsIt() {
+        var result = call("delete_user", "{\"user\":\"dave\"}", java.util.Set.of("admin"));
+
+        assertFalse(result.get("isError").asBoolean(), result.toString());
+        assertEquals("deleted dave", result.get("content").get(0).get("text").stringValue());
+        assertEquals(List.of("delete_user"), RAN);
+    }
+
+    @Test
+    void aToolThatRequiresARoleIsRefusedForACallerWithAnotherRole() {
+        var result = call("delete_user", "{\"user\":\"dave\"}", "support,billing");
+
+        assertTrue(result.get("isError").asBoolean(), result.toString());
+        assertEquals(List.of(), RAN);
     }
 }

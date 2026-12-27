@@ -529,7 +529,7 @@ public final class McpProtocolHandler {
         }
 
         int argCount = arguments != null ? arguments.size() : 0;
-        var principalName = resolvePrincipal(resource);
+        var caller = resolveCaller(resource);
 
         // Bind the server→client request surface for the duration of this
         // invocation so an @McpTool that injects an McpServerContext can issue
@@ -538,9 +538,9 @@ public final class McpProtocolHandler {
         try {
             if (tracing != null) {
                 return tracing.traced("tool", toolName, argCount,
-                        () -> executeToolCall(id, tool, arguments, principalName));
+                        () -> executeToolCall(id, tool, arguments, caller));
             }
-            return executeToolCall(id, tool, arguments, principalName);
+            return executeToolCall(id, tool, arguments, caller);
         } catch (IllegalArgumentException e) {
             return JsonRpc.Response.error(id, JsonRpc.INVALID_PARAMS, e.getMessage());
         } catch (InvocationTargetException e) {
@@ -618,16 +618,16 @@ public final class McpProtocolHandler {
     McpTask startToolTask(AtmosphereResource resource, McpRegistry.ToolEntry tool, JsonNode params,
                           McpTaskManager.Owner owner) {
         var arguments = params != null && params.has("arguments") ? params.get("arguments") : null;
-        var principal = resolvePrincipal(resource);
+        var caller = resolveCaller(resource);
         var task = taskManager.create(McpTaskManager.DEFAULT_TTL_MS, owner);
-        Thread.startVirtualThread(() -> runToolIntoTask(task, tool, arguments, principal));
+        Thread.startVirtualThread(() -> runToolIntoTask(task, tool, arguments, caller));
         return task;
     }
 
     private void runToolIntoTask(McpTask task, McpRegistry.ToolEntry tool,
-                                 JsonNode arguments, String principal) {
-        var run = runToolWithPrincipal(tool, arguments, principal, McpInputContext.empty());
-        applyRunToTask(task, tool, arguments, principal, McpInputContext.empty(), run);
+                                 JsonNode arguments, McpRegistry.Caller caller) {
+        var run = runToolWithPrincipal(tool, arguments, caller, McpInputContext.empty());
+        applyRunToTask(task, tool, arguments, caller, McpInputContext.empty(), run);
     }
 
     /**
@@ -639,9 +639,9 @@ public final class McpProtocolHandler {
      * the next round.
      */
     private void applyRunToTask(McpTask task, McpRegistry.ToolEntry tool, JsonNode arguments,
-                                String principal, McpInputContext input, ToolRun run) {
+                                McpRegistry.Caller caller, McpInputContext input, ToolRun run) {
         if (run.needsInput()) {
-            task.resumption(new TaskResumption(tool, arguments, principal,
+            task.resumption(new TaskResumption(tool, arguments, caller,
                     input.responses(), run.inputRequests()));
             task.transition(McpTask.Status.INPUT_REQUIRED, "Awaiting client input");
             return;
@@ -680,8 +680,8 @@ public final class McpProtocolHandler {
         var input = new McpInputContext(merged);
         task.transition(McpTask.Status.WORKING, "Resuming with client input");
         Thread.startVirtualThread(() -> {
-            var run = runToolWithPrincipal(prev.tool(), prev.arguments(), prev.principal(), input);
-            applyRunToTask(task, prev.tool(), prev.arguments(), prev.principal(), input, run);
+            var run = runToolWithPrincipal(prev.tool(), prev.arguments(), prev.caller(), input);
+            applyRunToTask(task, prev.tool(), prev.arguments(), prev.caller(), input, run);
         });
         return true;
     }
@@ -704,7 +704,7 @@ public final class McpProtocolHandler {
      */
     ToolRun runToolCall(AtmosphereResource resource, McpRegistry.ToolEntry tool,
                         JsonNode arguments, McpInputContext input) {
-        return runToolWithPrincipal(tool, arguments, resolvePrincipal(resource), input);
+        return runToolWithPrincipal(tool, arguments, resolveCaller(resource), input);
     }
 
     /**
@@ -715,15 +715,15 @@ public final class McpProtocolHandler {
      * rather than a failure so the dialect can return an {@code InputRequiredResult}.
      */
     private ToolRun runToolWithPrincipal(McpRegistry.ToolEntry tool, JsonNode arguments,
-                                         String principal, McpInputContext input) {
+                                         McpRegistry.Caller caller, McpInputContext input) {
         CURRENT_INPUT.set(input == null ? McpInputContext.empty() : input);
         try {
             int argCount = arguments != null ? arguments.size() : 0;
             // Keep the tool span (SEP-414/observability) on this path too.
             var resp = tracing != null
                     ? tracing.traced("tool", tool.name(), argCount,
-                            () -> executeToolCall(null, tool, arguments, principal))
-                    : executeToolCall(null, tool, arguments, principal);
+                            () -> executeToolCall(null, tool, arguments, caller))
+                    : executeToolCall(null, tool, arguments, caller);
             // executeToolCall returns a success envelope on a normal return.
             @SuppressWarnings("unchecked")
             var callResult = (Map<String, Object>) resp.result();
@@ -757,7 +757,7 @@ public final class McpProtocolHandler {
     private JsonRpc.Response executeToolCall(Object id,
                                               McpRegistry.ToolEntry tool,
                                               JsonNode arguments,
-                                              String principalName) throws Exception {
+                                              McpRegistry.Caller caller) throws Exception {
         try {
             Object result;
             if (tool.isDynamic()) {
@@ -769,8 +769,12 @@ public final class McpProtocolHandler {
                 // identity-aware form to gate writes through
                 // ControlAuthorizer.authorize with a real principal instead
                 // of null.
-                if (handler instanceof McpRegistry.IdentityAwareToolHandler aware) {
-                    result = aware.execute(argMap, principalName);
+                if (handler instanceof McpRegistry.CallerAwareToolHandler aware) {
+                    // The @AiTool bridges decide a tool's @Authorize on the
+                    // caller's roles and permissions.
+                    result = aware.execute(argMap, caller);
+                } else if (handler instanceof McpRegistry.IdentityAwareToolHandler aware) {
+                    result = aware.execute(argMap, caller.principal());
                 } else {
                     result = handler.execute(argMap);
                 }
@@ -866,6 +870,18 @@ public final class McpProtocolHandler {
      * Returns {@code null} for anonymous requests — downstream authorizer
      * decides whether to admit them.
      */
+    /**
+     * Who sent the request: its principal, and the roles and permissions its
+     * request carries in {@code ai.userRoles} and {@code ai.userPermissions},
+     * the attributes the {@code @Authorize} gate reads in a model's turn. Read
+     * while the request is live: a tool may run after it was recycled.
+     */
+    private static McpRegistry.Caller resolveCaller(AtmosphereResource resource) {
+        return new McpRegistry.Caller(resolvePrincipal(resource),
+                org.atmosphere.ai.tool.ToolExecutionHelper.extractCallerSet(resource, "ai.userRoles"),
+                org.atmosphere.ai.tool.ToolExecutionHelper.extractCallerSet(resource, "ai.userPermissions"));
+    }
+
     private static String resolvePrincipal(AtmosphereResource resource) {
         if (resource == null || resource.getRequest() == null) {
             return null;
@@ -969,7 +985,7 @@ public final class McpProtocolHandler {
         }
         var task = taskManager.create(requestedTtl, owner);
         var arguments = params.has("arguments") ? params.get("arguments") : null;
-        var principal = resolvePrincipal(resource);
+        var caller = resolveCaller(resource);
 
         // Snapshot the initial (working) envelope before dispatching the worker
         // so a fast-completing synchronous tool can't flip the status to
@@ -984,7 +1000,7 @@ public final class McpProtocolHandler {
             // the worker thread that actually runs it and cleared in finally.
             bindServerContext(resource);
             try {
-                var underlying = executeToolCall(id, tool, arguments, principal);
+                var underlying = executeToolCall(id, tool, arguments, caller);
                 if (underlying.error() == null && underlying.result() instanceof Map<?, ?> rawMap) {
                     @SuppressWarnings("unchecked")
                     var resMap = (Map<String, Object>) rawMap;
