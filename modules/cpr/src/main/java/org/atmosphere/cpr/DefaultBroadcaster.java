@@ -1747,6 +1747,10 @@ public class DefaultBroadcaster implements Broadcaster {
                     null;
             if (!backwardCompatible && parentUUID != null) {
                 AtmosphereResource p = config.resourcesFactory().findResource(parentUUID).orElse(null);
+                if (p != null) {
+                    // The one registered under the uuid may be another connection's.
+                    p = Utils.websocketResource(r);
+                }
                 if (p != null && !membership.contains(p)) {
                     notifyAndAdd(p);
                 } else if (p == null) {

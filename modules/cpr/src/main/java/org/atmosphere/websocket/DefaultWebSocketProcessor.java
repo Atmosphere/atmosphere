@@ -67,6 +67,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -325,7 +326,7 @@ public class DefaultWebSocketProcessor implements WebSocketProcessor, Serializab
         } finally {
             if (cleanUpAfterDisconnect) {
                 logger.warn("Problem opening websocket for {}", r.uuid());
-                framework.atmosphereFactory().remove(r.uuid());
+                unregister(r);
 
                 ((AtmosphereResourceEventImpl) r.getAtmosphereResourceEvent()).setCancelled(true);
                 ((AsynchronousProcessor) framework.getAsyncSupport()).completeLifecycle(r, true);
@@ -738,20 +739,19 @@ public class DefaultWebSocketProcessor implements WebSocketProcessor, Serializab
                     if (allowedToClose) {
                         // The delay lets a client that reconnects at once keep its resource. A close
                         // the server started (an idle eviction marks the event cancelled) has no
-                        // client coming back, and its initiator may already have unregistered the
-                        // resource the delayed close looks up.
+                        // client coming back.
                         boolean serverInitiated = resource.getAtmosphereResourceEvent().isCancelled();
                         if ((ff || closingTime > 0) && !serverInitiated) {
                             completeLifecycle = false;
                             logger.debug("Delaying closing operation for firefox and resource {}", resource.uuid());
                             ExecutorsFactory.getScheduler(framework.getAtmosphereConfig()).schedule(() -> {
-                                // Do not close if the resource has reconnected already
-                                framework.atmosphereFactory().findResource(resource.uuid())
-                                        .filter(AtmosphereResource::isSuspended)
-                                        .ifPresent(currentResource -> {
-                                            executeClose(webSocket, closeCode);
-                                            finish(webSocket, currentResource, r, s, false);
-                                        });
+                                // A client that reconnected may have ended this connection already.
+                                // Only this one is closed: the resource registered under its uuid
+                                // by now may be another connection's.
+                                if (!resource.isCancelled()) {
+                                    executeClose(webSocket, closeCode);
+                                    finish(webSocket, resource, r, s, false);
+                                }
                                 return null;
                             }, ff ? (closingTime == 0 ? 1000 : closingTime) : closingTime, TimeUnit.MILLISECONDS);
                             resource.getAndSetPendingClose();
@@ -781,9 +781,24 @@ public class DefaultWebSocketProcessor implements WebSocketProcessor, Serializab
         return closeCode <= 1001 || closeCode > allowedCode;
     }
 
+    /**
+     * {@link org.atmosphere.cpr.AtmosphereResourceFactory#remove(String)}, by identity: another
+     * connection may be registered under the uuid of the one that ends.
+     */
+    private void unregister(AtmosphereResource resource) {
+        var removed = new AtomicBoolean();
+        framework.atmosphereFactory().resources().computeIfPresent(resource.uuid(), (uuid, registered) -> {
+            removed.set(registered == resource);
+            return registered == resource ? null : registered;
+        });
+        if (removed.get()) {
+            resource.removeFromAllBroadcasters();
+        }
+    }
+
     private void finish(WebSocket webSocket, AtmosphereResource resource, AtmosphereRequest r, AtmosphereResponse s, boolean closeWebSocket) {
         // Don't take any risk in case something goes wrong and remove the associated resource.
-        framework.atmosphereFactory().remove(resource.uuid());
+        unregister(resource);
         if (webSocket != null) {
             try {
                 r.setAttribute(WebSocket.CLEAN_CLOSE, Boolean.TRUE);

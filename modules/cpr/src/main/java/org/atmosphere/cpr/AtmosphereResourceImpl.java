@@ -340,7 +340,7 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
                         b.destroy();
                     }
                 }
-                removeFromAllBroadcasters();
+                leaveAllBroadcasters();
 
                 try {
                     req.setAttribute(ApplicationConfig.RESUMED_ON_TIMEOUT, Boolean.FALSE);
@@ -800,6 +800,39 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
     }
 
     /**
+     * {@link #removeFromAllBroadcasters()}, for a resource that ends. A
+     * broadcaster removes by equality, which is by uuid, and a resource holds its
+     * path's broadcaster before it is suspended: one that ends without ever being
+     * subscribed must not take off the other connection subscribed under its uuid.
+     */
+    private void leaveAllBroadcasters() {
+        // A WebSocket frame's resource stands for the connection it came through.
+        var connection = transport == TRANSPORT.WEBSOCKET ? Utils.websocketResource(this) : this;
+        for (Broadcaster b : broadcasters) {
+            try {
+                if (subscribedByAnotherConnection(b, connection)) {
+                    removeBroadcaster(b);
+                } else {
+                    b.removeAtmosphereResource(this);
+                }
+            } catch (Exception ex) {
+                logger.trace("", ex);
+            }
+        }
+    }
+
+    private boolean subscribedByAnotherConnection(Broadcaster b, AtmosphereResource connection) {
+        boolean another = false;
+        for (AtmosphereResource member : b.getAtmosphereResources()) {
+            if (member == this || member == connection) {
+                return false;
+            }
+            another |= equals(member);
+        }
+        return another;
+    }
+
+    /**
      * Notify {@link AtmosphereResourceEventListener} thah an unexpected exception occured.
      *
      */
@@ -904,11 +937,13 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
                 disconnectDispatch.awaitDispatch();
 
                 if (config.getBroadcasterFactory() != null) {
-                    removeFromAllBroadcasters();
+                    leaveAllBroadcasters();
                     if (transport.equals(TRANSPORT.WEBSOCKET)) {
-                        String parentUUID = (String) req.getAttribute(SUSPENDED_ATMOSPHERE_RESOURCE_UUID);
-                        config.resourcesFactory().findResource(parentUUID)
-                                .ifPresent(AtmosphereResource::removeFromAllBroadcasters);
+                        // Cancelling a frame's resource ends the connection it came through.
+                        var connection = (AtmosphereResourceImpl) Utils.websocketResource(this);
+                        if (connection != this) {
+                            connection.leaveAllBroadcasters();
+                        }
                     }
                 }
 
@@ -1027,14 +1062,14 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
             return null;
         });
         if (removed[0]) {
-            removeFromAllBroadcasters();
+            leaveAllBroadcasters();
         }
     }
 
     public void _destroy() {
         try {
             if (state.get() != LifecycleState.CANCELLED) {
-                removeFromAllBroadcasters();
+                leaveAllBroadcasters();
             }
             broadcasters.clear();
             broadcasterIdIndex.clear();

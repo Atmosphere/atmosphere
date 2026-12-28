@@ -292,15 +292,19 @@ public class DefaultAtmosphereResourceFactory implements AtmosphereResourceFacto
 
     /**
      * Un register an {@link AtmosphereResource} for being a candidate to {@link #find(String)} operation.
+     * By identity: equality is by uuid, and another connection may be registered under it by now.
      *
      * @param r {@link AtmosphereResource}
      */
     @Override
     public void unRegisterUuidForFindCandidate(AtmosphereResource r) {
-        Object o = resources.remove(r.uuid());
-        if (o != null) {
+        resources.computeIfPresent(r.uuid(), (uuid, registered) -> {
+            if (registered != r) {
+                return registered;
+            }
             logger.trace("Removing: {}", r);
-        }
+            return null;
+        });
     }
 
     @Override

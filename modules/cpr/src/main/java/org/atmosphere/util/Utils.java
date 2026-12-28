@@ -212,8 +212,27 @@ public final class Utils {
         return !isWebSocket || isOK;
     }
 
+    /**
+     * The connection {@code r} belongs to when it was dispatched over a
+     * WebSocket: the resource of the socket it came through. Another connection
+     * may be registered under the same uuid, so the uuid only decides when the
+     * socket cannot be told.
+     *
+     * @param r the resource of a WebSocket's handshake, or of one of its frames
+     * @return the socket's resource, or {@code r} when there is none
+     */
     public static AtmosphereResource websocketResource(AtmosphereResource r) {
-        String parentUUID = (String) ((AtmosphereResourceImpl) r).getRequest(false).getAttribute(SUSPENDED_ATMOSPHERE_RESOURCE_UUID);
+        var impl = (AtmosphereResourceImpl) r;
+        var webSocket = impl.webSocket();
+        if (webSocket == null && impl.getResponse(false) != null
+                && impl.getResponse(false).getAsyncIOWriter() instanceof WebSocket writer) {
+            webSocket = writer;
+        }
+        if (webSocket != null) {
+            var connection = webSocket.resource();
+            return connection != null ? connection : r;
+        }
+        String parentUUID = (String) impl.getRequest(false).getAttribute(SUSPENDED_ATMOSPHERE_RESOURCE_UUID);
         if (parentUUID != null) {
             return r.getAtmosphereConfig().resourcesFactory().findResource(parentUUID).orElse(r);
         }
