@@ -107,6 +107,8 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
     private final AtomicBoolean isSuspendEvent = new AtomicBoolean();
     private volatile AtmosphereHandler atmosphereHandler;
     private String uuid;
+    // Who the request was authenticated as when it passed the TrackingIdGate, null for nobody.
+    private volatile Object trackingIdOwner;
     protected volatile HttpSession session;
     private volatile boolean disableSuspendEvent;
     private volatile TRANSPORT transport;
@@ -211,6 +213,14 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
         return this;
     }
 
+
+    Object trackingIdOwner() {
+        return trackingIdOwner;
+    }
+
+    void trackingIdOwner(Object owner) {
+        trackingIdOwner = owner;
+    }
 
     protected void register() {
         if (!Utils.pollableTransport(transport()) && !Utils.webSocketMessage(this)) {

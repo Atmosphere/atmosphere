@@ -70,6 +70,32 @@ Register `AtmosphereServlet` in `web.xml` or programmatically:
 </servlet>
 ```
 
+## Tracking ids and identity
+
+A client names the tracking id (`X-Atmosphere-tracking-id`) of its connection, and
+the server adopts any well-formed one. The id routes; it does not authenticate. When
+requests are authenticated, by the container (`getUserPrincipal()`) or by
+`AuthInterceptor`, a live connection keeps its id to the user it was authenticated
+as, whatever the handler:
+
+- an HTTP request that names the id and was authenticated as somebody else, or as
+  nobody, is answered `403`: a connection, a posted message, a room frame or a close
+  message; a WebSocket is closed. The same user's next connection replaces the
+  previous one, as before.
+- the check runs after the interceptors with the `FIRST_BEFORE_DEFAULT` priority and
+  before all others. An identity set by a later interceptor, or by the handler,
+  comes too late to be checked.
+- a connection nobody was authenticated on is not protected: whoever names its id is
+  taken for its client.
+- nothing is protected while no connection is live under the id, as between two
+  long-polls. A room member that long-polls stays a member meanwhile, and a room
+  frame posted under its id by another user is then taken for the member's.
+
+A request that is turned away (`403`, a `401` of `AuthInterceptor`, a WebSocket handshake
+answered `400` or more) ends under a uuid the server generates, which is what
+`AtmosphereResource.uuid()` says from then on. The end of one connection leaves
+another one registered under the same id connected and subscribed.
+
 ## GraalVM Native Image
 
 Native support is not one switch: reflective registration and annotation discovery

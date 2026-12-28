@@ -55,6 +55,7 @@ public abstract class AsynchronousProcessor implements AsyncSupport<AtmosphereRe
     private EndpointMapper<AtmosphereHandlerWrapper> mapper;
     private final ReentrantLock broadcasterFactoryLock = new ReentrantLock();
     private final ReentrantLock resourceLock = new ReentrantLock();
+    private final TrackingIdGate trackingIdGate = new TrackingIdGate();
     private final long closingTime;
     private final boolean closeOnCancel;
 
@@ -350,10 +351,16 @@ public abstract class AsynchronousProcessor implements AsyncSupport<AtmosphereRe
     public Action invokeInterceptors(List<AtmosphereInterceptor> c, AtmosphereResource r, int tracing) {
         Action a = Action.CONTINUE;
         try {
+            int gate = TrackingIdGate.position(c);
+            int index = 0;
             for (AtmosphereInterceptor arc : c) {
 
                 if (!((AtmosphereResourceImpl) r).isInScope()) {
                     logger.warn("Request closed during processing {} and transport {}", r.uuid(), r.transport());
+                    return Action.CANCELLED;
+                }
+
+                if (index++ == gate && !trackingIdGate.admit(config, (AtmosphereResourceImpl) r)) {
                     return Action.CANCELLED;
                 }
 
@@ -383,6 +390,9 @@ public abstract class AsynchronousProcessor implements AsyncSupport<AtmosphereRe
                 if (logger.isTraceEnabled()) {
                     logger.trace("\t {}: {} for {}", tracing++, arc.getClass().getName(), r.uuid());
                 }
+            }
+            if (index == gate && !trackingIdGate.admit(config, (AtmosphereResourceImpl) r)) {
+                return Action.CANCELLED;
             }
             return a;
         } catch (Exception t) {

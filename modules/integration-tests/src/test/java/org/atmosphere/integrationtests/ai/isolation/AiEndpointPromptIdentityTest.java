@@ -94,7 +94,7 @@ public class AiEndpointPromptIdentityTest {
         awaitRegistered(aliceId);
 
         var bobPost = post(aliceId, "bob", "bob-prompt");
-        assertEquals(503, bobPost.get(10, TimeUnit.SECONDS).statusCode(),
+        assertEquals(403, bobPost.get(10, TimeUnit.SECONDS).statusCode(),
                 "Bob's prompt naming Alice's connection must be refused");
         Thread.sleep(300);
         assertTrue(PromptIsolationTestEndpoint.INVOCATIONS.isEmpty(),

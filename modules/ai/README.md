@@ -1621,7 +1621,10 @@ would any other.
 
 A connection that is authenticated when it reaches the endpoint (a principal, or an
 `ai.userId` request attribute an interceptor set) holds its tracking id: a connection
-of another identity under the same id is refused. The id stays its owner's between
+of another identity under the same id is refused. A prompt or a close message sent
+under the id of a live connection by another principal is answered `403` before it
+reaches the endpoint (see the `atmosphere-runtime`
+[README](../cpr/README.md#tracking-ids-and-identity)). The id stays its owner's between
 connections, for `atmosphere.ai.tracking-id.idle` (env `LLM_TRACKING_ID_IDLE`, default
 `10m`) after the last one. An id idle for longer, with no run going on for it, expires
 at the next pass of the AI sweeper (every minute): the conversation kept under it is
