@@ -19,6 +19,7 @@ import org.atmosphere.cache.BroadcastMessage;
 import org.atmosphere.cpr.ApplicationConfig;
 import org.atmosphere.cpr.AtmosphereConfig;
 import org.atmosphere.cpr.AtmosphereResource;
+import org.atmosphere.cpr.AtmosphereResponse;
 import org.atmosphere.cpr.Broadcaster;
 import org.atmosphere.cpr.WebSocketProcessorFactory;
 import org.atmosphere.websocket.WebSocket;
@@ -30,6 +31,7 @@ import jakarta.websocket.SendResult;
 import jakarta.websocket.Session;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -46,6 +48,9 @@ public class JSR356WebSocket extends WebSocket {
     private final Semaphore semaphore = new Semaphore(1, true);// https://issues.apache.org/bugzilla/show_bug.cgi?id=56026
     private final int writeTimeout;
     private final AtomicBoolean closed = new AtomicBoolean();
+    // A failed send caches the message as it was before the AsyncIOInterceptors ran,
+    // because a replay from the cache runs them again and would frame it twice.
+    private final ThreadLocal<Object> untransformed = new ThreadLocal<>();
 
     public JSR356WebSocket(Session session, AtmosphereConfig config) {
         super(config);
@@ -70,7 +75,7 @@ public class JSR356WebSocket extends WebSocket {
         try {
             acquired = semaphore.tryAcquire(writeTimeout, TimeUnit.MILLISECONDS);
             if (acquired) {
-                session.getAsyncRemote().sendText(s, new WriteResult(resource(), s));
+                session.getAsyncRemote().sendText(s, new WriteResult(resource(), messageToCache(s)));
             } else {
                 throw new IOException("Socket closed");
             }
@@ -96,7 +101,7 @@ public class JSR356WebSocket extends WebSocket {
             if (acquired) {
                 ByteBuffer b = ByteBuffer.wrap(data, offset, length);
                 session.getAsyncRemote().sendBinary(b,
-                        new WriteResult(resource(), b.array()));
+                        new WriteResult(resource(), messageToCache(b.array())));
             } else {
                 throw new IOException("Socket closed");
             }
@@ -107,6 +112,34 @@ public class JSR356WebSocket extends WebSocket {
             handleError(e, acquired);
         }
         return this;
+    }
+
+    @Override
+    public WebSocket write(AtmosphereResponse r, String data) throws IOException {
+        untransformed.set(data);
+        try {
+            return super.write(r, data);
+        } finally {
+            untransformed.remove();
+        }
+    }
+
+    @Override
+    public WebSocket write(AtmosphereResponse r, byte[] b, int offset, int length) throws IOException {
+        // Without interceptors the sent bytes are the original ones, so skip the copy
+        if (b != null && !filters.isEmpty() && r.getStatus() < 400) {
+            untransformed.set(Arrays.copyOfRange(b, offset, offset + length));
+        }
+        try {
+            return super.write(r, b, offset, length);
+        } finally {
+            untransformed.remove();
+        }
+    }
+
+    private Object messageToCache(Object sent) {
+        Object message = untransformed.get();
+        return message != null ? message : sent;
     }
 
     private void handleError(Throwable e, boolean acquired) throws IOException {
