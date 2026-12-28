@@ -479,6 +479,36 @@ class AdminApiAuthFilterReadGateTest {
         assertEquals(401, res.getStatus());
     }
 
+    /**
+     * With suffix pattern matching and a prefix, the pattern Spring MVC
+     * reports for {@code GET /v1/api/admin/audit.json} is
+     * {@code /v1/api/admin/audit.*}, which names no gated path: the path the
+     * handler declares does.
+     */
+    @Test
+    void interceptor_gatesAHandlerByThePathItDeclares() throws Exception {
+        var interceptor = interceptor(new MockEnvironment());
+        java.lang.reflect.Method audit = null;
+        for (var method : AtmosphereAdminEndpoint.class.getDeclaredMethods()) {
+            var mapping = method.getAnnotation(org.springframework.web.bind.annotation.GetMapping.class);
+            if (mapping != null && java.util.List.of(mapping.value()).contains("/audit")) {
+                audit = method;
+            }
+        }
+        var handler = new org.springframework.web.method.HandlerMethod(new AtmosphereAdminEndpoint(null, false), audit);
+        assertEquals(java.util.List.of("/api/admin/audit"),
+                AtmosphereAdminAutoConfiguration.declaredPaths(handler));
+
+        for (var pattern : java.util.List.of("/v1/api/admin/audit.*", "/v1/api/admin/{*rest}")) {
+            var req = new MockHttpServletRequest("GET", "/v1/api/admin/audit.json");
+            req.setAttribute(HANDLER_PATTERN, pattern);
+            var res = new MockHttpServletResponse();
+
+            assertEquals(false, interceptor.preHandle(req, res, handler), pattern);
+            assertEquals(401, res.getStatus(), pattern);
+        }
+    }
+
     @Test
     void interceptor_servesAnAuthenticatedReaderAndTheOpenReadPlane() throws Exception {
         var interceptor = interceptor(new MockEnvironment());

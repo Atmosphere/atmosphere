@@ -695,18 +695,69 @@ public class AtmosphereAdminAutoConfiguration {
             // The whole pattern: an application may serve its controllers under a prefix.
             var pattern = request.getAttribute(
                     org.springframework.web.servlet.HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
-            // An admin path of theirs: the starter's other controllers are not the admin API.
             var matched = pattern instanceof String text ? routedPattern(text) : null;
-            var gate = matched != null && matched.matches(".*/api/admin(/.*)?")
-                    ? gates.deniedBy(matched) : null;
+            var gate = deniedBy(gates, matched, declaredPaths(method));
             // Under a prefix the filter, mapped to /api/admin/*, did not read the token.
-            if (gate == null || gates.authenticate(request) != null) {
+            if (gate == null || NOT_ADMIN_API.equals(gate) || gates.authenticate(request) != null) {
                 return true;
             }
             AdminApiAuthFilter.refuse(response, gate);
             return false;
         }
     }
+
+    /**
+     * The paths the handler's own annotations map it at: the controller's
+     * {@code @RequestMapping} path followed by the method's. Unlike the
+     * matched pattern, they do not change with the application's path
+     * matching (a prefix, a suffix pattern such as {@code /audit.*}).
+     * Empty when the handler carries no mapping to read.
+     */
+    static java.util.List<String> declaredPaths(org.springframework.web.method.HandlerMethod handler) {
+        var method = handler.getMethod();
+        var mapping = method == null ? null : org.springframework.core.annotation.AnnotatedElementUtils
+                .findMergedAnnotation(method, org.springframework.web.bind.annotation.RequestMapping.class);
+        if (mapping == null) {
+            return java.util.List.of();
+        }
+        var type = org.springframework.core.annotation.AnnotatedElementUtils.findMergedAnnotation(
+                handler.getBeanType(), org.springframework.web.bind.annotation.RequestMapping.class);
+        var bases = type == null || type.path().length == 0 ? new String[] {""} : type.path();
+        var paths = mapping.path().length == 0 ? new String[] {""} : mapping.path();
+        var declared = new java.util.ArrayList<String>();
+        for (var base : bases) {
+            for (var path : paths) {
+                declared.add(routedPattern("/" + base + "/" + path));
+            }
+        }
+        return declared;
+    }
+
+    /**
+     * The property of the read gate that refuses an anonymous read of the
+     * handler, by the pattern the request matched or by a path the handler
+     * declares; {@code null} when no gate refuses it or it is not a handler of
+     * the admin API.
+     */
+    private static String deniedBy(AdminApiAuthFilter gates, String matched, java.util.List<String> declared) {
+        String gate = null;
+        var adminApi = false;
+        // An admin path of theirs: the starter's other controllers are not the admin API.
+        if (matched != null && matched.matches(".*/api/admin(/.*)?")) {
+            adminApi = true;
+            gate = gates.deniedBy(matched);
+        }
+        for (var path : declared) {
+            if (gate == null && path.matches("/api/admin(/.*)?")) {
+                adminApi = true;
+                gate = gates.deniedBy(path);
+            }
+        }
+        return adminApi ? gate : NOT_ADMIN_API;
+    }
+
+    /** Marks a handler that is not one of the admin API. */
+    private static final String NOT_ADMIN_API = "";
 
     /**
      * A matched pattern as the gates name a path: without repeated or
