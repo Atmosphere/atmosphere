@@ -23,16 +23,20 @@ import { logger } from './logger';
  * With `beacon`, `navigator.sendBeacon` is tried first: it is the request a
  * page that is being hidden or unloaded can still send. When it is missing
  * (React Native, Node) or refuses the request (its queue is full), or without
- * `beacon`, `fetch` with `keepalive: true` sends it instead. Best effort: a
+ * `beacon`, `fetch` with `keepalive: true` sends it instead. A message with
+ * `headers` is always sent with `fetch`: a beacon cannot set request headers,
+ * and without them the server would not find on the close message the
+ * identity the connection authenticated with. Best effort: a
  * failure is logged at debug level and never thrown, so closing a
  * subscription cannot fail because the server could not be told.
  */
 export function sendCloseMessage(
   url: string,
-  options: { beacon: boolean; withCredentials?: boolean },
+  options: { beacon: boolean; withCredentials?: boolean; headers?: Record<string, string> },
 ): void {
   try {
-    if (options.beacon && typeof navigator !== 'undefined'
+    const hasHeaders = options.headers !== undefined && Object.keys(options.headers).length > 0;
+    if (options.beacon && !hasHeaders && typeof navigator !== 'undefined'
         && typeof navigator.sendBeacon === 'function'
         && navigator.sendBeacon(url)) {
       return;
@@ -44,6 +48,7 @@ export function sendCloseMessage(
     fetch(url, {
       method: 'POST',
       keepalive: true,
+      ...(hasHeaders ? { headers: options.headers } : {}),
       credentials: options.withCredentials ? 'include' : 'same-origin',
     }).catch((error) => {
       logger.debug('Atmosphere close message failed:', error);

@@ -36,6 +36,14 @@ export class SSETransport<T = unknown> extends BaseTransport<T> {
     return typeof EventSource !== 'undefined';
   }
 
+  /**
+   * `EventSource` cannot set headers: the connection sent its custom headers
+   * and auth token as query parameters, and so does its close message.
+   */
+  protected closeMessageSendsRealHeaders(): boolean {
+    return false;
+  }
+
   async connect(): Promise<void> {
     if (!SSETransport.isAvailable()) {
       throw new Error('SSE (EventSource) is not supported in this environment');

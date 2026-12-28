@@ -174,6 +174,31 @@ export abstract class BaseTransport<T = unknown> {
   }
 
   /**
+   * Atmosphere's close message for this connection as one request, or `null`
+   * when there is none to send (see {@link closeMessageUrl}). The custom
+   * headers and the auth token travel as the connection's own requests carry
+   * them ({@link closeMessageSendsRealHeaders}): as HTTP headers, returned in
+   * `headers` and left out of the URL, or as query parameters, with `headers`
+   * empty.
+   */
+  closeMessageRequest(goingAway = false): { url: string; headers: Record<string, string> } | null {
+    if (!this.needsCloseMessage || this.protocol.uuid === '0') {
+      return null;
+    }
+    return this.protocol.buildCloseRequest(this.request, this.closeMessageSendsRealHeaders(), goingAway);
+  }
+
+  /**
+   * Whether the close message carries the custom headers as HTTP headers:
+   * as this transport's own requests do, so the server reads the identity of
+   * the close message where it read the connection's. A transport whose
+   * connection cannot set headers overrides this.
+   */
+  protected closeMessageSendsRealHeaders(): boolean {
+    return this.sendsRealHeaders();
+  }
+
+  /**
    * Forget the run in flight: the client left on purpose (`close()`), which
    * ends the run on the server, so neither a reconnect nor a reload of this
    * tab must try to reattach to it.

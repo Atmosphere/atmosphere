@@ -161,9 +161,15 @@ connection is gone: it sends Atmosphere's close message
 (`X-Atmosphere-Transport=close` with the `uuid` as `X-Atmosphere-tracking-id`,
 plus the request's URL parameters and `headers`, as a `keepalive` POST), which
 the server's default `OnDisconnectInterceptor` answers by releasing the
-`AtmosphereResource`. While the subscription is open, a `pagehide` listener
+`AtmosphereResource`. The custom `headers` and the auth token travel on it as
+they do on the connection's own requests: as HTTP headers when long-polling and
+streaming send them so (see `headerDelivery`), as query parameters otherwise and
+always over SSE, so a server that authenticated the connection finds the same
+identity on its close message. While the subscription is open, a `pagehide` listener
 sends the same message with `navigator.sendBeacon` (falling back to a
 `keepalive` fetch) when the page is hidden or unloaded; `close()` removes it.
+A message that carries HTTP headers is sent with the `keepalive` fetch, since a
+beacon cannot set headers.
 The beacon adds `X-Atmosphere-Close-Reason=going-away`: the page is reloading
 or navigating and may come back, which is what a WebSocket's 1001 close tells
 the server, while the message `close()` sends has no reason, a client that

@@ -1627,6 +1627,15 @@ connections, for `atmosphere.ai.tracking-id.idle` (env `LLM_TRACKING_ID_IDLE`, d
 at the next pass of the AI sweeper (every minute): the conversation kept under it is
 cleared, the interceptors' `onDisconnect` runs, and the id is free for another identity.
 A release that fails keeps the id its owner's for another idle period.
+The identity is read as the connection reaches the endpoint, before `@Ready` runs,
+and a close message is answered by `OnDisconnectInterceptor`, a default interceptor.
+An interceptor that sets `ai.userId` therefore has to run before the default ones
+(implement `InvokationOrder` and return `BEFORE_DEFAULT` or `FIRST_BEFORE_DEFAULT`):
+otherwise the owner's own close message carries no identity and is ignored, and the id
+is released when it expires. An `ai.userId` set in `@Ready` gives the connection no
+hold on its tracking id at all: it is not refused to another identity, and nothing of
+it expires with the sweep. atmosphere.js sends its close message with the custom
+headers and the auth token delivered as the connection's requests deliver them.
 A close message that reaches an AI endpoint which holds nothing under the id it names
 releases nothing while another AI endpoint of the application is using that id.
 

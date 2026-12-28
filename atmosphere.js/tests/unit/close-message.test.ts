@@ -141,6 +141,57 @@ describe('Atmosphere close message (#2783)', () => {
       expect(init.credentials).toBe('include');
     });
 
+    it('carries a credential the polls send as a header as a header, not in the URL', async () => {
+      const sub = await longPolling({
+        headerDelivery: 'headers',
+        headers: { Authorization: 'Bearer alice' },
+        authToken: 'token-1',
+      });
+
+      await sub.close();
+
+      const [url, init] = closeCalls()[0];
+      expect(init.headers).toEqual({ 'X-Atmosphere-Auth': 'token-1', Authorization: 'Bearer alice' });
+      expect(params(url).has('Authorization')).toBe(false);
+      expect(params(url).has('X-Atmosphere-Auth')).toBe(false);
+      expect(params(url).get('X-Atmosphere-tracking-id')).toBe('lp-uuid-1');
+    });
+
+    it('keeps the credential in the URL when the polls send it there', async () => {
+      const sub = await longPolling({ headerDelivery: 'query', headers: { Authorization: 'Bearer alice' } });
+
+      await sub.close();
+
+      const [url, init] = closeCalls()[0];
+      expect(params(url).get('Authorization')).toBe('Bearer alice');
+      expect(init.headers).toBeUndefined();
+    });
+
+    it('keeps the credential of an SSE connection in the URL, where EventSource sent it', async () => {
+      const es: any = { close: vi.fn(), onopen: null, onmessage: null, onerror: null };
+      global.EventSource = vi.fn(function () {
+        setTimeout(() => es.onopen?.({}), 0);
+        return es;
+      }) as unknown as typeof EventSource;
+      fetchMock = vi.fn(() => Promise.resolve(ok()));
+      global.fetch = fetchMock as unknown as typeof fetch;
+
+      const sub = await subscribe({
+        transport: 'sse', enableProtocol: true,
+        headerDelivery: 'headers', headers: { Authorization: 'Bearer alice' },
+      });
+      es.onmessage({ data: 'sse-uuid-9|0|X|' });
+      pagehide();
+      await sub.close();
+
+      const [url, init] = closeCalls()[0];
+      expect(params(url).get('Authorization')).toBe('Bearer alice');
+      expect(init.headers).toBeUndefined();
+      // Nothing to put in a header: the page going away still uses the beacon.
+      expect(beaconCalls()).toHaveLength(1);
+      expect(params(beaconCalls()[0]).get('Authorization')).toBe('Bearer alice');
+    });
+
     it('sends one close message over streaming', async () => {
       const encoder = new TextEncoder();
       let controller!: ReadableStreamDefaultController<Uint8Array>;
@@ -245,6 +296,20 @@ describe('Atmosphere close message (#2783)', () => {
       expect(params(urls[0]).get('X-Atmosphere-tracking-id')).toBe('lp-uuid-1');
       expect(closeCalls()).toHaveLength(0);
       expect(sub.state).toBe('connected');
+    });
+
+    it('sends a close message whose credential is a header with fetch, which a beacon cannot carry', async () => {
+      await longPolling({ headerDelivery: 'headers', headers: { Authorization: 'Bearer alice' } });
+
+      pagehide();
+
+      expect(beaconCalls()).toHaveLength(0);
+      const calls = closeCalls();
+      expect(calls).toHaveLength(1);
+      const [url, init] = calls[0];
+      expect(init).toMatchObject({ method: 'POST', keepalive: true, headers: { Authorization: 'Bearer alice' } });
+      expect(params(url).has('Authorization')).toBe(false);
+      expect(params(url).getAll('X-Atmosphere-Close-Reason')).toEqual(['going-away']);
     });
 
     it('marks the beacon going-away, as a WebSocket closes with 1001', async () => {

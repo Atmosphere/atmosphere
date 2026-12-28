@@ -321,12 +321,28 @@ export class AtmosphereProtocol {
    * purpose; a server that does not know the parameter treats both alike.
    */
   buildCloseUrl(request: AtmosphereRequest, goingAway = false): string {
+    return this.buildCloseRequest(request, false, goingAway).url;
+  }
+
+  /**
+   * Build Atmosphere's close message for this connection as one fetch
+   * request: {@link buildCloseUrl}, with the custom headers and the auth
+   * token delivered as the connection's own requests deliver them. With
+   * `realHeaders` they are returned as headers and left out of the URL (see
+   * {@link buildRequest}), so a server that authenticates the connection's
+   * requests by a header finds the same identity on its close message.
+   */
+  buildCloseRequest(
+    request: AtmosphereRequest,
+    realHeaders: boolean,
+    goingAway = false,
+  ): { url: string; headers: Record<string, string> } {
     // `close` is a wire value of X-Atmosphere-Transport, not a transport the
     // client can open, so it is not part of the TransportType union.
     const transport = 'close' as unknown as AtmosphereRequest['transport'];
-    const url = this.buildUrl({ ...request, transport, enableProtocol: false });
+    const { url, headers } = this.buildRequest({ ...request, transport, enableProtocol: false }, realHeaders);
     // Last, so it wins over a request header of the same name.
-    return goingAway ? `${url}&X-Atmosphere-Close-Reason=going-away` : url;
+    return { url: goingAway ? `${url}&X-Atmosphere-Close-Reason=going-away` : url, headers };
   }
 
   /**

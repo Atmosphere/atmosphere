@@ -203,9 +203,9 @@ export class Atmosphere {
     if (currentTransport.needsCloseMessage && typeof window !== 'undefined'
         && typeof window.addEventListener === 'function') {
       pageHideListener = () => {
-        const url = currentTransport.closeMessageUrl(true);
-        if (url !== null) {
-          sendCloseMessage(url, { beacon: true, withCredentials });
+        const message = currentTransport.closeMessageRequest(true);
+        if (message !== null) {
+          sendCloseMessage(message.url, { beacon: true, withCredentials, headers: message.headers });
         }
       };
       window.addEventListener('pagehide', pageHideListener);
@@ -257,9 +257,9 @@ export class Atmosphere {
           }
           // Read before disconnect(): the message names the resource the
           // request being aborted belongs to.
-          const url = currentTransport.closeMessageUrl();
-          if (url !== null) {
-            sendCloseMessage(url, { beacon: false, withCredentials });
+          const message = currentTransport.closeMessageRequest();
+          if (message !== null) {
+            sendCloseMessage(message.url, { beacon: false, withCredentials, headers: message.headers });
           }
           // Leaving on purpose ends the run on the server: a reload of this
           // tab must not try to reattach to it.
