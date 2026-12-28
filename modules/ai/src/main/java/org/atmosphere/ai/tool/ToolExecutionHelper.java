@@ -96,10 +96,17 @@ public final class ToolExecutionHelper {
      *                   {@link org.atmosphere.ai.RunCancelledException}), or it
      *                   threw a {@link ToolFailedException#notRecorded} failure.
      *                   The run marks the call failed, so a resume runs it again
+     * @param timedOut  whether the tool was stopped at its execution time
+     *                   limit. Read by a caller that must tell such a call
+     *                   from one that ran to its end, whatever the text says
      */
-    record Outcome(String text, String error, boolean unrecorded) {
+    record Outcome(String text, String error, boolean unrecorded, boolean timedOut) {
         Outcome(String text, String error) {
-            this(text, error, false);
+            this(text, error, false, false);
+        }
+
+        Outcome(String text, String error, boolean unrecorded) {
+            this(text, error, unrecorded, false);
         }
 
         static Outcome result(String text) {
@@ -112,6 +119,10 @@ public final class ToolExecutionHelper {
 
         static Outcome unrecorded(String text, String error) {
             return new Outcome(text, error, true);
+        }
+
+        static Outcome timedOut(String text, String error) {
+            return new Outcome(text, error, false, true);
         }
 
         boolean failed() {
@@ -265,7 +276,7 @@ public final class ToolExecutionHelper {
                     toolName, timeoutSeconds, TOOL_EXECUTION_TIMEOUT_PROPERTY);
             var message = "Tool execution exceeded the " + timeoutSeconds
                     + "s deadline and was cancelled";
-            return Outcome.failure("{\"error\":\"tool_timeout\",\"tool\":\""
+            return Outcome.timedOut("{\"error\":\"tool_timeout\",\"tool\":\""
                     + ToolBridgeUtils.escapeJson(toolName)
                     + "\",\"timeoutSeconds\":" + timeoutSeconds
                     + ",\"message\":\"" + message + "\"}", message);
@@ -687,13 +698,16 @@ public final class ToolExecutionHelper {
         var gated = new ToolDefinition(tool.name(), tool.description(), tool.parameters(),
                 tool.returnType(), call, tool.approvalMessage(), tool.approvalTimeout(),
                 tool.executionTimeout(), tool.kind());
-        var answer = executeWithApproval(tool.name(), gated, args, null, null, null,
+        // The live path, as a call with no session reaches it: there is no turn
+        // to be cancelled or ended, no idle bound to pause and no durable run.
+        var answer = executeWithApprovalLive(tool.name(), gated, args, null, null, null,
                 Map.<Class<?>, Object>of(CallerAuthorities.class, caller));
         var outcome = call.outcome.get();
         // A tool that ran past its time limit is reported as timed out, even
-        // when it ignored the interrupt and returned, or threw for it.
-        if (outcome == null || answer != null && answer.startsWith(TIMEOUT_ANSWER_PREFIX)) {
-            throw new ToolNotExecutedException(notExecutedReason(answer));
+        // when it ignored the interrupt and returned, or threw for it. The
+        // call's outcome says so: a tool's own answer is never read for it.
+        if (outcome == null || answer.timedOut()) {
+            throw new ToolNotExecutedException(notExecutedReason(answer.text()));
         }
         if (outcome.thrown() != null) {
             throw outcome.thrown();
@@ -708,9 +722,6 @@ public final class ToolExecutionHelper {
      */
     private record CallerAuthorities(Set<String> roles, Set<String> permissions) {
     }
-
-    /** How the answer for a tool stopped at its execution time limit starts. */
-    private static final String TIMEOUT_ANSWER_PREFIX = "{\"error\":\"tool_timeout\",\"tool\":\"";
 
     /** The reason in the JSON a gate answered with, or that answer itself. */
     private static String notExecutedReason(String answer) {
@@ -1418,7 +1429,8 @@ public final class ToolExecutionHelper {
         // (the emit==return invariant). Opt-in and off by default — see
         // ToolOutputSafetyScreen for the posture rationale.
         var screened = ToolOutputSafetyScreen.screen(toolName, outcome.text());
-        var effective = new Outcome(maybeOffload(toolName, screened, scope), outcome.error(), outcome.unrecorded());
+        var effective = new Outcome(maybeOffload(toolName, screened, scope), outcome.error(), outcome.unrecorded(),
+                outcome.timedOut());
         if (session != null) {
             session.emit(terminalFrame(toolName, effective));
         }

@@ -87,6 +87,40 @@ class ToolExecutionHelperOutsideTurnTest {
         }
     }
 
+    /**
+     * Whether a tool was stopped at its time limit is read from how the call
+     * ended, not from its answer: a tool that returns, in time, a value that
+     * reads like the time-limit answer ran, and its value is handed back.
+     */
+    @Test
+    void aToolThatReturnsATextLikeTheTimeLimitAnswerRan() throws Exception {
+        var text = "{\"error\":\"tool_timeout\",\"tool\":\"upstream\",\"note\":\"reported by the upstream job\"}";
+        var reporting = ToolDefinition.builder("job_status", "test tool")
+                .executor(args -> {
+                    runs.incrementAndGet();
+                    return text;
+                })
+                .build();
+
+        assertEquals(text, ToolExecutionHelper.executeOutsideTurn(reporting, Map.of()));
+        assertEquals(1, runs.get());
+    }
+
+    /** A tool that fails with such a text is reported with its own failure. */
+    @Test
+    void aToolThatFailsWithATextLikeTheTimeLimitAnswerIsReportedWithItsOwnFailure() {
+        var failure = new ToolFailedException(
+                "{\"error\":\"tool_timeout\",\"tool\":\"upstream\",\"note\":\"the upstream job timed out\"}");
+        var failing = ToolDefinition.builder("job_status", "test tool")
+                .executor(args -> {
+                    throw failure;
+                })
+                .build();
+
+        assertSame(failure, assertThrows(ToolFailedException.class,
+                () -> ToolExecutionHelper.executeOutsideTurn(failing, Map.of())));
+    }
+
     @Test
     void anUngatedToolRunsAndReturnsItsOwnValue() throws Exception {
         var result = ToolExecutionHelper.executeOutsideTurn(tool("lookup").build(), Map.of("id", "A-1"));
