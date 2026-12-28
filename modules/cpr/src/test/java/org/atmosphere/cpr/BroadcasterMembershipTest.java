@@ -24,6 +24,9 @@ import static org.mockito.Mockito.mock;
 
 import java.util.Collection;
 import java.util.Iterator;
+import java.util.List;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -200,5 +203,65 @@ class BroadcasterMembershipTest {
         assertFalse(membership.contains(b));
         assertEquals(0, membership.size());
         assertFalse(membership.remove(b));
+    }
+
+    @Test
+    void concurrentRemovalsOfOneMemberCountItOnce() throws Exception {
+        // A failed write removes a member by identity while its disconnect removes it by uuid.
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            for (int i = 0; i < 20_000; i++) {
+                AtmosphereResourceImpl member = withUuid("racing");
+                membership.add(member);
+                var start = new CyclicBarrier(2);
+                var byIdentity = pool.submit(() -> {
+                    start.await();
+                    return membership.removeIdentity(member);
+                });
+                var byUuid = pool.submit(() -> {
+                    start.await();
+                    return membership.remove(member);
+                });
+                assertTrue(byIdentity.get() ^ byUuid.get(), "exactly one removal succeeds, round " + i);
+            }
+        }
+        membership.add(withUuid("left"));
+        assertEquals(1, membership.size());
+    }
+
+    @Test
+    void writesToTheQueueItselfKeepTheIndexInStep() {
+        // DefaultBroadcaster hands the queue to its subclasses as a protected field.
+        var queue = membership.queue();
+        AtmosphereResourceImpl a = withUuid("a");
+        AtmosphereResourceImpl b = withUuid("b");
+        AtmosphereResourceImpl c = withUuid("c");
+        AtmosphereResourceImpl d = withUuid("d");
+        AtmosphereResourceImpl e = withUuid("e");
+        assertTrue(queue.add(a));
+        assertTrue(queue.addAll(List.of(b, c, d, e)));
+        assertEquals(5, membership.size());
+        assertTrue(membership.contains(c));
+
+        assertTrue(queue.remove(b));
+        assertTrue(queue.removeIf(r -> r == c));
+        assertSame(a, queue.poll());
+        assertTrue(queue.removeAll(List.of(e)));
+        assertEquals(1, membership.size());
+        assertFalse(membership.contains(b));
+        assertFalse(membership.contains(c));
+        assertFalse(membership.contains(e));
+
+        var it = queue.iterator();
+        assertSame(d, it.next());
+        it.remove();
+        assertFalse(membership.contains(d));
+        assertEquals(0, membership.size());
+
+        queue.add(a);
+        assertTrue(membership.remove(a), "a member added through the queue can be removed");
+        queue.add(b);
+        queue.clear();
+        assertFalse(membership.contains(b));
+        assertEquals(0, membership.size());
     }
 }

@@ -164,9 +164,8 @@ public class JSR356WebSocketTest {
         webSocket.write(response, "xHelloy".getBytes(StandardCharsets.UTF_8), 1, 5);
 
         verify(asyncRemoteEndpoint, times(2)).sendText(eq("5|Hello"), any(SendHandler.class));
-        List<Object> cached = cachedMessages(2);
-        assertEquals("Hello", cached.get(0));
-        assertArrayEquals("Hello".getBytes(StandardCharsets.UTF_8), (byte[]) cached.get(1));
+        // A broadcast reaches the WebSocket as bytes: sent as text, it is cached as text.
+        assertEquals(List.of("Hello", "Hello"), cachedMessages(2));
     }
 
     @Timeout(value = 1000, unit = TimeUnit.MILLISECONDS)

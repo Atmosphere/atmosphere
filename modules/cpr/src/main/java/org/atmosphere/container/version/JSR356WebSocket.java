@@ -126,9 +126,16 @@ public class JSR356WebSocket extends WebSocket {
 
     @Override
     public WebSocket write(AtmosphereResponse r, byte[] b, int offset, int length) throws IOException {
-        // Without interceptors the sent bytes are the original ones, so skip the copy
+        // Without interceptors what is sent is the original message, so skip the copy
         if (b != null && !filters.isEmpty() && r.getStatus() < 400) {
-            untransformed.set(Arrays.copyOfRange(b, offset, offset + length));
+            // Cached in the form it is sent: a broadcast reaches a text WebSocket as bytes, and
+            // what reads the cache (a replay, the AI rooms' catch-up) expects its text.
+            if (binaryWrite || resource().forceBinaryWrite()) {
+                untransformed.set(Arrays.copyOfRange(b, offset, offset + length));
+            } else {
+                String charset = r.getCharacterEncoding() == null ? "UTF-8" : r.getCharacterEncoding();
+                untransformed.set(new String(b, offset, length, charset));
+            }
         }
         try {
             return super.write(r, b, offset, length);

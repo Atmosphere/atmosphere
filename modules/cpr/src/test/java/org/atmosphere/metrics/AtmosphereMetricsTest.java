@@ -18,6 +18,7 @@ package org.atmosphere.metrics;
 import static org.mockito.Mockito.mock;
 
 import java.io.IOException;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -37,6 +38,7 @@ import org.atmosphere.cpr.AtmosphereResponseImpl;
 import org.atmosphere.cpr.Broadcaster;
 import org.atmosphere.cpr.DefaultBroadcaster;
 import org.atmosphere.cpr.DefaultBroadcasterFactory;
+import org.atmosphere.cpr.HeaderConfig;
 import org.atmosphere.util.ExecutorsFactory;
 
 import org.junit.jupiter.api.AfterEach;
@@ -232,11 +234,58 @@ public class AtmosphereMetricsTest {
         }
     }
 
-    @SuppressWarnings("deprecation")
+    @Test
+    public void testLateDisconnectOfTheOldConnectionKeepsTheReconnectedOneActive() throws Exception {
+        var second = config.getBroadcasterFactory().get(DefaultBroadcaster.class, "second");
+        try {
+            var latch = new CountDownLatch(1);
+            var old = createResource(latch, "client-1");
+            var reconnected = createResource(latch, "client-1");
+            assertEquals(old.uuid(), reconnected.uuid(), "a client reconnects under its tracking id");
+
+            broadcaster.addAtmosphereResource(old);
+            second.addAtmosphereResource(reconnected);
+            assertEquals(2.0, registry.find("atmosphere.connections.total").counter().count(),
+                    "a reconnect is a connection of its own");
+
+            // The server notices the loss of the old connection only now.
+            ((AtmosphereResourceImpl) old).dirtyClose();
+            assertEquals(1.0, registry.find("atmosphere.connections.active").gauge().value(),
+                    "the reconnected connection is still open");
+
+            second.removeAtmosphereResource(reconnected);
+            assertEquals(0.0, registry.find("atmosphere.connections.active").gauge().value());
+        } finally {
+            second.destroy();
+        }
+    }
+
+    @Test
+    public void testDestroyedBroadcasterReleasesItsMembers() throws Exception {
+        var second = config.getBroadcasterFactory().get(DefaultBroadcaster.class, "second");
+        var latch = new CountDownLatch(1);
+        var inBoth = createResource(latch);
+        var inSecond = createResource(latch);
+        broadcaster.addAtmosphereResource(inBoth);
+        second.addAtmosphereResource(inBoth);
+        second.addAtmosphereResource(inSecond);
+        assertEquals(2.0, registry.find("atmosphere.connections.active").gauge().value());
+
+        second.destroy();
+        assertEquals(1.0, registry.find("atmosphere.connections.active").gauge().value(),
+                "only the member of the remaining broadcaster is still counted");
+    }
+
     private AtmosphereResource createResource(CountDownLatch latch) throws IOException {
+        return createResource(latch, "0");
+    }
+
+    @SuppressWarnings("deprecation")
+    private AtmosphereResource createResource(CountDownLatch latch, String trackingId) throws IOException {
         return new AtmosphereResourceImpl(config,
                 broadcaster,
-                AtmosphereRequestImpl.newInstance(),
+                new AtmosphereRequestImpl.Builder()
+                        .headers(Map.of(HeaderConfig.X_ATMOSPHERE_TRACKING_ID, trackingId)).build(),
                 AtmosphereResponseImpl.newInstance(),
                 mock(BlockingIOCometSupport.class),
                 new AtmosphereHandler() {

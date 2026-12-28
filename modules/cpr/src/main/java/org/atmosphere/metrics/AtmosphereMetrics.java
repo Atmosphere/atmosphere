@@ -37,6 +37,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -74,7 +76,10 @@ public final class AtmosphereMetrics {
     private static final String INSTALLED_KEY = AtmosphereMetrics.class.getName() + ".installed";
 
     private final MeterRegistry registry;
-    private final ConcurrentHashMap<String, AtomicInteger> memberships = new ConcurrentHashMap<>();
+    // How many broadcasters hold each open connection. By identity: resources are equal by uuid,
+    // and a client that reconnects before its old connection is seen lost has two under one uuid.
+    private final Map<AtmosphereResource, Integer> memberships =
+            Collections.synchronizedMap(new IdentityHashMap<>());
     private final AtomicInteger activeBroadcasters = new AtomicInteger();
 
     private final Counter totalConnections;
@@ -87,7 +92,7 @@ public final class AtmosphereMetrics {
     private AtmosphereMetrics(MeterRegistry registry) {
         this.registry = registry;
 
-        Gauge.builder("atmosphere.connections.active", memberships, ConcurrentHashMap::size)
+        Gauge.builder("atmosphere.connections.active", memberships, Map::size)
                 .description("Active Atmosphere connections")
                 .register(registry);
 
@@ -261,18 +266,15 @@ public final class AtmosphereMetrics {
         public void onPreDestroy(Broadcaster b) {
             activeBroadcasters.decrementAndGet();
             broadcastStartTimes.remove(b);
+            // A destroyed broadcaster drops its members without a remove event for each.
+            b.getAtmosphereResources().forEach(this::leave);
         }
 
         @Override
         public void onAddAtmosphereResource(Broadcaster b, AtmosphereResource r) {
-            memberships.compute(r.uuid(), (k, v) -> {
-                if (v == null) {
-                    totalConnections.increment();
-                    return new AtomicInteger(1);
-                }
-                v.incrementAndGet();
-                return v;
-            });
+            if (memberships.merge(r, 1, Integer::sum) == 1) {
+                totalConnections.increment();
+            }
 
             // The one instance: a resource that joins several broadcasters keeps one
             // listener (addEventListener ignores a listener already added), so its
@@ -282,7 +284,11 @@ public final class AtmosphereMetrics {
 
         @Override
         public void onRemoveAtmosphereResource(Broadcaster b, AtmosphereResource r) {
-            memberships.computeIfPresent(r.uuid(), (k, v) -> v.decrementAndGet() <= 0 ? null : v);
+            leave(r);
+        }
+
+        private void leave(AtmosphereResource r) {
+            memberships.computeIfPresent(r, (k, count) -> count > 1 ? count - 1 : null);
         }
 
         @Override
@@ -313,8 +319,15 @@ public final class AtmosphereMetrics {
         @Override
         public void onDisconnect(AtmosphereResourceEvent event) {
             disconnects.increment();
-            // membership map is cleared so a late per-broadcaster remove is a no-op
-            memberships.remove(event.getResource().uuid());
+            // The connection is over: a late per-broadcaster remove is a no-op.
+            memberships.remove(event.getResource());
+        }
+
+        @Override
+        public void onResume(AtmosphereResourceEvent event) {
+            // Over too, and a broadcaster that evicts its oldest member (POLICY.FIFO)
+            // resumes it without a remove event.
+            memberships.remove(event.getResource());
         }
     }
 

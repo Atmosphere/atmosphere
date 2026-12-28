@@ -18,9 +18,12 @@ package org.atmosphere.cpr;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Predicate;
 
 /**
  * Encapsulates the resource membership concern for a {@link DefaultBroadcaster}.
@@ -33,11 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public class BroadcasterMembership {
 
-    private final ConcurrentLinkedQueue<AtmosphereResource> resources = new ConcurrentLinkedQueue<>();
-    // How many queue entries equal each resource (by uuid), so that membership tests and the
-    // size do not walk the queue: a ConcurrentLinkedQueue's contains, remove and size are linear.
-    private final ConcurrentHashMap<AtmosphereResource, Integer> counts = new ConcurrentHashMap<>();
-    private final AtomicInteger size = new AtomicInteger();
+    private final IndexedQueue resources = new IndexedQueue();
 
     /**
      * Add an {@link AtmosphereResource} to the membership.
@@ -45,8 +44,6 @@ public class BroadcasterMembership {
      * @param r the resource to add
      */
     public void add(AtmosphereResource r) {
-        counts.merge(r, 1, Integer::sum);
-        size.incrementAndGet();
         resources.add(r);
     }
 
@@ -57,11 +54,7 @@ public class BroadcasterMembership {
      * @return true if the resource was removed
      */
     public boolean remove(AtmosphereResource r) {
-        if (!counts.containsKey(r) || !resources.remove(r)) {
-            return false;
-        }
-        forget(r, 1);
-        return true;
+        return resources.remove(r);
     }
 
     /**
@@ -71,27 +64,7 @@ public class BroadcasterMembership {
      * @return true if at least one entry was removed
      */
     public boolean removeIdentity(AtmosphereResource r) {
-        if (!counts.containsKey(r)) {
-            return false;
-        }
-        int[] removed = {0};
-        resources.removeIf(member -> {
-            if (member == r) {
-                removed[0]++;
-                return true;
-            }
-            return false;
-        });
-        if (removed[0] == 0) {
-            return false;
-        }
-        forget(r, removed[0]);
-        return true;
-    }
-
-    private void forget(AtmosphereResource r, int n) {
-        counts.computeIfPresent(r, (k, c) -> c > n ? c - n : null);
-        size.addAndGet(-n);
+        return resources.contains(r) && resources.removeIf(member -> member == r);
     }
 
     /**
@@ -101,7 +74,7 @@ public class BroadcasterMembership {
      * @return true if the resource is a member
      */
     public boolean contains(AtmosphereResource r) {
-        return r != null && counts.containsKey(r);
+        return resources.contains(r);
     }
 
     /**
@@ -119,7 +92,7 @@ public class BroadcasterMembership {
      * @return the size
      */
     public int size() {
-        return Math.max(0, size.get());
+        return resources.size();
     }
 
     /**
@@ -127,8 +100,6 @@ public class BroadcasterMembership {
      */
     public void clear() {
         resources.clear();
-        counts.clear();
-        size.set(0);
     }
 
     /**
@@ -137,11 +108,7 @@ public class BroadcasterMembership {
      * @return the first resource, or null if empty
      */
     public AtmosphereResource poll() {
-        AtmosphereResource r = resources.poll();
-        if (r != null) {
-            forget(r, 1);
-        }
-        return r;
+        return resources.poll();
     }
 
     /**
@@ -170,5 +137,152 @@ public class BroadcasterMembership {
      */
     public ConcurrentLinkedQueue<AtmosphereResource> queue() {
         return resources;
+    }
+
+    /**
+     * The members in join order, with a count per resource and the size beside them, so that
+     * {@link #contains} and {@link #size} do not walk the queue as a {@link ConcurrentLinkedQueue}'s
+     * do. The queue keeps the index itself because {@link DefaultBroadcaster} hands it to its
+     * subclasses, which may write to it. Reads take no lock; writes take one, so that two removals
+     * of the same member (a failed write and the disconnect it causes) are counted once.
+     */
+    private static final class IndexedQueue extends ConcurrentLinkedQueue<AtmosphereResource> {
+
+        private final transient ReentrantLock writeLock = new ReentrantLock();
+        // Keyed by uuid, which is what a resource's equals and hashCode use.
+        private final transient ConcurrentHashMap<AtmosphereResource, Integer> counts = new ConcurrentHashMap<>();
+        private final transient AtomicInteger size = new AtomicInteger();
+
+        @Override
+        public boolean offer(AtmosphereResource r) {
+            Objects.requireNonNull(r);
+            writeLock.lock();
+            try {
+                counts.merge(r, 1, Integer::sum);
+                size.incrementAndGet();
+                return super.offer(r);
+            } finally {
+                writeLock.unlock();
+            }
+        }
+
+        @Override
+        public boolean addAll(Collection<? extends AtmosphereResource> c) {
+            if (c == this) {
+                throw new IllegalArgumentException();
+            }
+            var changed = false;
+            for (var r : c) {
+                changed |= offer(r);
+            }
+            return changed;
+        }
+
+        @Override
+        public AtmosphereResource poll() {
+            writeLock.lock();
+            try {
+                var r = super.poll();
+                if (r != null) {
+                    forget(r);
+                }
+                return r;
+            } finally {
+                writeLock.unlock();
+            }
+        }
+
+        @Override
+        public boolean remove(Object o) {
+            writeLock.lock();
+            try {
+                if (!contains(o) || !super.remove(o)) {
+                    return false;
+                }
+                // Equal to the entry removed, so the same key.
+                forget((AtmosphereResource) o);
+                return true;
+            } finally {
+                writeLock.unlock();
+            }
+        }
+
+        @Override
+        public boolean removeIf(Predicate<? super AtmosphereResource> filter) {
+            Objects.requireNonNull(filter);
+            writeLock.lock();
+            try {
+                return super.removeIf(r -> {
+                    var remove = filter.test(r);
+                    if (remove) {
+                        forget(r);
+                    }
+                    return remove;
+                });
+            } finally {
+                writeLock.unlock();
+            }
+        }
+
+        @Override
+        public boolean removeAll(Collection<?> c) {
+            Objects.requireNonNull(c);
+            return removeIf(c::contains);
+        }
+
+        @Override
+        public boolean retainAll(Collection<?> c) {
+            Objects.requireNonNull(c);
+            return removeIf(r -> !c.contains(r));
+        }
+
+        @Override
+        public void clear() {
+            removeIf(r -> true);
+        }
+
+        @Override
+        public boolean contains(Object o) {
+            return o != null && counts.containsKey(o);
+        }
+
+        @Override
+        public int size() {
+            return size.get();
+        }
+
+        @Override
+        public Iterator<AtmosphereResource> iterator() {
+            var members = super.iterator();
+            return new Iterator<>() {
+                private AtmosphereResource last;
+
+                @Override
+                public boolean hasNext() {
+                    return members.hasNext();
+                }
+
+                @Override
+                public AtmosphereResource next() {
+                    last = members.next();
+                    return last;
+                }
+
+                @Override
+                public void remove() {
+                    if (last == null) {
+                        throw new IllegalStateException();
+                    }
+                    var removed = last;
+                    last = null;
+                    removeIf(r -> r == removed);
+                }
+            };
+        }
+
+        private void forget(AtmosphereResource r) {
+            counts.computeIfPresent(r, (k, count) -> count > 1 ? count - 1 : null);
+            size.decrementAndGet();
+        }
     }
 }
