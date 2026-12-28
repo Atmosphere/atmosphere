@@ -183,14 +183,6 @@ class A2aProtocolHandlerTest {
         }
     }
 
-    /**
-     * Regression: a no-skillId request (free-text chat from the Atmosphere
-     * Console or any generic A2A client) must route to the conversational
-     * skill (single String "message" param), not whatever skill happens to
-     * register first. Pre-fix, the fallback took the first registry entry —
-     * here the parameter-shaped get-time, which fails on free text (the
-     * exact empty-reply the a2a-agent sample produced in the Console).
-     */
     /** A skill whose handler asks for a role: invoking the method would not check it. */
     static class GuardedAgent {
         static final java.util.concurrent.atomic.AtomicInteger RUNS = new java.util.concurrent.atomic.AtomicInteger();
@@ -269,6 +261,32 @@ class A2aProtocolHandlerTest {
         assertTrue(registry.refusalOf("purge").isEmpty());
     }
 
+    /** A message that names no skill goes to one that can run, not to a refused one registered first. */
+    @Test
+    void aMessageThatNamesNoSkillSkipsARefusedOne() throws Exception {
+        var registry = new A2aRegistry();
+        registry.scan(new GuardedAgent());
+        registry.scan(new AskAgent());
+        var tm = new TaskManager();
+        try {
+            var card = registry.buildAgentCard("mixed", "Mixed", "1.0", "/a2a");
+            var mixed = new A2aProtocolHandler(registry, tm, card, card);
+            var task = mapper.readTree(mixed.handleMessage(streamRequest("hello")
+                    .replace("SendStreamingMessage", "SendMessage"))).get("result").get("task");
+            assertEquals("TASK_STATE_COMPLETED", task.get("status").get("state").stringValue());
+        } finally {
+            tm.shutdown();
+        }
+    }
+
+    /**
+     * Regression: a no-skillId request (free-text chat from the Atmosphere
+     * Console or any generic A2A client) must route to the conversational
+     * skill (single String "message" param), not whatever skill happens to
+     * register first. Pre-fix, the fallback took the first registry entry —
+     * here the parameter-shaped get-time, which fails on free text (the
+     * exact empty-reply the a2a-agent sample produced in the Console).
+     */
     @Test
     void noSkillIdRoutesToConversationalSkillNotFirstRegistered() throws Exception {
         var registry = new A2aRegistry();

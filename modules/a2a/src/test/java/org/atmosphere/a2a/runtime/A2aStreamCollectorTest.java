@@ -19,18 +19,15 @@ import java.util.Map;
 
 import org.atmosphere.a2a.types.TaskState;
 import org.atmosphere.ai.AiPipeline;
-import org.atmosphere.ai.StreamingSession;
+import org.atmosphere.ai.PipelineCaller;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -46,6 +43,7 @@ class A2aStreamCollectorTest {
         taskCtx = mock(TaskContext.class);
         pipeline = mock(AiPipeline.class);
         when(taskCtx.taskId()).thenReturn("task-123");
+        when(taskCtx.contextId()).thenReturn("context-1");
     }
 
     @Test
@@ -118,29 +116,27 @@ class A2aStreamCollectorTest {
 
     @Test
     void streamWithPipelineDelegatesToExecute() {
-        doNothing().when(pipeline).execute(anyString(), anyString(), any(StreamingSession.class));
-
         var collector = new A2aStreamCollector(taskCtx, pipeline);
 
         collector.stream("prompt");
 
-        verify(pipeline).execute(eq("task-123"), eq("prompt"), eq(collector));
+        // The conversation is the task's; its approvals are answered from the A2A context.
+        verify(pipeline).execute(eq(new PipelineCaller("task-123", null, "context-1")),
+                eq("prompt"), eq(collector), eq(Map.of()));
     }
 
     @Test
     void streamForwardsParentRunMetadataToPipeline() {
         // The task inherited the coordinator's tape run id (message metadata);
-        // the collector must forward it to the pipeline's 4-arg execute so the
+        // the collector must forward it to the pipeline's execute so the
         // child records it as parentRunId.
         when(taskCtx.metadata())
                 .thenReturn(Map.of("atmosphere.tape.parentRunId", "ceo-run-1"));
-        doNothing().when(pipeline)
-                .execute(anyString(), anyString(), any(StreamingSession.class), anyMap());
-
         var collector = new A2aStreamCollector(taskCtx, pipeline);
         collector.stream("prompt");
 
-        verify(pipeline).execute(eq("task-123"), eq("prompt"), eq(collector),
+        verify(pipeline).execute(eq(new PipelineCaller("task-123", null, "context-1")),
+                eq("prompt"), eq(collector),
                 eq(Map.of("atmosphere.tape.parentRunId", "ceo-run-1")));
     }
 

@@ -1040,11 +1040,13 @@ public final class A2aProtocolHandler {
      * alone is not a stable contract ({@code getDeclaredMethods} is
      * JVM-arbitrary), which made no-skillId requests nondeterministically land
      * on parameter-shaped skills (e.g. {@code get-time}) and fail on any
-     * multi-skill agent. Shared by the streaming and unary paths (Mode Parity).
+     * multi-skill agent. A skill whose every call is refused is taken only when
+     * no other is registered. Shared by the streaming and unary paths (Mode Parity).
      */
     private A2aRegistry.SkillEntry defaultSkill() {
         var all = registry.skills().values();
-        for (var entry : all) {
+        var runnable = all.stream().filter(entry -> registry.refusalOf(entry.id()).isEmpty()).toList();
+        for (var entry : runnable) {
             var skillParams = entry.params();
             if (skillParams != null && skillParams.size() == 1) {
                 var p = skillParams.get(0);
@@ -1052,6 +1054,9 @@ public final class A2aProtocolHandler {
                     return entry;
                 }
             }
+        }
+        if (!runnable.isEmpty()) {
+            return runnable.getFirst();
         }
         return all.isEmpty() ? null : all.iterator().next();
     }
