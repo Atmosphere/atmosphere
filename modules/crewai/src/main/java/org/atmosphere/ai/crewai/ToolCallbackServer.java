@@ -103,6 +103,7 @@ public final class ToolCallbackServer {
     private final Map<String, ToolDefinition> toolRegistry;
     private final StreamingSession session;
     private final ApprovalStrategy approvalStrategy;
+    private final org.atmosphere.ai.approval.ToolApprovalPolicy approvalPolicy;
     private final int poolSize;
 
     private final AtomicBoolean started = new AtomicBoolean();
@@ -131,7 +132,22 @@ public final class ToolCallbackServer {
     public ToolCallbackServer(Map<String, ToolDefinition> toolRegistry,
                               StreamingSession session,
                               ApprovalStrategy strategy) {
-        this(toolRegistry, session, strategy, DEFAULT_POOL_SIZE);
+        this(toolRegistry, session, strategy, (org.atmosphere.ai.approval.ToolApprovalPolicy) null);
+    }
+
+    /**
+     * As {@link #ToolCallbackServer(Map, StreamingSession, ApprovalStrategy)},
+     * with the endpoint's approval policy: which tools need an approval, and
+     * which are denied, is decided by it as on the other runtimes.
+     *
+     * @param policy the execution context's policy; {@code null} applies the
+     *               tools' own {@code @RequiresApproval}
+     */
+    public ToolCallbackServer(Map<String, ToolDefinition> toolRegistry,
+                              StreamingSession session,
+                              ApprovalStrategy strategy,
+                              org.atmosphere.ai.approval.ToolApprovalPolicy policy) {
+        this(toolRegistry, session, strategy, policy, DEFAULT_POOL_SIZE);
     }
 
     /** Visible for tests so the pool size can be tuned to exercise saturation. */
@@ -139,9 +155,18 @@ public final class ToolCallbackServer {
                        StreamingSession session,
                        ApprovalStrategy strategy,
                        int poolSize) {
+        this(toolRegistry, session, strategy, null, poolSize);
+    }
+
+    private ToolCallbackServer(Map<String, ToolDefinition> toolRegistry,
+                               StreamingSession session,
+                               ApprovalStrategy strategy,
+                               org.atmosphere.ai.approval.ToolApprovalPolicy policy,
+                               int poolSize) {
         this.toolRegistry = Objects.requireNonNull(toolRegistry, "toolRegistry");
         this.session = session;
         this.approvalStrategy = strategy;
+        this.approvalPolicy = policy;
         if (poolSize <= 0) {
             throw new IllegalArgumentException("poolSize must be positive");
         }
@@ -316,7 +341,7 @@ public final class ToolCallbackServer {
                 String result;
                 try {
                     result = ToolExecutionHelper.executeWithApproval(
-                            name, tool, args, session, approvalStrategy);
+                            name, tool, args, session, approvalStrategy, approvalPolicy);
                 } catch (RuntimeException e) {
                     logger.warn("tool {} execution threw uncaught exception", name, e);
                     writeJson(exchange, 200,

@@ -263,7 +263,8 @@ public class CrewAiAgentRuntime extends AbstractAgentRuntime<CrewAiSidecarClient
         if (registry.isEmpty()) {
             return null;
         }
-        var server = new ToolCallbackServer(registry, session, context.approvalStrategy());
+        var server = new ToolCallbackServer(registry, session, context.approvalStrategy(),
+                context.approvalPolicy());
         try {
             server.start();
         } catch (IOException e) {

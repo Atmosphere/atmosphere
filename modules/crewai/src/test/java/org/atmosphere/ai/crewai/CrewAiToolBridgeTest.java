@@ -302,6 +302,27 @@ class CrewAiToolBridgeTest {
     }
 
     @Test
+    void toolCallback_appliesTheEndpointsApprovalPolicy() throws Exception {
+        var executor = new RecordingExecutor();
+        var tool = ToolDefinition.builder("lookup_order", "Look up an order")
+                .parameter("order_id", "The order id", "string", true)
+                .executor(executor)
+                .build();
+        var server = new ToolCallbackServer(Map.of("lookup_order", tool), new RecordingSession(), null,
+                org.atmosphere.ai.approval.ToolApprovalPolicy.denyAll());
+        server.start();
+        try {
+            var response = post(server,
+                    "{\"call_id\":\"c1\",\"name\":\"lookup_order\","
+                            + "\"arguments\":{\"order_id\":\"A123\"}}");
+            assertEquals(200, response.statusCode());
+            assertEquals(null, executor.lastArgs.get(), "a tool the policy denies must not run");
+        } finally {
+            server.stop();
+        }
+    }
+
+    @Test
     void toolCallback_inACancelledTurnDoesNotRunTheTool() throws Exception {
         var executor = new RecordingExecutor();
         var tool = ToolDefinition.builder("lookup_order", "Look up an order")
