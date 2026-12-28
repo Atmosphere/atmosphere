@@ -147,13 +147,16 @@ public class AdminResource {
         // whose {@code groups} claim Quarkus maps onto roles — must additionally
         // carry that role. Gated on a Jakarta-Security principal
         // ({@code sec.getUserPrincipal()}) because only that path is
-        // role-bearing: the X-Atmosphere-Auth token and the
+        // role-bearing, and not asked when the request also carries a valid
+        // operator token, as AdminReadAuthFilter and the Spring starters do:
+        // the X-Atmosphere-Auth token and the
         // AuthInterceptor/ai.userId attribute principals have no roles and stay
         // governed by the ControlAuthorizer below (purely additive — no existing
         // path changes while the flag is unset). Default off keeps every current
         // deployment unaffected.
         var requiredRole = resolveRequiredRole();
         if (requiredRole != null && hasJakartaPrincipal(sec)
+                && resolvePrincipalFromAdminToken() == null
                 && !sec.isUserInRole(requiredRole)) {
             admin.auditLog().record(principalName, action + ".denied.role", target, false,
                     "missing role: " + requiredRole);

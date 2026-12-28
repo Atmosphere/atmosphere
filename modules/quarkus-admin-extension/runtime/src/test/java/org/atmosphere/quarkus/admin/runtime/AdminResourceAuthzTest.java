@@ -337,6 +337,32 @@ class AdminResourceAuthzTest {
     }
 
     /**
+     * A valid operator token exempts its caller from the role although Jakarta
+     * Security authenticated the request too, as for a read and as on Spring; a
+     * wrong one does not.
+     */
+    @Test
+    void aValidAdminTokenExemptsAJakartaPrincipalFromTheRequiredRole() {
+        System.setProperty("atmosphere.admin.required-role", "atmosphere-admin");
+        System.setProperty("atmosphere.admin.auth.token", "demo-token");
+        try {
+            Mockito.when(admin.authorizer()).thenReturn(ControlAuthorizer.REQUIRE_PRINCIPAL);
+            resource.writeEnabledOverride = true;
+            resource.jaxrsHeaders = Mockito.mock(jakarta.ws.rs.core.HttpHeaders.class);
+            var body = Map.of("broadcasterId", "/chat", "message", "x");
+
+            Mockito.when(resource.jaxrsHeaders.getHeaderString("X-Atmosphere-Auth")).thenReturn("demo-token");
+            assertEquals(200, resource.broadcast(securityContextFor("alice"), body).getStatus());
+
+            Mockito.when(resource.jaxrsHeaders.getHeaderString("X-Atmosphere-Auth")).thenReturn("wrong-token");
+            assertEquals(403, resource.broadcast(securityContextFor("alice"), body).getStatus());
+        } finally {
+            System.clearProperty("atmosphere.admin.required-role");
+            System.clearProperty("atmosphere.admin.auth.token");
+        }
+    }
+
+    /**
      * Default posture: with no required role configured a Jakarta
      * principal that carries no roles still writes — proving the gate is
      * strictly opt-in and does not regress the existing principal-only
