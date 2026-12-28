@@ -60,7 +60,9 @@ public class KafkaClusteringTest {
             return;
         }
 
-        kafka = new org.testcontainers.kafka.KafkaContainer("apache/kafka:3.8.1");
+        // Started while Testcontainers is still copying its start script in, the
+        // container exits 126 ("Text file busy"): a new container is a new copy.
+        kafka = new org.testcontainers.kafka.KafkaContainer("apache/kafka:3.8.1").withStartupAttempts(3);
         kafka.start();
 
         var bootstrapServers = kafka.getBootstrapServers();

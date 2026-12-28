@@ -120,7 +120,11 @@ class GovernanceAuditSinkDeliveryTest {
             return;
         }
 
-        kafka = new KafkaContainer(DockerImageName.parse("apache/kafka:3.8.1"));
+        // The container runs the start script Testcontainers copies into it
+        // as soon as the file appears: started while the copy is still open
+        // it exits 126 ("Text file busy") and never becomes ready. A new
+        // container is a new copy, so the start is tried again.
+        kafka = new KafkaContainer(DockerImageName.parse("apache/kafka:3.8.1")).withStartupAttempts(3);
         kafka.start();
         postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:16-alpine"));
         postgres.start();
