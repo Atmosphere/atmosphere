@@ -327,7 +327,8 @@ public class AtmosphereAutoConfiguration {
                     .getResourceAsStream(resourcePath);
             if (resource != null) {
                 try (resource) {
-                    httpRes.setContentType(guessContentType(resourceName));
+                    var contentType = guessContentType(resourceName);
+                    httpRes.setContentType(contentType);
                     // Baseline hardening on every console resource: block MIME
                     // sniffing and suppress referrer leakage. Safe on the
                     // cross-origin-framed sandbox.html and on static assets.
@@ -346,7 +347,11 @@ public class AtmosphereAutoConfiguration {
                     // bootstrap <script> and builds its OWN inner-app CSP; its
                     // isolation is the sandboxed opaque origin, so a script-src 'self'
                     // header would break the proxy bridge.
-                    if (resourceName.equals("index.html")) {
+                    //
+                    // Decided by what is served, not by the name asked for: on a
+                    // file system that ignores case, "Index.html" is the shell too.
+                    // Every HTML response is hardened but the sandbox proxy's.
+                    if (contentType.startsWith("text/html") && !resourceName.equals("sandbox.html")) {
                         // Per-request nonce -> nonce-based strict CSP (no
                         // 'unsafe-inline'). The Vite build stamps a placeholder on
                         // the meta/script/link tags; we mint a fresh 128-bit value

@@ -87,13 +87,18 @@ public class AtmosphereConsoleServlet extends HttpServlet {
                 resp.sendError(HttpServletResponse.SC_NOT_FOUND);
                 return;
             }
-            resp.setContentType(contentTypeFor(relative));
+            var contentType = contentTypeFor(relative);
+            resp.setContentType(contentType);
             // Baseline hardening on every console resource (mode parity with the
             // Spring Boot ConsoleResourceFilter): block MIME sniffing and referrer
             // leakage.
             resp.setHeader("X-Content-Type-Options", "nosniff");
             resp.setHeader("Referrer-Policy", "no-referrer");
-            if ("/index.html".equals(relative)) {
+            // Every HTML response, not the one name: on a file system that
+            // ignores case, "/Index.html" is the shell too. Not the sandbox
+            // proxy, which runs an inline bootstrap script and is framed from
+            // a sibling origin.
+            if (contentType.startsWith("text/html") && !"/sandbox.html".equals(relative)) {
                 // The admin bundle here is a committed artifact, not the
                 // nonce-stamped Vite output the Spring Boot console serves, so this
                 // uses a non-nonce CSP. It is still strict: the shell has no inline

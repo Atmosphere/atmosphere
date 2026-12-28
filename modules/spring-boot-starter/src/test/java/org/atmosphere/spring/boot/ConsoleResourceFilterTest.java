@@ -228,6 +228,26 @@ class ConsoleResourceFilterTest {
                 org.mockito.ArgumentMatchers.anyString());
     }
 
+    /**
+     * The headers follow what is served, not the name asked for: an HTML file
+     * that is not named index.html (as "Index.html" is the shell on a file
+     * system that ignores case) is served with them too.
+     */
+    @Test
+    void everyHtmlFileOfTheBundleButTheSandboxIsServedHardened() throws Exception {
+        when(request.getRequestURI()).thenReturn("/atmosphere/console/other-page.html");
+        when(request.getScheme()).thenReturn("http");
+        when(request.getHeader("Host")).thenReturn("localhost:8080");
+        filter.doFilter(request, response, chain);
+
+        verify(chain, never()).doFilter(request, response);
+        verify(response).setContentType("text/html; charset=utf-8");
+        verify(response).setHeader(
+                org.mockito.ArgumentMatchers.eq("Content-Security-Policy"),
+                org.mockito.ArgumentMatchers.contains("frame-ancestors 'none'"));
+        verify(response).setHeader("X-Frame-Options", "DENY");
+    }
+
     @Test
     void doesNotEmitCspHeaderOnSandboxHtml() throws Exception {
         // The MCP Apps sandbox proxy runs an inline bootstrap script and builds
