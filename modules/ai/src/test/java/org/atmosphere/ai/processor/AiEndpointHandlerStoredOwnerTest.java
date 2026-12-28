@@ -33,6 +33,7 @@ import org.atmosphere.cpr.AtmosphereConfig;
 import org.atmosphere.cpr.AtmosphereFramework;
 import org.atmosphere.cpr.AtmosphereRequestImpl;
 import org.atmosphere.cpr.AtmosphereResourceEvent;
+import org.atmosphere.cpr.AtmosphereResourceEventImpl;
 import org.atmosphere.cpr.AtmosphereResourceImpl;
 import org.atmosphere.cpr.AtmosphereResponseImpl;
 import org.atmosphere.cpr.Broadcaster;
@@ -43,6 +44,8 @@ import org.atmosphere.cpr.HeaderConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 
 import java.security.Principal;
@@ -260,6 +263,86 @@ class AiEndpointHandlerStoredOwnerTest {
         assertEquals(2, store.values.size(), "her conversation is still stored");
     }
 
+    /** Alice signed in on another node while the connection nobody authenticated was still open here. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anAnonymousDepartureNeitherReadsNorClearsAnIdentitysConversation(boolean recycled) throws Exception {
+        var told = new ArrayList<List<ChatMessage>>();
+        var interceptor = new AiInterceptor() {
+            @Override
+            public void onDisconnect(String userId, String conversationId, List<ChatMessage> history) {
+                told.add(history);
+            }
+        };
+        var handler = handler(new PersistentConversationMemory(store), interceptor);
+        var anonymous = connectionOf(handler, null);
+        handler.onRequest(anonymous);
+        assertTrue(anonymous.isSuspended());
+        storedAs(AiEndpointHandler.ownerDigest("alice"));
+
+        handler.onStateChange(recycled ? recycled(anonymous) : leaving(anonymous));
+        config.resourcesFactory().remove(uuid);
+
+        assertEquals(List.of(List.of()), told, "its interceptors are not given her history");
+        assertEquals(2, store.values.size(), "her conversation is still stored");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anAnonymousDepartureIsToldOfAndClearsItsOwnConversation(boolean recycled) throws Exception {
+        var told = new ArrayList<List<ChatMessage>>();
+        var interceptor = new AiInterceptor() {
+            @Override
+            public void onDisconnect(String userId, String conversationId, List<ChatMessage> history) {
+                told.add(history);
+            }
+        };
+        var handler = handler(new PersistentConversationMemory(store), interceptor);
+        var anonymous = connectionOf(handler, null);
+        handler.onRequest(anonymous);
+        storedAs(null);
+
+        handler.onStateChange(recycled ? recycled(anonymous) : leaving(anonymous));
+        config.resourcesFactory().remove(uuid);
+
+        assertEquals(List.of(List.of(QUESTION)), told);
+        assertTrue(store.values.isEmpty());
+    }
+
+    /** Admitted here in the meantime, Alice holds the id: what she stored is still not the departed connection's. */
+    @Test
+    void anAnonymousDepartureLeavesTheConversationOfTheIdentityBeingAdmitted() throws Exception {
+        var told = new ArrayList<List<ChatMessage>>();
+        var interceptor = new AiInterceptor() {
+            @Override
+            public void onDisconnect(String userId, String conversationId, List<ChatMessage> history) {
+                told.add(history);
+            }
+        };
+        var handler = handler(new PersistentConversationMemory(store), interceptor);
+        var anonymous = connectionOf(handler, null);
+        handler.onRequest(anonymous);
+        storedAs(AiEndpointHandler.ownerDigest("alice"));
+        assertEquals(HOLDING, handler.admitConnection(connectionOf(handler, "alice")));
+
+        handler.onStateChange(leaving(anonymous));
+
+        assertEquals(List.of(List.of()), told);
+        assertEquals(2, store.values.size(), "her conversation is still stored");
+        assertEquals("alice", handler.trackingIdOwner(uuid));
+    }
+
+    /** A connection nobody authenticated, closed between two polls by a message that carries an identity. */
+    @Test
+    void aCloseMessageUnderAnIdNobodyHoldsClearsWhatIsStoredWithoutAnOwner() throws Exception {
+        storedAs(null);
+        var handler = handler(new PersistentConversationMemory(store));
+
+        handler.onStateChange(leaving(closeMessageOf(handler, "alice")));
+
+        assertTrue(store.values.isEmpty());
+    }
+
     @Test
     void aDepartureWhileTheStoreIsDownKeepsTheIdItsOwnersUntilTheConversationIsCleared() throws Exception {
         var handler = handler(new PersistentConversationMemory(store));
@@ -379,6 +462,15 @@ class AiEndpointHandlerStoredOwnerTest {
         var leave = mock(AtmosphereResourceEvent.class);
         when(leave.getResource()).thenReturn(resource);
         when(leave.isClosedByClient()).thenReturn(true);
+        return leave;
+    }
+
+    /** The departure of a connection whose request the container recycled: only its id is left. */
+    private static AtmosphereResourceEvent recycled(AtmosphereResourceImpl resource) throws Exception {
+        resource.cancel();
+        var leave = new AtmosphereResourceEventImpl(resource, true, true);
+        leave.destroy();
+        assertNull(leave.getResource());
         return leave;
     }
 

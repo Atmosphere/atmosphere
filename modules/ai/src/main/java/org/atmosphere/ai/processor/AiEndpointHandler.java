@@ -1266,13 +1266,46 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     }
 
     /**
-     * The memory as the identity holding {@code uuid} here uses it, when its
-     * connection departs; the memory itself when no identity holds the id.
+     * The memory as the identity holding {@code uuid} here uses it, and as
+     * nobody does when no identity holds the id: what is stored under it may
+     * be the conversation of an identity that took it on another node.
      */
     private AiConversationMemory memoryOfHolder(String uuid) {
+        if (memory == null || !memory.storesOwners()) {
+            return memory;
+        }
         var claim = trackingIdOwners.get(uuid);
-        return memory != null && memory.storesOwners() && claim != null
-                ? new OwnedConversationMemory(memory, ownerDigest(claim.owner())) : memory;
+        return new OwnedConversationMemory(memory, claim != null ? ownerDigest(claim.owner()) : null);
+    }
+
+    /**
+     * The memory as {@code resource}, which departs, uses it: a connection as
+     * whose it was when it opened, whoever holds its id now.
+     */
+    private AiConversationMemory memoryOfDeparted(AtmosphereResource resource) {
+        if (memory == null || !memory.storesOwners()) {
+            return memory;
+        }
+        try {
+            var owner = connectionOwner(resource);
+            if (owner != null) {
+                return new OwnedConversationMemory(memory, owner.digest());
+            }
+            if (isCloseMessage(resource.getRequest()) && !trackingIdOwners.containsKey(resource.uuid())) {
+                // It names its own identity's conversation or nobody's: closeMessageOfAnotherIdentity.
+                return memory;
+            }
+        } catch (RuntimeException e) {
+            // A recycled request: whose the connection was is what its id says.
+            logger.trace("Could not read a departing request", e);
+        }
+        return memoryOfHolder(resource.uuid());
+    }
+
+    /** Whether {@code request} is the message a client sends to close its connection, not a connection. */
+    private static boolean isCloseMessage(AtmosphereRequest request) {
+        return request != null && org.atmosphere.cpr.HeaderConfig.DISCONNECT_TRANSPORT_MESSAGE.equalsIgnoreCase(
+                request.getHeader(org.atmosphere.cpr.HeaderConfig.X_ATMOSPHERE_TRANSPORT));
     }
 
     /**
@@ -1547,7 +1580,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         var released = false;
         var runOwner = recallRunOwner(uuid);
         try {
-            cleanupDisconnected(runOwner, uuid, false, true);
+            cleanupDisconnected(runOwner, uuid, memoryOfHolder(uuid), false, true);
             released = true;
         } catch (RuntimeException e) {
             // The next try tells the interceptors whose departure it is, when this one could not.
@@ -3941,7 +3974,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                         uuid, event.isClosedByClient(), event.isCancelled());
                 if (!replacedUnderItsId(null, event, uuid)) {
                     // Its transport is gone with it: it may have long-polled.
-                    cleanupDisconnected(recallRunOwner(uuid), uuid,
+                    cleanupDisconnected(recallRunOwner(uuid), uuid, memoryOfHolder(uuid),
                             org.atmosphere.ai.resume.RunDisconnectGrace.isTransportLoss(event), true);
                 }
                 releaseHoldIfUnused(uuid);
@@ -3968,7 +4001,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             if (ownerAtDisconnect == null) {
                 ownerAtDisconnect = recallRunOwner(resource.uuid());
             }
-            cleanupDisconnected(ownerAtDisconnect, resource.uuid(),
+            cleanupDisconnected(ownerAtDisconnect, resource.uuid(), memoryOfDeparted(resource),
                     org.atmosphere.ai.resume.RunDisconnectGrace.isTransportLoss(event),
                     resource.transport() == AtmosphereResource.TRANSPORT.LONG_POLLING);
         }
@@ -3995,8 +4028,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             var request = resource.getRequest();
             if (request == null
                     || request.getAttribute(ENDPOINT_HANDLER_ATTRIBUTE) != null
-                    || !org.atmosphere.cpr.HeaderConfig.DISCONNECT_TRANSPORT_MESSAGE.equalsIgnoreCase(
-                            request.getHeader(org.atmosphere.cpr.HeaderConfig.X_ATMOSPHERE_TRANSPORT))) {
+                    || !isCloseMessage(request)) {
                 return false;
             }
             if (claim != null) {
@@ -4025,8 +4057,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         try {
             var request = resource.getRequest();
             if (request == null || request.getAttribute(ENDPOINT_HANDLER_ATTRIBUTE) != null
-                    || !org.atmosphere.cpr.HeaderConfig.DISCONNECT_TRANSPORT_MESSAGE.equalsIgnoreCase(
-                            request.getHeader(org.atmosphere.cpr.HeaderConfig.X_ATMOSPHERE_TRANSPORT))) {
+                    || !isCloseMessage(request)) {
                 return false;
             }
             var config = resource.getAtmosphereConfig() != null ? resource.getAtmosphereConfig() : durableConfig;
@@ -4187,11 +4218,13 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * connection back under the same tracking id by then owns that state, and
      * it is released when that connection goes instead.</p>
      *
+     * @param departed    the memory as the departing connection uses it
      * @param longPolling whether the departing connection long-polled, or may have
      *                    (its transport is unknown): only such a client holds replay
      *                    positions in runs, which a departure for good frees
      */
-    private void cleanupDisconnected(String userIdStr, String uuid, boolean transportLoss, boolean longPolling) {
+    private void cleanupDisconnected(String userIdStr, String uuid, AiConversationMemory departed,
+                                     boolean transportLoss, boolean longPolling) {
         // A closed or cancelled connection does not poll again: until a connection
         // of its id is suspended again, a prompt naming the id is refused at once
         // instead of waiting for it.
@@ -4199,7 +4232,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         // Sent between two polls, a close message ends no poll the client is watched by.
         longPollingClients.gone(uuid);
         var claim = trackingIdOwners.get(uuid);
-        if ((claim == null || !claim.told()) && notifyInterceptorsOnDisconnect(userIdStr, uuid)) {
+        if ((claim == null || !claim.told()) && notifyInterceptorsOnDisconnect(userIdStr, uuid, departed)) {
             trackingIdOwners.computeIfPresent(uuid, (id, held) ->
                     held.admitting() > 0 || liveConnections.containsKey(uuid) ? held
                             : new TrackingIdClaim(held.owner(), 0, held.seenNanos(), held.expiring(), true));
@@ -4238,7 +4271,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 ? null
                 : new DeferredRelease((pending != null ? pending.runs() : 0) + ends.size(), false));
         if (deferred == null) {
-            releaseConnectionState(uuid);
+            releaseConnectionState(uuid, departed);
             return;
         }
         for (var end : ends) {
@@ -4260,7 +4293,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             return null;
         });
         if (release.get()) {
-            releaseConnectionState(uuid);
+            releaseConnectionState(uuid, memoryOfHolder(uuid));
         }
     }
 
@@ -4276,8 +4309,11 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 .orElse(false);
     }
 
-    /** Release the conversation memory and tape state of a connection that went away. */
-    private void releaseConnectionState(String uuid) {
+    /**
+     * Release the conversation memory, as {@code departed} uses it, and the
+     * tape state of a connection that went away.
+     */
+    private void releaseConnectionState(String uuid, AiConversationMemory departed) {
         if (memory != null) {
             // A run parked on a question keeps the conversation it will go on
             // with; its memory is cleared when the last such run ends.
@@ -4292,7 +4328,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 logger.debug("Conversation memory of {} kept: a parked run of it goes on with it", uuid);
             } else {
                 try {
-                    memoryOfHolder(uuid).clear(uuid);
+                    departed.clear(uuid);
                     releaseTrackingId(uuid);
                 } catch (RuntimeException e) {
                     var claim = trackingIdOwners.get(uuid);
@@ -4316,9 +4352,10 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     }
 
     /** The history of a connection that departed; none when it cannot be read. */
-    private List<org.atmosphere.ai.llm.ChatMessage> departedHistory(String conversationId) {
+    private List<org.atmosphere.ai.llm.ChatMessage> departedHistory(String conversationId,
+                                                                           AiConversationMemory departed) {
         try {
-            return memoryOfHolder(conversationId).getHistory(conversationId);
+            return departed.getHistory(conversationId);
         } catch (RuntimeException e) {
             logger.warn("Conversation memory {} could not be read ({})", conversationId, e.toString());
             return List.of();
@@ -4333,12 +4370,13 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      *         store could not read, and most stores do not tell: when the
      *         release is tried again, they are told again
      */
-    private boolean notifyInterceptorsOnDisconnect(String userIdStr, String conversationId) {
+    private boolean notifyInterceptorsOnDisconnect(String userIdStr, String conversationId,
+                                                   AiConversationMemory departed) {
         if (interceptors.isEmpty()) {
             return false;
         }
         var history = memory != null
-                ? departedHistory(conversationId)
+                ? departedHistory(conversationId, departed)
                 : List.<org.atmosphere.ai.llm.ChatMessage>of();
         for (var interceptor : interceptors) {
             try {
