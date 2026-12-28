@@ -152,4 +152,53 @@ class BroadcasterMembershipTest {
         assertEquals(1, membership.queue().size());
         assertTrue(membership.queue().contains(r));
     }
+
+    private static AtmosphereResourceImpl withUuid(String uuid) {
+        AtmosphereResourceImpl r = new AtmosphereResourceImpl();
+        r.setUUID(uuid);
+        return r;
+    }
+
+    @Test
+    void equalResourcesAreCountedSeparately() {
+        AtmosphereResourceImpl first = withUuid("a");
+        AtmosphereResourceImpl nextPoll = withUuid("a");
+        membership.add(first);
+        membership.add(nextPoll);
+        assertEquals(2, membership.size());
+
+        assertTrue(membership.removeIdentity(first));
+        assertTrue(membership.contains(nextPoll), "the other entry for the uuid is still a member");
+        assertTrue(membership.contains(first), "membership is by uuid");
+        assertEquals(1, membership.size());
+
+        assertTrue(membership.remove(withUuid("a")));
+        assertFalse(membership.contains(first));
+        assertTrue(membership.isEmpty());
+        assertEquals(0, membership.size());
+    }
+
+    @Test
+    void removeIdentityIgnoresAnEqualInstance() {
+        AtmosphereResourceImpl member = withUuid("b");
+        membership.add(member);
+        assertFalse(membership.removeIdentity(withUuid("b")));
+        assertTrue(membership.contains(member));
+        assertEquals(1, membership.size());
+    }
+
+    @Test
+    void pollAndClearKeepTheIndexInStep() {
+        AtmosphereResourceImpl a = withUuid("c");
+        AtmosphereResourceImpl b = withUuid("d");
+        membership.add(a);
+        membership.add(b);
+        assertSame(a, membership.poll());
+        assertFalse(membership.contains(a));
+        assertTrue(membership.contains(b));
+        membership.clear();
+        assertFalse(membership.contains(b));
+        assertEquals(0, membership.size());
+        assertFalse(membership.remove(b));
+    }
 }
