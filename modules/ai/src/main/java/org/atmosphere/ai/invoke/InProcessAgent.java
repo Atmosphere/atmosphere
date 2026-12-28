@@ -197,8 +197,13 @@ public final class InProcessAgent {
         if (answeredHumanInput(caller, message, session)) {
             return;
         }
-        if (ApprovalRegistry.isApprovalMessage(message) && pipeline.tryResolveApproval(message, caller)) {
-            session.complete();
+        if (ApprovalRegistry.isApprovalMessage(message)) {
+            if (pipeline.tryResolveApproval(message, caller)) {
+                session.complete();
+            } else {
+                // Answered already, expired, or parked by another conversation: not a prompt either.
+                session.error(new IllegalStateException("No approval of this id is waiting in this conversation"));
+            }
             return;
         }
         var promptSession = new PromptSession(session, caller, metadata);

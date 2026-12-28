@@ -131,6 +131,8 @@ class InProcessHumanDeskTest {
                 .contains(ending.reason()), ending.toString());
         assertTrue(!inputs.isPending(id));
 
+        assertEquals(TurnStatus.FAILED, agent.turn("/__approval/apr_gone/approve")
+                .principal("alice").call().status());
         assertEquals(4, Asking.PROMPTS.get(), "no answer ran as a prompt");
         assertEquals(0, inputs.pendingCount());
         assertEquals(1, runtime.started.getCount(), "no answer reached the model");

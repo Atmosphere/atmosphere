@@ -1796,6 +1796,12 @@ public class CoordinatorProcessor implements Processor<Object> {
                 taskCtx.complete("");
                 return;
             }
+            if (org.atmosphere.ai.approval.ApprovalRegistry.isApprovalMessage(message)) {
+                // Answered already, expired, or parked by another context: not a prompt either.
+                taskCtx.fail("No approval of this id is waiting in this context: "
+                        + "answer with the contextId of the task that asked");
+                return;
+            }
 
             var collector = new A2aCoordinatorCollector(taskCtx, pipeline, responseType);
             // The coordinator's scope admits the user's message before @Prompt

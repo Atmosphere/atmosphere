@@ -541,6 +541,11 @@ public final class AgUiHandler implements AtmosphereHandler {
                         || org.atmosphere.ai.human.HumanInputs.isHumanInputMessage(message))) {
             return;
         }
+        if (org.atmosphere.ai.approval.ApprovalRegistry.isApprovalMessage(message)) {
+            // Answered already, expired, or parked by another thread: not a prompt either.
+            session.error(new IllegalStateException("No approval of this id is waiting in this thread"));
+            return;
+        }
         if (metadata == null || metadata.isEmpty()) {
             pipeline.execute(runContext.threadId(), message, session);
         } else {

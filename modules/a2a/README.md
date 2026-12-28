@@ -87,7 +87,8 @@ substitute for fronting the endpoint with auth):
 - **An approval is answered from the context that parked it.** A tool approval or
   an intent confirmation waits for `/__approval/<id>/approve` or `/deny` sent with
   the `contextId` of the task that asked; a message of another context leaves it
-  pending. The `contextId` is the client's, so this keeps out a caller who only
+  pending. An answer nothing waits for in its context fails its own task; it is
+  never sent to the model as a prompt. The `contextId` is the client's, so this keeps out a caller who only
   learned the approval id: it does not authenticate the approver.
 - **Task access uses unguessable capability tokens.** Task ids are
   server-generated random UUIDs; `GetTask` / `CancelTask` require knowing

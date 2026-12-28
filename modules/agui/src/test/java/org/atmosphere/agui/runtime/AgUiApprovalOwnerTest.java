@@ -51,15 +51,15 @@ class AgUiApprovalOwnerTest {
                 pipeline, run("thread-1"), "delete it", parked));
         awaitPending(pipeline);
 
-        // No answer from this thread, so it runs as a prompt, which parks too.
+        var other = new CollectingSession();
         var stranger = Thread.startVirtualThread(() -> AgUiHandler.streamThroughPipeline(
-                pipeline, run("thread-2"), "/__approval/" + ID + "/deny", new CollectingSession()));
+                pipeline, run("thread-2"), "/__approval/" + ID + "/deny", other));
+        stranger.join(TimeUnit.SECONDS.toMillis(10));
+        assertTrue(other.failed(), "an answer nothing waits for is not a prompt");
         turn.join(500);
         assertTrue(turn.isAlive(), "another thread's answer must not end the parked turn: " + parked.text());
 
-        stranger.interrupt();
         turn.interrupt();
-        stranger.join(TimeUnit.SECONDS.toMillis(10));
         turn.join(TimeUnit.SECONDS.toMillis(10));
     }
 

@@ -1383,6 +1383,12 @@ public class AgentProcessor implements Processor<Object> {
                 taskCtx.complete("");
                 return;
             }
+            if (org.atmosphere.ai.approval.ApprovalRegistry.isApprovalMessage(message)) {
+                // Answered already, expired, or parked by another context: not a prompt either.
+                taskCtx.fail("No approval of this id is waiting in this context: "
+                        + "answer with the contextId of the task that asked");
+                return;
+            }
 
             // The agent's scope admits the user's message before @Prompt runs,
             // as on the web path; a breach streams it, rendering the redirect

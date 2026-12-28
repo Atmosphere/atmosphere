@@ -68,17 +68,16 @@ class AgentProtocolApprovalOwnerTest {
         var turn = Thread.startVirtualThread(() -> bridge.handlePrompt(parked, "delete it"));
         awaitPending(pipeline);
 
-        // No answer from this context, so it runs as a prompt, which parks too.
         var other = new TaskContext("task-2", "context-2");
         var stranger = Thread.startVirtualThread(
                 () -> bridge.handlePrompt(other, "/__approval/" + ID + "/deny"));
+        stranger.join(TimeUnit.SECONDS.toMillis(10));
+        assertEquals(TaskState.FAILED, other.state(), "an answer nothing waits for is not a prompt");
         turn.join(500);
         assertTrue(turn.isAlive(), "another context's answer must not end the parked turn: "
                 + parked.statusMessage());
 
-        stranger.interrupt();
         turn.interrupt();
-        stranger.join(TimeUnit.SECONDS.toMillis(10));
         turn.join(TimeUnit.SECONDS.toMillis(10));
     }
 
