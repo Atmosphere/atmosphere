@@ -42,6 +42,7 @@ import org.atmosphere.verifier.execute.ApprovalDeniedException;
 import org.atmosphere.verifier.execute.ApprovalGate;
 import org.atmosphere.verifier.execute.GatedToolDispatcher;
 import org.atmosphere.verifier.execute.RegistryToolDispatcher;
+import org.atmosphere.verifier.execute.ToolDispatchException;
 import org.atmosphere.verifier.spi.VerificationResult;
 import org.atmosphere.verifier.spi.Violation;
 import org.slf4j.Logger;
@@ -136,7 +137,8 @@ public class CeoCoordinator {
      * Governance policies published by {@link GovernanceConfig}. Used to
      * build a {@link GovernanceFleetInterceptor} that evaluates every
      * dispatch to a specialist agent against the policy chain —
-     * governance at the agent-to-agent boundary.
+     * governance at the agent-to-agent boundary — and to admit the
+     * {@code commit_budget} tool call.
      */
     @Autowired(required = false)
     private List<GovernancePolicy> policies = List.of();
@@ -396,7 +398,9 @@ public class CeoCoordinator {
      * (Approach 2) Execute the CEO's consequential {@code commit_budget} action
      * through a {@link GatedToolDispatcher} wrapping the registry dispatcher, so
      * a fail-closed {@link ApprovalGate} clears the call before the tool fires.
-     * A denied (or throwing) gate blocks the commit; the tool never runs.
+     * A denied (or throwing) gate blocks the commit; the tool never runs. Nor
+     * does it when a governance policy denies the approved call, such as a kill
+     * switch armed since the prompt was admitted.
      */
     private void commitRecommendedBudget(StreamingSession session) {
         if (teamToolRegistry == null || budgetApprovalGate == null) {
@@ -406,7 +410,7 @@ public class CeoCoordinator {
         // is denied before the gate is asked, and after it if the cancel lands
         // while the approver decides.
         var gated = new GatedToolDispatcher(
-                new RegistryToolDispatcher(teamToolRegistry), budgetApprovalGate,
+                new RegistryToolDispatcher(teamToolRegistry, policies), budgetApprovalGate,
                 session::isTurnCancelled);
         var args = Map.<String, Object>of("amount", "50000");
         session.emit(new AiEvent.ToolStart("commit_budget", args));
@@ -417,6 +421,9 @@ public class CeoCoordinator {
             session.emit(new AiEvent.ToolResult("commit_budget",
                     "BLOCKED by approval gate — " + denied.getMessage()));
             logger.info("Budget commit blocked by gate: {}", denied.getMessage());
+        } catch (ToolDispatchException refused) {
+            session.emit(new AiEvent.ToolError("commit_budget", refused.getMessage()));
+            logger.info("Budget commit did not run: {}", refused.getMessage());
         }
     }
 }

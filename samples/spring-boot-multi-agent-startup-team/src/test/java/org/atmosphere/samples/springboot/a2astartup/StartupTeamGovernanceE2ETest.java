@@ -15,7 +15,9 @@
  */
 package org.atmosphere.samples.springboot.a2astartup;
 
+import org.atmosphere.ai.AiEvent;
 import org.atmosphere.ai.AiRequest;
+import org.atmosphere.ai.StreamingSession;
 import org.atmosphere.ai.annotation.AgentScope;
 import org.atmosphere.ai.governance.DenyListPolicy;
 import org.atmosphere.ai.governance.GovernancePolicy;
@@ -29,11 +31,19 @@ import org.atmosphere.coordinator.commitment.CommitmentSigner;
 import org.atmosphere.coordinator.fleet.FleetInterceptor;
 import org.atmosphere.coordinator.fleet.GovernanceFleetInterceptor;
 import org.atmosphere.coordinator.fleet.AgentCall;
+import org.atmosphere.coordinator.fleet.AgentFleet;
+import org.atmosphere.coordinator.fleet.AgentProxy;
+import org.atmosphere.coordinator.fleet.AgentResult;
 import org.atmosphere.cpr.AtmosphereFramework;
+import org.atmosphere.verifier.PlanAndVerify;
+import org.atmosphere.verifier.execute.WorkflowExecutionException;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.config.AutowireCapableBeanFactory;
 import org.springframework.boot.test.context.SpringBootTest;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
@@ -41,7 +51,15 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * End-to-end verification of the governance wiring applied to this
@@ -63,6 +81,8 @@ class StartupTeamGovernanceE2ETest {
     @Autowired MessageLengthPolicy messageLength;
     @Autowired DenyListPolicy dispatchDenyList;
     @Autowired CommitmentSigner commitmentSigner;
+    @Autowired PlanAndVerify planAndVerify;
+    @Autowired AutowireCapableBeanFactory beans;
 
     private static PolicyContext preAdm(String msg) {
         return PolicyContext.preAdmission(
@@ -165,6 +185,76 @@ class StartupTeamGovernanceE2ETest {
                 Map.of("query", "SaaS market"));
         assertInstanceOf(FleetInterceptor.Decision.Proceed.class,
                 interceptor.before(good));
+    }
+
+    // ── Tool calls outside a turn ───────────────────────────────────────────
+
+    /**
+     * The kill switch armed once the prompt was admitted: the coordinator goes
+     * on, and its budget commit, approved by the gate, is refused by the switch.
+     */
+    @Test
+    void goal2_killSwitchArmedDuringARunStopsTheBudgetCommit() {
+        assertInstanceOf(AiEvent.ToolResult.class, budgetCard(),
+                "with the switch disarmed the approved commit runs");
+        try {
+            killSwitch.arm("incident-e2e-test", "e2e");
+            var error = assertInstanceOf(AiEvent.ToolError.class, budgetCard(),
+                    "an armed kill switch must stop the commit and end its card as failed");
+            assertTrue(error.error().contains("incident-e2e-test"), error.error());
+        } finally {
+            killSwitch.disarm();
+        }
+    }
+
+    @Test
+    void goal2_killSwitchArmedStopsTheToolsOfAVerifiedPlan() {
+        var goal = "Analyze the market for AI fitness apps and brief the board";
+        assertTrue(planAndVerify.run(goal, Map.of()).containsKey("receipt"),
+                "the installed policies admit the benign plan");
+        try {
+            killSwitch.arm("incident-e2e-test", "e2e");
+            var refused = assertThrows(WorkflowExecutionException.class,
+                    () -> planAndVerify.run(goal, Map.of()));
+            assertTrue(String.valueOf(refused.getCause()).contains("incident-e2e-test"),
+                    String.valueOf(refused.getCause()));
+        } finally {
+            killSwitch.disarm();
+        }
+    }
+
+    /**
+     * How the {@code commit_budget} card of a prompt ends. The coordinator is the
+     * one Spring wires; its crew is a stub, and with no resource the prompt
+     * itself meets no policy.
+     */
+    private AiEvent budgetCard() {
+        var fleet = mock(AgentFleet.class);
+        var proxy = mock(AgentProxy.class);
+        var done = new AgentResult("agent", "skill", "text", Map.of(), Duration.ofMillis(1), true);
+        when(fleet.withActivityListener(any())).thenReturn(fleet);
+        when(fleet.withParentRun(any())).thenReturn(fleet);
+        when(fleet.withInterceptor(any())).thenReturn(fleet);
+        when(fleet.agent(anyString())).thenReturn(proxy);
+        when(proxy.call(anyString(), anyMap())).thenReturn(done);
+        when(fleet.call(anyString(), anyString(), anyMap())).thenReturn(mock(AgentCall.class));
+        when(fleet.parallel(any(AgentCall[].class))).thenReturn(
+                Map.of("strategy-agent", done, "finance-agent", done));
+        when(fleet.refineUntil(any(AgentCall.class))).thenReturn(done);
+        when(fleet.route(any(), any())).thenReturn(done);
+        var session = mock(StreamingSession.class);
+
+        beans.createBean(CeoCoordinator.class)
+                .onPrompt("AI fitness apps", fleet, session, null);
+
+        var events = ArgumentCaptor.forClass(AiEvent.class);
+        verify(session, atLeastOnce()).emit(events.capture());
+        var ends = events.getAllValues().stream()
+                .filter(e -> e instanceof AiEvent.ToolResult r && "commit_budget".equals(r.toolName())
+                        || e instanceof AiEvent.ToolError err && "commit_budget".equals(err.toolName()))
+                .toList();
+        assertEquals(1, ends.size(), "the commit_budget card ends once: " + events.getAllValues());
+        return ends.getFirst();
     }
 
     // ── Commitment records ──────────────────────────────────────────────────

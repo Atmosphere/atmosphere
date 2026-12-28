@@ -422,7 +422,9 @@ The same policy drives three integration points:
    `commit_budget` runs through a `GatedToolDispatcher` + `ApprovalGate` at
    execution time — defense in depth *on top of* the static proof. Set
    `startup.approvals.auto-approve=false` to see the commit denied even on a
-   verified plan (the tool never fires). A run cancelled before the commit
+   verified plan (the tool never fires). The approved call is then admitted by the
+   governance policies of `GovernanceConfig`, so a kill switch armed after the
+   prompt was admitted still stops it. A run cancelled before the commit
    (Sessions → **Cancel in-flight**, or the client gone) is denied too, without
    asking the gate, and the CEO delegates nothing more after the cancel.
 3. **Console Validation tab.** `VerifierExampleSource` surfaces four one-click
@@ -504,7 +506,8 @@ Workflow plan = planAndVerify.plan(message);
 if (!planAndVerify.verify(plan).isOk()) { session.error(...); return; }
 
 // CeoCoordinator — Approach 2: fail-closed gate on the consequential action
-new GatedToolDispatcher(new RegistryToolDispatcher(registry), approvalGate)
+// and the governance policies on the approved call
+new GatedToolDispatcher(new RegistryToolDispatcher(registry, policies), approvalGate)
     .dispatch("commit_budget", Map.of("amount", "50000"));  // throws if denied
 ```
 

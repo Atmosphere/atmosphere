@@ -17,12 +17,14 @@ package org.atmosphere.samples.springboot.a2astartup;
 
 import org.atmosphere.admin.ai.VerifierExampleSource;
 import org.atmosphere.ai.AgentRuntime;
+import org.atmosphere.ai.governance.GovernancePolicy;
 import org.atmosphere.ai.tool.DefaultToolRegistry;
 import org.atmosphere.ai.tool.ToolRegistry;
 import org.atmosphere.verifier.PlanAndVerify;
 import org.atmosphere.verifier.annotation.CapabilityScanner;
 import org.atmosphere.verifier.annotation.SinkScanner;
 import org.atmosphere.verifier.execute.ApprovalGate;
+import org.atmosphere.verifier.execute.RegistryToolDispatcher;
 import org.atmosphere.verifier.policy.AutomatonState;
 import org.atmosphere.verifier.policy.AutomatonTransition;
 import org.atmosphere.verifier.policy.NumericInvariant;
@@ -121,13 +123,17 @@ public class StartupVerifierConfig {
     /**
      * The plan-and-verify chain (allowlist + well-formed + capability + taint +
      * automaton + SMT, discovered via {@code ServiceLoader}). Drives both the
-     * live coordinator check and the Console Validation tab.
+     * live coordinator check and the Console Validation tab. The tool calls of a
+     * plan that runs are admitted by the application's governance policies
+     * ({@link GovernanceConfig}): an armed kill switch stops them too.
      */
     @Bean
     public PlanAndVerify planAndVerify(AgentRuntime startupPlanRuntime,
                                        ToolRegistry teamToolRegistry,
-                                       Policy startupTeamPolicy) {
-        return PlanAndVerify.withDefaults(startupPlanRuntime, teamToolRegistry, startupTeamPolicy);
+                                       Policy startupTeamPolicy,
+                                       List<GovernancePolicy> policies) {
+        return PlanAndVerify.withDefaults(startupPlanRuntime, teamToolRegistry, startupTeamPolicy,
+                new RegistryToolDispatcher(teamToolRegistry, policies));
     }
 
     /**

@@ -82,7 +82,9 @@ public class GovernanceConfig {
      * the outbound fleet dispatch too, so one user prompt spends five policy
      * tickets (the prompt itself plus the four metered A2A crew hops) — the
      * cap is sized for that fan-out at a human pace (~6 prompts/minute), not
-     * for raw connection counts.
+     * for raw connection counts. The budget commit is metered as well, but
+     * apart: a plan's tool call names no user or session, so all of them share
+     * the policy's anonymous subject.
      */
     @Bean
     public RateLimitPolicy rateLimit() {
