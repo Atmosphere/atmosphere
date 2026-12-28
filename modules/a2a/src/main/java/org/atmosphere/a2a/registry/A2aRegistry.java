@@ -56,6 +56,23 @@ public final class A2aRegistry {
 
     private final Map<String, SkillEntry> skills = new LinkedHashMap<>();
 
+    /** The AI tool gates an A2A call cannot pass; by name, atmosphere-ai is optional here. */
+    private static final Map<String, String> AI_TOOL_GATES = Map.of(
+            "org.atmosphere.ai.annotation.RequiresApproval", "RequiresApproval",
+            "org.atmosphere.ai.annotation.Authorize", "Authorize");
+
+    /** Skills whose handler declares a gate an A2A call cannot pass, with the gate's name. */
+    private final Map<String, String> refusedSkills = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * Scan {@code instance} for {@code @AgentSkill} + {@code @AgentSkillHandler}
+     * methods.
+     *
+     * <p>A handler that also carries {@code @RequiresApproval} or
+     * {@code @Authorize} stays on the agent card and every task for it is
+     * failed ({@link #refusalOf}): invoking the method would apply neither,
+     * an A2A call having nobody to ask and no role to present.</p>
+     */
     public void scan(Object instance) {
         for (var method : instance.getClass().getDeclaredMethods()) {
             var skillAnn = method.getAnnotation(AgentSkill.class);
@@ -66,6 +83,17 @@ public final class A2aRegistry {
                         skillAnn.description(), List.of(skillAnn.tags()),
                         method, instance, params);
                 skills.put(skillAnn.id(), entry);
+                refusedSkills.remove(skillAnn.id());
+                for (var annotation : method.getAnnotations()) {
+                    var gate = AI_TOOL_GATES.get(annotation.annotationType().getName());
+                    if (gate != null) {
+                        refusedSkills.put(skillAnn.id(), gate);
+                        logger.warn("A2A skill {} ({}.{}) carries @{}, which an A2A call cannot satisfy: "
+                                        + "every task for it is failed", skillAnn.id(),
+                                method.getDeclaringClass().getSimpleName(), method.getName(), gate);
+                        break;
+                    }
+                }
                 logger.debug("Registered A2A skill: {} ({})", skillAnn.name(), skillAnn.id());
             }
         }
@@ -79,10 +107,21 @@ public final class A2aRegistry {
         return Optional.ofNullable(skills.get(id));
     }
 
+    /**
+     * Why the skill {@code id} is not run for an A2A call: the name of the
+     * gate its handler declares ({@code RequiresApproval} or
+     * {@code Authorize}); empty for a skill that runs.
+     */
+    public Optional<String> refusalOf(String id) {
+        return id == null ? Optional.empty() : Optional.ofNullable(refusedSkills.get(id));
+    }
+
     public void registerSkill(String id, String name, String description, List<String> tags,
                               Method method, Object instance, List<ParamEntry> params) {
         var entry = new SkillEntry(id, name, description, tags, method, instance, params);
         skills.put(id, entry);
+        // Registered by the application's own code, which decides what it exposes.
+        refusedSkills.remove(id);
         logger.debug("Programmatically registered A2A skill: {} ({})", name, id);
     }
 

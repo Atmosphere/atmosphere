@@ -23,9 +23,7 @@ import java.util.Set;
  * and permission sets the caller must intersect with at least one of for the
  * tool dispatch to proceed.
  *
- * <p>Stored in {@link ToolAuthorizationRegistry} keyed by tool name rather
- * than threaded through the {@link ToolDefinition} record so the existing
- * {@code ToolDefinition} surface stays binary-compatible.</p>
+ * <p>Carried by the tool ({@link ToolDefinition#authorization()}).</p>
  *
  * @param requiredRoles       roles that satisfy the requirement (any one suffices)
  * @param requiredPermissions permissions that satisfy the requirement (any one suffices)

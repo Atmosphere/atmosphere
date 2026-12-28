@@ -132,6 +132,14 @@ class McpClientDepthTest {
     }
 
     @Test
+    void aRenamedToolKeepsTheRolesItRequires() {
+        var requirement = new org.atmosphere.ai.tool.ToolAuthorization(Set.of("admin"), Set.of());
+        var def = ToolDefinition.builder("x", "desc").executor(a -> "ok").authorization(requirement).build();
+
+        assertEquals(requirement, McpToolSource.rename(def, "srv_x").authorization());
+    }
+
+    @Test
     void renameIsNoOpWhenNameUnchanged() {
         var def = ToolDefinition.builder("x", "desc").executor(a -> "ok").build();
         assertEquals(def, McpToolSource.rename(def, "x"));

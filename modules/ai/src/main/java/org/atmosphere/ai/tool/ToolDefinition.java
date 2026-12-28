@@ -39,6 +39,11 @@ import java.util.List;
  *                        {@link org.atmosphere.ai.identity.PermissionMode}
  *                        (e.g. {@code ACCEPT_EDITS} auto-approves
  *                        {@link ToolKind#EDIT} tools); never {@code null}
+ * @param authorization   the roles or permissions a caller needs to run the
+ *                        tool ({@link org.atmosphere.ai.annotation.Authorize});
+ *                        {@link ToolAuthorization#NONE} for none, never
+ *                        {@code null}. Carried by the tool, so two tools of
+ *                        one name in two registries keep each their own
  */
 public record ToolDefinition(
         String name,
@@ -49,7 +54,8 @@ public record ToolDefinition(
         String approvalMessage,
         long approvalTimeout,
         long executionTimeout,
-        ToolKind kind
+        ToolKind kind,
+        ToolAuthorization authorization
 ) {
     public ToolDefinition {
         if (name == null || name.isBlank()) {
@@ -62,6 +68,23 @@ public record ToolDefinition(
         if (kind == null) {
             kind = ToolKind.OTHER;
         }
+        if (authorization == null) {
+            authorization = ToolAuthorization.NONE;
+        }
+    }
+
+    /**
+     * Backwards-compatible constructor for callers predating the
+     * {@code authorization} component: the tool requires no role or
+     * permission. Code that copies a definition passes
+     * {@link #authorization()} to the canonical constructor instead, or the
+     * copy loses the requirement.
+     */
+    public ToolDefinition(String name, String description, List<ToolParameter> parameters,
+                          String returnType, ToolExecutor executor, String approvalMessage,
+                          long approvalTimeout, long executionTimeout, ToolKind kind) {
+        this(name, description, parameters, returnType, executor, approvalMessage,
+                approvalTimeout, executionTimeout, kind, ToolAuthorization.NONE);
     }
 
     /**
@@ -110,6 +133,7 @@ public record ToolDefinition(
         private long approvalTimeout;
         private long executionTimeout;
         private ToolKind kind = ToolKind.OTHER;
+        private ToolAuthorization authorization = ToolAuthorization.NONE;
 
         private Builder(String name, String description) {
             this.name = name;
@@ -183,12 +207,22 @@ public record ToolDefinition(
             return this;
         }
 
+        /**
+         * Require one of these roles or permissions of the caller, as
+         * {@link org.atmosphere.ai.annotation.Authorize} does for an
+         * annotated method. Defaults to {@link ToolAuthorization#NONE}.
+         */
+        public Builder authorization(ToolAuthorization authorization) {
+            this.authorization = authorization == null ? ToolAuthorization.NONE : authorization;
+            return this;
+        }
+
         public ToolDefinition build() {
             if (executor == null) {
                 throw new IllegalStateException("executor must be set");
             }
             return new ToolDefinition(name, description, parameters, returnType,
-                    executor, approvalMessage, approvalTimeout, executionTimeout, kind);
+                    executor, approvalMessage, approvalTimeout, executionTimeout, kind, authorization);
         }
     }
 }

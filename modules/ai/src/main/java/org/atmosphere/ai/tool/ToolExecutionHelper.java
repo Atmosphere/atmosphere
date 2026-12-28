@@ -740,7 +740,7 @@ public final class ToolExecutionHelper {
         var call = new CapturingExecutor(tool.executor());
         var gated = new ToolDefinition(tool.name(), tool.description(), tool.parameters(),
                 tool.returnType(), call, tool.approvalMessage(), tool.approvalTimeout(),
-                tool.executionTimeout(), tool.kind());
+                tool.executionTimeout(), tool.kind(), tool.authorization());
         // The live path, as a call with no session reaches it: there is no turn
         // to be cancelled or ended, no idle bound to pause and no durable run.
         var answer = executeWithApprovalLive(tool.name(), gated, args, null, null, policy, scope);
@@ -1057,7 +1057,10 @@ public final class ToolExecutionHelper {
         // denied call never shows up in the UI as started-but-never-finished
         // and never reaches the approval registry where a disconnect would
         // have to release it.
-        var authorization = ToolAuthorizationRegistry.get(toolName);
+        // The tool's own requirement; one attached by name
+        // (ToolAuthorizationRegistry) applies to a tool that carries none.
+        var authorization = tool != null && !tool.authorization().isEmpty()
+                ? tool.authorization() : ToolAuthorizationRegistry.get(toolName);
         if (!authorization.isEmpty()) {
             // A caller with a connection is read from its request; one without
             // (an MCP tools/call) brings what its own request carried.

@@ -389,6 +389,22 @@ With the Spring Boot starter, `McpTracing` is auto-configured when an `OpenTelem
 
 MCP `tools/call` admission requires `atmosphere-ai` on the classpath. When it is present, every MCP tool call flows through `PolicyAdmissionGate` (the same seam `@AiTool` dispatch uses), so YAML rules over `tool_name` apply to MCP invocations identically to first-party tools. Without `atmosphere-ai`, the gateway runs in open mode — it admits all calls and logs a startup `WARN` at class-load. `McpPolicyGateway.isActive()` reports the live state.
 
+### Which gates a tool passes
+
+A tool an `@Agent` declares with `@AiTool` is offered over MCP through the gates a
+model's turn passes: argument validation, `@Authorize` (against the roles and
+permissions the MCP request carried), the `atmosphere.tools.permissions.*` policy,
+the execution time limit, and `@RequiresApproval`, which refuses the call because an
+MCP caller cannot be asked.
+
+A method declared with `@McpTool` only is called directly, behind the MCP admission
+above (authorization of the endpoint and `PolicyAdmissionGate`). The
+`atmosphere.tools.permissions.*` policy and the execution time limit do not apply to
+it, and neither `@RequiresApproval` nor `@Authorize` can be applied to a direct call:
+an `@McpTool` method that carries one of them is listed and every call to it is
+refused (one `WARN` at startup names it). Declare the method as an `@AiTool` to have
+the gates decide.
+
 ## Running on Quarkus
 
 MCP servers also run on the Quarkus extension. Add `atmosphere-agent` and

@@ -18,21 +18,20 @@ package org.atmosphere.ai.tool;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Static registry mapping tool names to their {@link ToolAuthorization}
- * requirements. Populated by {@link DefaultToolRegistry} when it scans
- * {@link org.atmosphere.ai.annotation.Authorize @Authorize} annotations on
- * {@link org.atmosphere.ai.annotation.AiTool @AiTool} methods, consulted by
- * {@link ToolExecutionHelper#executeWithApproval} during dispatch.
+ * Authorization requirements attached to a tool by name, for a tool that
+ * carries none itself. An {@link org.atmosphere.ai.annotation.Authorize
+ * @Authorize} method's requirement is on its {@link ToolDefinition}
+ * ({@link ToolDefinition#authorization()}), and so is one set with
+ * {@link ToolDefinition.Builder#authorization}: prefer those. This registry
+ * remains for code that attached a requirement to a builder-made tool by
+ * name, which was the only way before the definition carried it.
+ * {@link ToolExecutionHelper#executeWithApproval} reads it only when the
+ * tool being run has no requirement of its own.
  *
- * <p>Stored as a side-table rather than a {@link ToolDefinition} component
- * so adding the field does not force every {@code ToolDefinition}
- * construction site (record canonical constructor, builders, tests) to
- * change in lockstep.</p>
- *
- * <p>Authorization is registered globally by tool name. Tool names are
- * already required to be unique across the runtime
- * ({@link DefaultToolRegistry} rejects duplicates), so the global key space
- * does not collide with the per-endpoint tool exposure model.</p>
+ * <p>The map is process-wide and keyed by name alone: two tools of one name
+ * in two registries (two applications in one JVM, two endpoints with their
+ * own tools) share one entry here, the last registered. A requirement that
+ * must hold for one of them only belongs on its definition.</p>
  */
 public final class ToolAuthorizationRegistry {
 

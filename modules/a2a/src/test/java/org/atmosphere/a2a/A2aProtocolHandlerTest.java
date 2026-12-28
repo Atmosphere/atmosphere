@@ -191,6 +191,84 @@ class A2aProtocolHandlerTest {
      * here the parameter-shaped get-time, which fails on free text (the
      * exact empty-reply the a2a-agent sample produced in the Console).
      */
+    /** A skill whose handler asks for a role: invoking the method would not check it. */
+    static class GuardedAgent {
+        static final java.util.concurrent.atomic.AtomicInteger RUNS = new java.util.concurrent.atomic.AtomicInteger();
+
+        @AgentSkill(id = "purge", name = "Purge", description = "Purge the records")
+        @AgentSkillHandler
+        @org.atmosphere.ai.annotation.Authorize(roles = "admin")
+        public void purge(TaskContext task, @AgentSkillParam(name = "message") String message) {
+            RUNS.incrementAndGet();
+            task.complete("purged");
+        }
+    }
+
+    /** The same with an approval nobody can give on an A2A call. */
+    static class ApprovedAgent {
+        @AgentSkill(id = "wipe", name = "Wipe", description = "Wipe the store")
+        @AgentSkillHandler
+        @org.atmosphere.ai.annotation.RequiresApproval("Wipe everything?")
+        public void wipe(TaskContext task, @AgentSkillParam(name = "message") String message) {
+            GuardedAgent.RUNS.incrementAndGet();
+            task.complete("wiped");
+        }
+    }
+
+    /**
+     * A skill handler that declares {@code @Authorize} or
+     * {@code @RequiresApproval} is not invoked for an A2A call, which applies
+     * neither: the task fails, on the unary and the streaming path alike.
+     */
+    @Test
+    void aSkillThatDeclaresARoleOrAnApprovalIsNotRun() throws Exception {
+        for (var agent : new Object[] {new GuardedAgent(), new ApprovedAgent()}) {
+            GuardedAgent.RUNS.set(0);
+            var registry = new A2aRegistry();
+            registry.scan(agent);
+            var id = registry.skills().keySet().iterator().next();
+            assertTrue(registry.refusalOf(id).isPresent(), id);
+            var tm = new TaskManager();
+            try {
+                var card = registry.buildAgentCard("guarded", "Guarded", "1.0", "/a2a");
+                var guarded = new A2aProtocolHandler(registry, tm, card, card);
+
+                var task = mapper.readTree(guarded.handleMessage(streamRequest("now")
+                        .replace("SendStreamingMessage", "SendMessage"))).get("result").get("task");
+                assertEquals("TASK_STATE_FAILED", task.get("status").get("state").stringValue(), id);
+
+                var states = new ArrayList<String>();
+                guarded.handleStreamingMessage(streamRequest("now"), new A2aStreamSink() {
+                    @Override
+                    public void token(String text) {
+                    }
+
+                    @Override
+                    public void status(org.atmosphere.a2a.types.TaskStatusUpdateEvent update) {
+                        states.add(String.valueOf(update.status().state()));
+                    }
+                });
+                assertFalse(states.contains(String.valueOf(TaskState.COMPLETED)),
+                        id + " must not complete when streamed: " + states);
+                assertEquals(0, GuardedAgent.RUNS.get(), "the handler of " + id + " must not run");
+            } finally {
+                tm.shutdown();
+            }
+        }
+    }
+
+    /** A skill the application registers in code is its own decision: it runs. */
+    @Test
+    void aSkillRegisteredInCodeIsNotRefused() throws Exception {
+        var registry = new A2aRegistry();
+        registry.scan(new GuardedAgent());
+        var scanned = registry.skill("purge").orElseThrow();
+        registry.registerSkill(scanned.id(), scanned.name(), scanned.description(), scanned.tags(),
+                scanned.method(), scanned.instance(), scanned.params());
+
+        assertTrue(registry.refusalOf("purge").isEmpty());
+    }
+
     @Test
     void noSkillIdRoutesToConversationalSkillNotFirstRegistered() throws Exception {
         var registry = new A2aRegistry();

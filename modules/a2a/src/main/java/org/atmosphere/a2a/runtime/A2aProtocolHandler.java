@@ -744,6 +744,15 @@ public final class A2aProtocolHandler {
     }
 
     private void executeSkill(A2aRegistry.SkillEntry skill, TaskContext taskCtx, JsonNode params) {
+        var refusal = registry.refusalOf(skill.id()).orElse(null);
+        if (refusal != null) {
+            // Before admission and the method: its handler asks for an
+            // approval or a role, and invoking it would apply neither.
+            logger.info("A2A skill {} refused: its handler requires @{}", skill.id(), refusal);
+            taskCtx.fail("Skill '" + skill.id() + "' requires @" + refusal
+                    + ", which an A2A call cannot provide");
+            return;
+        }
         var inputText = skillInputText(params);
         if (!admitRawSkill(skill, taskCtx, inputText)) {
             return;

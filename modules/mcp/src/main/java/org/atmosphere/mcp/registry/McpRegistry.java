@@ -341,15 +341,68 @@ public final class McpRegistry {
     private final Map<String, UriTemplate> uriTemplates = new ConcurrentHashMap<>();
     private final Map<CompletionKey, CompletionHandler> completions = new ConcurrentHashMap<>();
 
+    /** The AI tool gates a plain MCP call cannot pass; by name, atmosphere-ai is optional here. */
+    private static final Map<String, String> AI_TOOL_GATES = Map.of(
+            "org.atmosphere.ai.annotation.RequiresApproval", "RequiresApproval",
+            "org.atmosphere.ai.annotation.Authorize", "Authorize");
+
+    /**
+     * The AI tool gate {@code method} declares ({@code @RequiresApproval} or
+     * {@code @Authorize}), which calling the method directly would skip;
+     * {@code null} for none.
+     */
+    private static String unmetGate(Method method) {
+        for (var annotation : method.getAnnotations()) {
+            var gate = AI_TOOL_GATES.get(annotation.annotationType().getName());
+            if (gate != null) {
+                return gate;
+            }
+        }
+        return null;
+    }
+
     /**
      * Scan the given instance for @McpTool, @McpResource, @McpPrompt methods.
+     *
+     * <p>An {@code @McpTool} method that also carries
+     * {@code @RequiresApproval} or {@code @Authorize} is not registered for a
+     * direct call, which would apply neither: it is listed, and every call to
+     * it is refused, unless a tool of its name is already registered with a
+     * handler (an {@code @AiTool} bridged through the tool gates), which then
+     * stays.</p>
      */
     public void scan(Object instance) {
         for (var method : instance.getClass().getMethods()) {
             if (method.isAnnotationPresent(McpTool.class)) {
                 var a = method.getAnnotation(McpTool.class);
                 var params = extractParams(method);
-                tools.put(a.name(), new ToolEntry(a.name(), a.description(), method, instance, params));
+                var gate = unmetGate(method);
+                if (gate != null) {
+                    var gated = tools.get(a.name());
+                    if (gated != null && gated.handler() != null) {
+                        // Registered already with a handler (the method is an
+                        // @AiTool too, bridged through the tool gates): that
+                        // entry decides the call, not a reflective one.
+                        logger.warn("@McpTool {} ({}.{}) also carries @{}: MCP calls go through the entry "
+                                        + "registered for it, which applies it", a.name(),
+                                method.getDeclaringClass().getSimpleName(), method.getName(), gate);
+                    } else {
+                        // A reflective call applies neither an approval nor a role
+                        // check, and an MCP call has nobody to ask and no gate to
+                        // pass here: the tool is listed and every call is refused.
+                        logger.warn("@McpTool {} ({}.{}) carries @{}, which an MCP call cannot satisfy: "
+                                        + "every call to it is refused. Declare it as an @AiTool to have the "
+                                        + "tool gates decide", a.name(),
+                                method.getDeclaringClass().getSimpleName(), method.getName(), gate);
+                        var name = a.name();
+                        tools.put(name, new ToolEntry(name, a.description(), params, arguments -> {
+                            throw new IllegalStateException("Tool '" + name + "' requires @" + gate
+                                    + ", which an MCP call cannot provide");
+                        }));
+                    }
+                } else {
+                    tools.put(a.name(), new ToolEntry(a.name(), a.description(), method, instance, params));
+                }
                 // An MCP App tool (SEP-1865) carries _meta.ui.resourceUri so a host
                 // knows which ui:// resource to render in its sandboxed iframe.
                 Map<String, Object> metaMap = Map.of();

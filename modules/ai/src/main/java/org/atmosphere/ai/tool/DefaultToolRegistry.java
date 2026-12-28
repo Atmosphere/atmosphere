@@ -231,17 +231,15 @@ public class DefaultToolRegistry implements ToolRegistry {
             approvalTimeout = approvalAnnotation.timeoutSeconds();
         }
 
-        // Check for @Authorize on the method — registered side-table to keep
-        // ToolDefinition's canonical constructor stable. Empty annotations are
-        // dropped at register-time so no-op decorations cost nothing.
+        // @Authorize on the method travels with the tool: a tool of the same
+        // name in another registry (another application, another endpoint)
+        // has its own requirement, or none.
         var authorizeAnnotation = method.getAnnotation(
                 org.atmosphere.ai.annotation.Authorize.class);
-        if (authorizeAnnotation != null) {
-            var authorization = new ToolAuthorization(
-                    java.util.Set.of(authorizeAnnotation.roles()),
-                    java.util.Set.of(authorizeAnnotation.permissions()));
-            ToolAuthorizationRegistry.register(annotation.name(), authorization);
-        }
+        var authorization = authorizeAnnotation == null ? ToolAuthorization.NONE
+                : new ToolAuthorization(
+                        java.util.Set.of(authorizeAnnotation.roles()),
+                        java.util.Set.of(authorizeAnnotation.permissions()));
 
         return new ToolDefinition(
                 annotation.name(),
@@ -254,7 +252,8 @@ public class DefaultToolRegistry implements ToolRegistry {
                 // Per-tool execution bound from the annotation: 0 inherits the
                 // framework default, negative disables the bound for this tool.
                 annotation.timeoutSeconds(),
-                annotation.kind()
+                annotation.kind(),
+                authorization
         );
     }
 

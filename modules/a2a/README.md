@@ -78,6 +78,12 @@ substitute for fronting the endpoint with auth):
 - **Governance runs on the A2A path.** `SendMessage` dispatches through the
   shared `AiPipeline`, so any installed `GovernancePolicy` (deny rules, tool
   approval, guardrails) is enforced and fails closed.
+- **A skill handler is never run past a gate it declares.** An `@AgentSkillHandler`
+  method is invoked directly, so the AI tool annotations `@RequiresApproval` and
+  `@Authorize` cannot be applied to it: an A2A call has nobody to ask and presents no
+  role. A handler that carries one of them stays on the agent card and every task for
+  it fails (one `WARN` at startup names it). Tools the skill's own prompt calls pass
+  the tool gates inside its turn.
 - **Task access uses unguessable capability tokens.** Task ids are
   server-generated random UUIDs; `GetTask` / `CancelTask` require knowing
   the id, and `ListTasks` requires a `contextId`.
