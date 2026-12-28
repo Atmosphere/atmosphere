@@ -29,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -91,19 +92,50 @@ class VoiceEndpointHandlerTest {
     void disconnectClosesTheBridgeAndLaterFramesAreDropped() throws Exception {
         var handler = new VoiceEndpointHandler(VoiceSessionConfig.of("realtime", ""));
         var broadcaster = mock(Broadcaster.class);
-        handler.onRequest(resource(broadcaster, "GET", null));
+        var connection = resource(broadcaster, "GET", null);
+        handler.onRequest(connection);
 
-        var event = mock(AtmosphereResourceEvent.class);
-        var disconnected = resource(broadcaster, "GET", null);
-        when(event.getResource()).thenReturn(disconnected);
-        when(event.isCancelled()).thenReturn(true);
-        handler.onStateChange(event);
+        handler.onStateChange(cancelled(connection));
 
-        var lateBroadcaster = mock(Broadcaster.class);
-        handler.onRequest(resource(lateBroadcaster, "POST",
+        clearInvocations(broadcaster);
+        handler.onRequest(resource(broadcaster, "POST",
                 "late".getBytes(StandardCharsets.UTF_8)));
-        verify(lateBroadcaster, never()).broadcast(any(), anySet());
+        verify(broadcaster, never()).broadcast(any(), anySet());
         handler.destroy();
+    }
+
+    /**
+     * A client that reconnects under its uuid replaces its connection, and the
+     * end of the replaced one may come after: it must not close the bridge the
+     * new connection opened.
+     */
+    @Test
+    void theLateEndOfAReplacedConnectionLeavesItsSuccessorsBridgeOpen() throws Exception {
+        var handler = new VoiceEndpointHandler(VoiceSessionConfig.of("realtime", ""));
+        var replaced = resource(mock(Broadcaster.class), "GET", null);
+        handler.onRequest(replaced);
+        var broadcaster = mock(Broadcaster.class);
+        var successor = resource(broadcaster, "GET", null);
+        handler.onRequest(successor);
+
+        handler.onStateChange(cancelled(replaced));
+
+        clearInvocations(broadcaster);
+        handler.onRequest(resource(broadcaster, "POST", "PCMDATA".getBytes(StandardCharsets.UTF_8)));
+        verify(broadcaster, atLeastOnce()).broadcast(any(), anySet());
+
+        handler.onStateChange(cancelled(successor));
+        clearInvocations(broadcaster);
+        handler.onRequest(resource(broadcaster, "POST", "PCMDATA".getBytes(StandardCharsets.UTF_8)));
+        verify(broadcaster, never()).broadcast(any(), anySet());
+        handler.destroy();
+    }
+
+    private static AtmosphereResourceEvent cancelled(AtmosphereResource resource) {
+        var event = mock(AtmosphereResourceEvent.class);
+        when(event.getResource()).thenReturn(resource);
+        when(event.isCancelled()).thenReturn(true);
+        return event;
     }
 
     @Test

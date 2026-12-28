@@ -63,7 +63,16 @@ public final class VoiceEndpointHandler extends AbstractReflectorAtmosphereHandl
     private static final Logger logger = LoggerFactory.getLogger(VoiceEndpointHandler.class);
 
     private final VoiceSessionConfig config;
-    private final Map<String, VoiceBridge> bridges = new ConcurrentHashMap<>();
+    /** The open bridge of each live connection, by resource uuid. */
+    private final Map<String, Held> bridges = new ConcurrentHashMap<>();
+
+    /**
+     * A bridge and the connection it was opened for. A connection opened under
+     * the uuid of another replaces its bridge, and the end of the replaced one,
+     * which may come later, must not close its successor's.
+     */
+    private record Held(VoiceBridge bridge, AtmosphereResource connection) {
+    }
 
     public VoiceEndpointHandler(VoiceSessionConfig config) {
         this.config = config != null ? config : VoiceSessionConfig.of("", "");
@@ -76,19 +85,20 @@ public final class VoiceEndpointHandler extends AbstractReflectorAtmosphereHandl
             resource.suspend();
             var provider = RealtimeVoiceProvider.resolve();
             var bridge = VoiceBridge.open(provider, config, StreamingSessions.start(resource));
-            var previous = bridges.put(resource.uuid(), bridge);
+            var previous = bridges.put(resource.uuid(), new Held(bridge, resource));
             if (previous != null) {
-                previous.close();
+                previous.bridge().close();
             }
             logger.info("Voice session opened (provider={}, uuid={})",
                     provider.name(), resource.uuid());
             return;
         }
-        var bridge = bridges.get(resource.uuid());
-        if (bridge == null) {
+        var held = bridges.get(resource.uuid());
+        if (held == null) {
             logger.debug("Voice frame from {} without an open bridge — dropped", resource.uuid());
             return;
         }
+        var bridge = held.bridge();
         var body = request.body();
         if (body.hasBytes()) {
             bridge.onClientAudio(Arrays.copyOfRange(body.asBytes(),
@@ -107,9 +117,9 @@ public final class VoiceEndpointHandler extends AbstractReflectorAtmosphereHandl
     public void onStateChange(AtmosphereResourceEvent event) throws IOException {
         var resource = event.getResource();
         if (event.isCancelled() || event.isClosedByClient() || event.isClosedByApplication()) {
-            var bridge = bridges.remove(resource.uuid());
-            if (bridge != null) {
-                bridge.close();
+            var held = bridges.get(resource.uuid());
+            if (held != null && held.connection() == resource && bridges.remove(resource.uuid(), held)) {
+                held.bridge().close();
                 logger.debug("Voice session closed (uuid={})", resource.uuid());
             }
             return;
@@ -125,7 +135,7 @@ public final class VoiceEndpointHandler extends AbstractReflectorAtmosphereHandl
 
     @Override
     public void destroy() {
-        bridges.values().forEach(VoiceBridge::close);
+        bridges.values().forEach(held -> held.bridge().close());
         bridges.clear();
     }
 }
