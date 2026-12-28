@@ -17,6 +17,8 @@ package org.atmosphere.cpr;
 
 import org.atmosphere.interceptor.InvokationOrder;
 import org.atmosphere.util.Utils;
+import org.atmosphere.websocket.WebSocket;
+import org.atmosphere.websocket.WebSocketHandlerAdapter;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -139,6 +141,45 @@ class TrackingIdGateTest {
         assertTrue(bob.closed);
         assertEquals(List.of(), passed);
         server.assertHolds(alice, connection);
+    }
+
+    @Test
+    void aWebSocketHandlerIsNotGivenAConnectionUnderAnotherUsersId() throws Exception {
+        var opened = new CopyOnWriteArrayList<String>();
+        server.framework.addWebSocketHandler("/ws", new WebSocketHandlerAdapter() {
+            @Override
+            public void onOpen(WebSocket webSocket) {
+                opened.add(webSocket.resource().uuid());
+            }
+        });
+        var alice = server.open("/ws", as("alice"));
+        var connection = alice.resource();
+        assertTrue(connection.isSuspended(), "precondition: the processor suspends it");
+
+        var bob = server.open("/ws", as("bob"));
+
+        assertTrue(bob.closed);
+        assertEquals(List.of(ID), opened, "a refused connection is not opened");
+        assertSame(connection, server.framework.atmosphereFactory().findResource(ID).orElseThrow());
+        assertFalse(alice.closed);
+    }
+
+    /** A chain with nothing after the authentication, or nothing at all, ends with the gate. */
+    @Test
+    void aChainThatEndsWithTheAuthenticationIsGatedToo() throws Exception {
+        connected("alice");
+        for (var chain : List.of(List.<AtmosphereInterceptor>of(new SignIn()), List.<AtmosphereInterceptor>of())) {
+            var request = new AtmosphereRequestImpl.Builder().headers(new java.util.HashMap<>(Map.of(
+                    HeaderConfig.X_ATMOSPHERE_TRACKING_ID, ID, USER, "bob"))).build();
+            var bob = server.framework.atmosphereFactory().create(server.framework.getAtmosphereConfig(),
+                    AtmosphereResponseImpl.newInstance(request), server.framework.getAsyncSupport());
+            assertEquals(ID, bob.uuid());
+
+            var action = ((AsynchronousProcessor) server.framework.getAsyncSupport()).invokeInterceptors(chain, bob, 0);
+
+            assertEquals(Action.TYPE.CANCELLED, action.type());
+            assertNotEquals(ID, bob.uuid());
+        }
     }
 
     @Test

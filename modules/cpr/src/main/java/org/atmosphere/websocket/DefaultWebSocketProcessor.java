@@ -300,7 +300,8 @@ public class DefaultWebSocketProcessor implements WebSocketProcessor, Serializab
                 refused.renewUuid();
             }
 
-            if (proxy != null) {
+            // A connection the dispatch refused is closed: its handler never sees it.
+            if (proxy != null && webSocket.resource() != null && !webSocket.resource().isCancelled()) {
                 webSocket.webSocketHandler(proxy).resource().suspend(-1);
                 proxy.onOpen(webSocket);
             }
