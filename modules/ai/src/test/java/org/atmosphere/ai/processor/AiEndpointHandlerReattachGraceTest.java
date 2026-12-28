@@ -955,6 +955,41 @@ class AiEndpointHandlerReattachGraceTest {
     }
 
     /**
+     * A release that failed is not tried again by every connection that names
+     * the id: the id is its owner's for another idle period first.
+     */
+    @Test
+    void aFailedReleaseIsTriedAgainAfterAnotherIdlePeriod() throws Exception {
+        var attempts = new java.util.concurrent.atomic.AtomicInteger();
+        var memory = new InMemoryConversationMemory() {
+            @Override
+            public void clear(String conversationId) {
+                attempts.incrementAndGet();
+                throw new IllegalStateException("the store is down");
+            }
+        };
+        newHandler(new HeldRuntime(), memory);
+        var alice = connectionOf("alice", java.util.UUID.randomUUID().toString());
+        handler.onRequest(alice);
+        var uuid = alice.uuid();
+        assertTrue(new BlockingIOCometSupport(config).completeLifecycle(alice, false));
+        var idle = java.time.Duration.ofSeconds(2);
+        handler.trackingIdIdle(idle);
+        Thread.sleep(idle.toMillis() + 200);
+
+        assertEquals(AiEndpointHandler.Admission.REFUSED, handler.admitConnection(connectionOf("bob", uuid)));
+        assertEquals(1, attempts.get(), "the idle id's release was tried");
+        assertEquals(AiEndpointHandler.Admission.REFUSED, handler.admitConnection(connectionOf("bob", uuid)));
+        assertEquals(AiEndpointHandler.Admission.REFUSED, handler.admitConnection(connectionOf("carol", uuid)));
+        assertEquals(1, attempts.get(), "and not again by the connections that follow");
+
+        Thread.sleep(idle.toMillis() + 200);
+        assertEquals(AiEndpointHandler.Admission.REFUSED, handler.admitConnection(connectionOf("bob", uuid)));
+        assertEquals(2, attempts.get(), "it is tried again once the id was idle for another period");
+        assertEquals("alice", handler.trackingIdOwner(uuid));
+    }
+
+    /**
      * While what an expiring id held is being released, no connection is
      * admitted under it, its owner's included: the release would take the
      * conversation and the runs of the connection being opened.

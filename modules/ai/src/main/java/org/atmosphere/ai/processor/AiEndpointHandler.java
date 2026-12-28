@@ -1103,8 +1103,9 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * is cleared, the interceptors are told), then free the id. No connection
      * is admitted under the id while that runs, its owner's included: the
      * release would take what the connection opens. The id stays its owner's
-     * when the release fails, or when a run of the owner turns out to go on
-     * with the conversation.
+     * when the release fails, for another idle period before the release is
+     * tried again, or when a run of the owner turns out to go on with the
+     * conversation.
      */
     private void expireTrackingId(String uuid) {
         var now = System.nanoTime();
@@ -1129,11 +1130,16 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             logger.warn("Could not release what an idle connection to {} left ({})", pathTemplate, e.toString());
         } finally {
             var free = released;
+            // A release that failed is tried again one idle period later, not
+            // by the next connection: what it tells the interceptors and asks
+            // of the store is not repeated at the rate connections arrive.
+            var retryFrom = System.nanoTime();
             trackingIdOwners.computeIfPresent(uuid, (id, held) ->
                     free && held.admitting() == 0 && !liveConnections.containsKey(uuid)
                             && !keptMemory.contains(uuid) && !deferredReleases.containsKey(uuid)
                             ? null
-                            : new TrackingIdClaim(held.owner(), held.admitting(), held.seenNanos(), false));
+                            : new TrackingIdClaim(held.owner(), held.admitting(),
+                                    free ? held.seenNanos() : retryFrom, false));
         }
     }
 
