@@ -44,6 +44,20 @@ public interface ConversationPersistence {
     Optional<String> load(String conversationId);
 
     /**
+     * Load like {@link #load}, but throw when the store could not be read
+     * rather than report no data: what decides who may go on with a stored
+     * conversation is read with this one. An implementation whose
+     * {@link #load} logs a failure and returns empty must override it.
+     *
+     * @param conversationId the conversation identifier
+     * @return the stored data, or empty if no data exists
+     * @throws RuntimeException if the store could not be read
+     */
+    default Optional<String> loadOrFail(String conversationId) {
+        return load(conversationId);
+    }
+
+    /**
      * Save serialized conversation data.
      *
      * @param conversationId the conversation identifier

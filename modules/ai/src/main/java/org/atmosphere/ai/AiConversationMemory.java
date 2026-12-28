@@ -18,6 +18,7 @@ package org.atmosphere.ai;
 import org.atmosphere.ai.llm.ChatMessage;
 
 import java.util.List;
+import java.util.Optional;
 
 /**
  * SPI for conversation memory. Stores chat history per conversation (keyed by
@@ -59,6 +60,73 @@ public interface AiConversationMemory {
      * @return the sliding window size
      */
     int maxMessages();
+
+    /**
+     * Whether this memory keeps whose a conversation is with it
+     * ({@link #stored}, {@link #getHistory(String, String)},
+     * {@link #addMessage(String, ChatMessage, String)}), so
+     * a conversation that outlives the process, or is read on another node,
+     * is not continued by another identity. {@code false} by default: an
+     * endpoint then goes by the connections it has seen itself.
+     *
+     * @return {@code true} when the owner of a conversation is stored
+     */
+    default boolean storesOwners() {
+        return false;
+    }
+
+    /**
+     * What this memory holds for a conversation before anyone goes on with
+     * it. Asked for each connection under an id the endpoint knows no owner
+     * of, so it neither caches the history nor displaces another
+     * conversation. Meaningful only when {@link #storesOwners()}.
+     *
+     * @param conversationId typically {@code resource.uuid()}
+     * @return the stored conversation, or empty when there is none
+     * @throws RuntimeException if that could not be read: the connection is
+     *                          then refused
+     */
+    default Optional<StoredConversation> stored(String conversationId) {
+        return Optional.empty();
+    }
+
+    /**
+     * The conversation history as {@code owner}'s: empty when the conversation
+     * is another's. One id may have been taken for two identities on two nodes
+     * before either stored a message, which {@link #stored} could not tell.
+     *
+     * @param conversationId typically {@code resource.uuid()}
+     * @param owner          whose the connection is; {@code null} for nobody's
+     * @return an unmodifiable list of prior messages, oldest first
+     */
+    default List<ChatMessage> getHistory(String conversationId, String owner) {
+        return getHistory(conversationId);
+    }
+
+    /**
+     * Append a message to the conversation history of {@code owner}, which a
+     * memory that {@link #storesOwners()} stores with the first message. Such
+     * a memory leaves a conversation that is another's as it is.
+     *
+     * @param conversationId typically {@code resource.uuid()}
+     * @param message        the message to store
+     * @param owner          whose the conversation is, in the form
+     *                       {@link #stored} gives it back; {@code null} for
+     *                       nobody's
+     */
+    default void addMessage(String conversationId, ChatMessage message, String owner) {
+        addMessage(conversationId, message);
+    }
+
+    /**
+     * A stored conversation.
+     *
+     * @param owner whose it is, as given to
+     *              {@link #addMessage(String, ChatMessage, String)};
+     *              {@code null} when it was stored without an owner
+     */
+    record StoredConversation(String owner) {
+    }
 
     /**
      * Deep copy conversation history from one conversation to another.

@@ -137,11 +137,164 @@ public class PersistentConversationMemoryTest {
                 () -> new PersistentConversationMemory(new InMemoryPersistence(), 1));
     }
 
+    private static final String OWNER_KEY = PersistentConversationMemory.OWNER_KEY_PREFIX + "conv-1";
+
+    @Test
+    public void anotherInstanceReadsWhoseAStoredConversationIs() {
+        var store = new InMemoryPersistence();
+        var memory = new PersistentConversationMemory(store);
+        assertTrue(memory.storesOwners());
+        assertTrue(memory.stored("conv-1").isEmpty(), "nothing is stored before the first message");
+
+        memory.addMessage("conv-1", ChatMessage.user("Hello"), "alice");
+
+        var restarted = new PersistentConversationMemory(store);
+        assertEquals("alice", restarted.stored("conv-1").orElseThrow().owner());
+        assertEquals("Hello", restarted.getHistory("conv-1").get(0).content());
+    }
+
+    @Test
+    public void aConversationStoredWithoutAnOwnerIsNobodys() {
+        var store = new InMemoryPersistence();
+        store.save("conv-1", "[{\"role\":\"user\",\"content\":\"old\"}]");
+
+        assertNull(new PersistentConversationMemory(store).stored("conv-1").orElseThrow().owner());
+    }
+
+    /** A node of a version that stores no owner rewrites the history alone. */
+    @Test
+    public void aHistoryRewrittenWithoutItsOwnerKeepsIt() {
+        var store = new InMemoryPersistence();
+        new PersistentConversationMemory(store).addMessage("conv-1", ChatMessage.user("Hello"), "alice");
+        assertFalse(store.load("conv-1").orElseThrow().contains("alice"), "the owner is not in the history");
+
+        store.save("conv-1", "{\"v\":2,\"messages\":[{\"role\":\"user\",\"content\":\"by an older node\"}]}");
+
+        assertEquals("alice", new PersistentConversationMemory(store).stored("conv-1").orElseThrow().owner());
+    }
+
+    @Test
+    public void readingWhoseAConversationIsNeitherCachesItNorDropsAnother() {
+        var store = new InMemoryPersistence();
+        new PersistentConversationMemory(store).addMessage("conv-1", ChatMessage.user("Hello"), "alice");
+        var memory = new PersistentConversationMemory(store, 20, new SlidingWindowCompaction(), 1);
+        memory.addMessage("conv-2", ChatMessage.user("Two"));
+
+        assertEquals("alice", memory.stored("conv-1").orElseThrow().owner());
+
+        store.remove("conv-2");
+        assertEquals(1, memory.getHistory("conv-2").size(), "conv-2 is still the one conversation cached");
+    }
+
+    @Test
+    public void clearRemovesTheOwnerAfterTheHistory() {
+        var store = new InMemoryPersistence();
+        var memory = new PersistentConversationMemory(store);
+        memory.addMessage("conv-1", ChatMessage.user("Hello"), "alice");
+        store.writes.clear();
+
+        memory.clear("conv-1");
+
+        assertEquals(java.util.List.of("remove conv-1", "remove " + OWNER_KEY), store.writes);
+        assertTrue(memory.stored("conv-1").isEmpty());
+    }
+
+    /**
+     * The owner is stored before the first message, so no history is ever
+     * nobody's for a while, and again after each message, so a store that
+     * expires what was not written lately does not lose it before the history.
+     */
+    @Test
+    public void theOwnerIsStoredBeforeTheHistoryAndRefreshedAfterIt() {
+        var store = new InMemoryPersistence();
+        var memory = new PersistentConversationMemory(store);
+        memory.addMessage("conv-1", ChatMessage.user("Hello"), "alice");
+        assertEquals("save " + OWNER_KEY, store.writes.get(0));
+        store.writes.clear();
+
+        memory.addMessage("conv-1", ChatMessage.assistant("Hi"), "alice");
+
+        assertEquals(java.util.List.of("save conv-1", "save " + OWNER_KEY), store.writes);
+    }
+
+    @Test
+    public void aHistoryWhoseOwnerCannotBeStoredIsNotStored() {
+        var store = new InMemoryPersistence() {
+            @Override
+            public void save(String conversationId, String data) {
+                // As a store that logs a failed save.
+                if (!OWNER_KEY.equals(conversationId)) {
+                    super.save(conversationId, data);
+                }
+            }
+        };
+        var memory = new PersistentConversationMemory(store);
+        memory.addMessage("conv-1", ChatMessage.user("Hello"), "alice");
+
+        assertTrue(store.load("conv-1").isEmpty(), "stored, it would be nobody's");
+        assertEquals(1, memory.getHistory("conv-1").size(), "it goes on in memory");
+    }
+
+    /** Two nodes took one id for two identities: the one stored first keeps its history. */
+    @Test
+    public void aHistoryStoredAsAnothersIsNotWrittenOver() {
+        var store = new InMemoryPersistence();
+        var here = new PersistentConversationMemory(store);
+        here.addMessage("conv-1", ChatMessage.user("nobody's"));
+        store.remove("conv-1");
+        new PersistentConversationMemory(store).addMessage("conv-1", ChatMessage.user("Alice's"), "alice");
+
+        here.addMessage("conv-1", ChatMessage.user("nobody's again"));
+
+        var stored = new PersistentConversationMemory(store);
+        assertEquals("alice", stored.stored("conv-1").orElseThrow().owner());
+        assertEquals(java.util.List.of(ChatMessage.user("Alice's")), stored.getHistory("conv-1"));
+        // Nor does Alice, connecting here next, go on with the copy left here.
+        assertEquals("alice", here.stored("conv-1").orElseThrow().owner());
+        assertEquals(java.util.List.of(ChatMessage.user("Alice's")), here.getHistory("conv-1"));
+    }
+
+    /** Two nodes took one id for two identities before either stored a message. */
+    @Test
+    public void aConversationThatIsAnothersIsNeitherReadNorAddedTo() {
+        for (var owner : new String[] {"alice", null}) {
+            var store = new InMemoryPersistence();
+            new PersistentConversationMemory(store).addMessage("conv-1", ChatMessage.user("Hello"), owner);
+            var other = owner == null ? "bob" : null;
+            for (var reader : new String[] {"bob", other}) {
+                var there = new PersistentConversationMemory(store);
+                assertEquals(java.util.List.of(), there.getHistory("conv-1", reader));
+
+                there.addMessage("conv-1", ChatMessage.user("not the owner's"), reader);
+
+                var stored = new PersistentConversationMemory(store);
+                assertEquals(java.util.Optional.ofNullable(owner),
+                        java.util.Optional.ofNullable(stored.stored("conv-1").orElseThrow().owner()));
+                assertEquals(java.util.List.of(ChatMessage.user("Hello")), stored.getHistory("conv-1", owner));
+            }
+        }
+    }
+
+    /** A run woken without its connection goes on with a stored conversation and names no owner. */
+    @Test
+    public void aMessageAddedWithoutAnOwnerLeavesTheStoredOne() {
+        var store = new InMemoryPersistence();
+        new PersistentConversationMemory(store).addMessage("conv-1", ChatMessage.user("Hello"), "alice");
+
+        new PersistentConversationMemory(store).addMessage("conv-1", ChatMessage.assistant("Hi"));
+
+        var stored = new PersistentConversationMemory(store);
+        assertEquals("alice", stored.stored("conv-1").orElseThrow().owner());
+        assertEquals(2, stored.getHistory("conv-1").size());
+    }
+
     /**
      * Simple in-memory ConversationPersistence for testing.
      */
     private static class InMemoryPersistence implements ConversationPersistence {
         private final ConcurrentHashMap<String, String> store = new ConcurrentHashMap<>();
+        /** The writes, in order. */
+        final java.util.List<String> writes = new java.util.concurrent.CopyOnWriteArrayList<>();
 
         @Override
         public Optional<String> load(String conversationId) {
@@ -150,11 +303,13 @@ public class PersistentConversationMemoryTest {
 
         @Override
         public void save(String conversationId, String data) {
+            writes.add("save " + conversationId);
             store.put(conversationId, data);
         }
 
         @Override
         public void remove(String conversationId) {
+            writes.add("remove " + conversationId);
             store.remove(conversationId);
         }
     }

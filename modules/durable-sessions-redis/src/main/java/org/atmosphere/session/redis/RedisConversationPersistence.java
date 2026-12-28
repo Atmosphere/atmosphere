@@ -115,12 +115,16 @@ public class RedisConversationPersistence implements ConversationPersistence {
     @Override
     public Optional<String> load(String conversationId) {
         try {
-            var json = commands.get(KEY_PREFIX + conversationId);
-            return Optional.ofNullable(json);
+            return loadOrFail(conversationId);
         } catch (Exception e) {
             logger.error("Failed to load conversation {}", conversationId, e);
             return Optional.empty();
         }
+    }
+
+    @Override
+    public Optional<String> loadOrFail(String conversationId) {
+        return Optional.ofNullable(commands.get(KEY_PREFIX + conversationId));
     }
 
     @Override

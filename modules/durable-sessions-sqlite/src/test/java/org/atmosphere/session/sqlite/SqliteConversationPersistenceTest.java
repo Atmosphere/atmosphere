@@ -104,4 +104,31 @@ public class SqliteConversationPersistenceTest {
         assertTrue(loaded.isPresent());
         assertEquals(data, loaded.get());
     }
+
+    /** What decides who goes on with a conversation must not take a failed read for no data. */
+    @Test
+    public void aStoreThatCannotBeReadFailsRatherThanReportNothing() {
+        persistence.save("conv-1", "data");
+        assertEquals("data", persistence.loadOrFail("conv-1").orElseThrow());
+        assertTrue(persistence.loadOrFail("nonexistent").isEmpty());
+
+        persistence.close();
+
+        assertThrows(IllegalStateException.class, () -> persistence.loadOrFail("conv-1"));
+        assertTrue(persistence.load("conv-1").isEmpty(), "load still reports a failure as no data");
+        var memory = new org.atmosphere.ai.PersistentConversationMemory(persistence);
+        assertThrows(IllegalStateException.class, () -> memory.stored("conv-1"));
+    }
+
+    @Test
+    public void theOwnerOfAConversationIsStoredAndRemovedWithIt() {
+        new org.atmosphere.ai.PersistentConversationMemory(persistence)
+                .addMessage("conv-1", org.atmosphere.ai.llm.ChatMessage.user("Hello"), "alice");
+
+        var restarted = new org.atmosphere.ai.PersistentConversationMemory(persistence);
+        assertEquals("alice", restarted.stored("conv-1").orElseThrow().owner());
+
+        restarted.clear("conv-1");
+        assertTrue(restarted.stored("conv-1").isEmpty());
+    }
 }

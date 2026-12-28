@@ -26,6 +26,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 
 /**
  * {@link AiConversationMemory} implementation backed by a
@@ -51,6 +53,14 @@ import java.util.Map;
  * <p>The cache holds at most {@code maxCachedConversations} conversations and
  * drops the least recently used one beyond that; a dropped conversation is
  * loaded again from the store on its next use.</p>
+ *
+ * <p>Whose a conversation is ({@link #storesOwners()}) is stored beside the
+ * history, under a key of its own that no tracking id can name, so a node of a
+ * version that stores no owner rewrites the history without erasing it. It is
+ * written before the first message is, written again with each later one, so a
+ * store that expires its entries does not drop it first, and removed after the
+ * history. A conversation that is another's is neither read nor added to by a
+ * caller that names its owner, nor is its stored history written over.</p>
  */
 public class PersistentConversationMemory implements AiConversationMemory {
 
@@ -61,12 +71,15 @@ public class PersistentConversationMemory implements AiConversationMemory {
 
     static final int ENVELOPE_VERSION = 2;
 
+    /** The owner of conversation {@code id} is stored under this and {@code id}: a tracking id has no {@code /}. */
+    static final String OWNER_KEY_PREFIX = "atmosphere.owner/";
+
     private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
     private final ConversationPersistence persistence;
     private final int maxMessages;
     private final AiCompactionStrategy compactionStrategy;
-    private final Map<String, CompactingHistory> cache;
+    private final Map<String, Conversation> cache;
 
     public PersistentConversationMemory(ConversationPersistence persistence) {
         this(persistence, 20);
@@ -111,7 +124,7 @@ public class PersistentConversationMemory implements AiConversationMemory {
         this.compactionStrategy = compactionStrategy;
         this.cache = new LinkedHashMap<>(16, 0.75f, true) {
             @Override
-            protected boolean removeEldestEntry(Map.Entry<String, CompactingHistory> eldest) {
+            protected boolean removeEldestEntry(Map.Entry<String, Conversation> eldest) {
                 return size() > maxCachedConversations;
             }
         };
@@ -119,40 +132,105 @@ public class PersistentConversationMemory implements AiConversationMemory {
 
     @Override
     public List<ChatMessage> getHistory(String conversationId) {
-        var cached = cached(conversationId);
-        if (cached != null) {
-            return cached.snapshot();
-        }
-        var stored = persistence.load(conversationId);
-        if (stored.isEmpty()) {
+        var conversation = held(conversationId);
+        return conversation != null ? conversation.history.snapshot() : List.of();
+    }
+
+    @Override
+    public List<ChatMessage> getHistory(String conversationId, String owner) {
+        var conversation = held(conversationId);
+        if (conversation == null) {
             return List.of();
         }
-        return cache(conversationId, new CompactingHistory(deserialize(stored.get()))).snapshot();
+        if (!Objects.equals(conversation.owner, owner)) {
+            logger.warn("Conversation {} is another's: not read", conversationId);
+            return List.of();
+        }
+        return conversation.history.snapshot();
+    }
+
+    /** The conversation, from the cache or the store; {@code null} for none. */
+    private Conversation held(String conversationId) {
+        var cached = cached(conversationId);
+        if (cached != null) {
+            return cached;
+        }
+        var stored = persistence.load(conversationId);
+        return stored.isEmpty() ? null : cache(conversationId, loaded(conversationId, stored.get()));
     }
 
     @Override
     public void addMessage(String conversationId, ChatMessage message) {
-        var history = cached(conversationId);
-        if (history == null) {
-            // Load outside the cache lock: a slow store must not stall other conversations.
-            var stored = persistence.load(conversationId);
-            history = cache(conversationId, new CompactingHistory(
-                    stored.map(PersistentConversationMemory::deserialize).orElse(List.of())));
+        append(conversationId, heldOrNew(conversationId), message);
+    }
+
+    @Override
+    public void addMessage(String conversationId, ChatMessage message, String owner) {
+        var conversation = heldOrNew(conversationId);
+        synchronized (conversation) {
+            if (conversation.owner == null && conversation.history.snapshot().isEmpty()) {
+                conversation.owner = owner;
+            }
         }
-        history.append(message, maxMessages, compactionStrategy,
-                changed -> persist(conversationId, changed));
+        if (!Objects.equals(conversation.owner, owner)) {
+            logger.warn("Conversation {} is another's: a message was not added to it", conversationId);
+            return;
+        }
+        append(conversationId, conversation, message);
+    }
+
+    private Conversation heldOrNew(String conversationId) {
+        // Loaded outside the cache lock: a slow store must not stall other conversations.
+        var conversation = held(conversationId);
+        return conversation != null ? conversation : cache(conversationId, loaded(conversationId, null));
+    }
+
+    private void append(String conversationId, Conversation conversation, ChatMessage message) {
+        conversation.history.append(message, maxMessages, compactionStrategy,
+                changed -> persist(conversationId, conversation, changed));
+    }
+
+    @Override
+    public boolean storesOwners() {
+        return true;
+    }
+
+    @Override
+    public Optional<StoredConversation> stored(String conversationId) {
+        var owner = persistence.loadOrFail(ownerKey(conversationId));
+        if (owner.isEmpty()) {
+            boolean cached;
+            synchronized (cache) {
+                cached = cache.containsKey(conversationId);
+            }
+            if (!cached && persistence.loadOrFail(conversationId).isEmpty()) {
+                return Optional.empty();
+            }
+            // Again: another node may have stored both since, the owner first.
+            owner = persistence.loadOrFail(ownerKey(conversationId));
+        }
+        var stored = owner.orElse(null);
+        synchronized (cache) {
+            // A copy left here by a connection that never departed, while the
+            // conversation became another's on another node, is not gone on with.
+            cache.computeIfPresent(conversationId,
+                    (id, copy) -> Objects.equals(copy.owner, stored) ? copy : null);
+        }
+        return Optional.of(new StoredConversation(stored));
     }
 
     @Override
     public void clear(String conversationId) {
-        CompactingHistory history;
+        Conversation conversation;
         synchronized (cache) {
-            history = cache.remove(conversationId);
+            conversation = cache.remove(conversationId);
         }
-        if (history != null) {
-            history.clear();
+        if (conversation != null) {
+            conversation.history.clear();
         }
+        // The history first: left alone, it would be nobody's.
         persistence.remove(conversationId);
+        persistence.remove(ownerKey(conversationId));
     }
 
     @Override
@@ -176,22 +254,59 @@ public class PersistentConversationMemory implements AiConversationMemory {
         }
     }
 
-    private CompactingHistory cached(String conversationId) {
+    /** A conversation in the cache, and whose it is; {@code null} for nobody's. */
+    private static final class Conversation {
+        private final CompactingHistory history;
+        private volatile String owner;
+
+        private Conversation(CompactingHistory history, String owner) {
+            this.history = history;
+            this.owner = owner;
+        }
+    }
+
+    private static String ownerKey(String conversationId) {
+        return OWNER_KEY_PREFIX + conversationId;
+    }
+
+    /** The conversation stored as {@code json} ({@code null} for none), with its stored owner. */
+    private Conversation loaded(String conversationId, String json) {
+        return new Conversation(new CompactingHistory(deserialize(json)),
+                json == null ? null : persistence.loadOrFail(ownerKey(conversationId)).orElse(null));
+    }
+
+    private Conversation cached(String conversationId) {
         synchronized (cache) {
             return cache.get(conversationId);
         }
     }
 
-    private CompactingHistory cache(String conversationId, CompactingHistory loaded) {
+    private Conversation cache(String conversationId, Conversation loaded) {
         synchronized (cache) {
             var existing = cache.putIfAbsent(conversationId, loaded);
             return existing != null ? existing : loaded;
         }
     }
 
-    private void persist(String conversationId, List<ChatMessage> messages) {
+    private void persist(String conversationId, Conversation conversation, List<ChatMessage> messages) {
         try {
+            var owner = conversation.owner;
+            var stored = persistence.loadOrFail(ownerKey(conversationId)).orElse(null);
+            if (stored == null && owner != null) {
+                // Before the history, and read back: a store may only log a failed save.
+                persistence.save(ownerKey(conversationId), owner);
+                stored = persistence.loadOrFail(ownerKey(conversationId)).orElse(null);
+            }
+            if (!Objects.equals(stored, owner)) {
+                logger.warn("Conversation {} not persisted: its owner could not be stored, or it is stored as "
+                        + "another's", conversationId);
+                return;
+            }
             persistence.save(conversationId, serialize(messages));
+            if (owner != null) {
+                // After the history: what expires with age then expires no sooner.
+                persistence.save(ownerKey(conversationId), owner);
+            }
         } catch (RuntimeException e) {
             logger.warn("Failed to persist conversation {}: {}", conversationId, e.toString());
         }

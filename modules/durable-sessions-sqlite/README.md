@@ -18,7 +18,7 @@ single-node persistence that survives a JVM restart with no external service.
 | Class | Implements | Default file | Table |
 |---|---|---|---|
 | `SqliteSessionStore` | `SessionStore` (`atmosphere-durable-sessions`) | `atmosphere-sessions.db` | `durable_sessions` |
-| `SqliteConversationPersistence` | `ConversationPersistence` (`atmosphere-ai`) | `atmosphere-conversations.db` | `ai_conversations` |
+| `SqliteConversationPersistence` | `ConversationPersistence` (`atmosphere-ai`) | `atmosphere-conversations.db` | `ai_conversations` (a row per conversation, and one keyed `atmosphere.owner/<id>` for the owner of each that has one) |
 | `SqliteLongTermMemory` | `LongTermMemory` (`atmosphere-ai`) | `atmosphere-facts.db` | `ai_user_facts` |
 
 ```java

@@ -69,6 +69,7 @@ import java.io.UnsupportedEncodingException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.charset.CharacterCodingException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -276,7 +277,9 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         /** Refused: no room to record the id as its identity's. */
         FULL,
         /** Refused for now: what the id held is being released. */
-        EXPIRING
+        EXPIRING,
+        /** Refused for now: whose the conversation stored under the id is could not be read. */
+        UNREADABLE
     }
 
     /**
@@ -565,6 +568,14 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         org.atmosphere.ai.resume.RunDisconnectGrace.acquire();
         sweeperHeld = true;
         StreamingSessionSweeper.addTask(trackingIdSweep);
+        // What the in-memory one holds is gone with this endpoint: nothing outlives its claims.
+        if (memory != null && !memory.storesOwners()
+                && !(memory instanceof org.atmosphere.ai.InMemoryConversationMemory)) {
+            logger.info("The conversation memory of {} ({}) does not store whose a conversation is: one it keeps "
+                    + "across a restart or shares with another node or endpoint goes on with whoever names its "
+                    + "tracking id there (see AiConversationMemory.storesOwners)",
+                    pathTemplate, memory.getClass().getName());
+        }
         initializeDispatchPath();
     }
 
@@ -1078,6 +1089,13 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * being released until {@link #admissionSettled}: the connection is
      * tracked as live only once it is set up, and the departure of the one it
      * replaces may be handled in between.</p>
+     *
+     * <p>An id nobody holds here may still name a conversation stored by this
+     * endpoint before a restart, by another node or by another endpoint. When
+     * the memory stores owners ({@link AiConversationMemory#storesOwners()})
+     * that conversation's owner holds the id as well: a connection of another
+     * identity, or of none, is refused it. One stored without an owner is
+     * nobody's: an identity that newly takes the id starts without it.</p>
      */
     Admission admitConnection(AtmosphereResource resource) {
         var admission = Admission.REFUSED;
@@ -1109,7 +1127,6 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         var request = resource.getRequest();
         var uuid = resource.uuid();
         var identity = requestIdentity(request);
-        var admission = new java.util.concurrent.atomic.AtomicReference<>(Admission.UNCLAIMED);
         // One id is one endpoint's at a time, whoever asks: what an endpoint
         // keeps under it is keyed by the id alone.
         var application = joinApplication(resource.getAtmosphereConfig());
@@ -1130,6 +1147,93 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             // Its owner is long gone: what it left is released before the id changes hands.
             expireTrackingId(uuid);
         }
+        // Before the id's entry is locked: a store may be slow.
+        var stored = trackingIdOwners.containsKey(uuid) ? null : storedConversation(uuid, identity);
+        var admitted = decideAdmission(resource, uuid, identity, stored, now);
+        if (admitted == null) {
+            // Its claim was released meanwhile, and what is stored was not asked for.
+            admitted = decideAdmission(resource, uuid, identity, storedConversation(uuid, identity), now);
+        }
+        return admitted;
+    }
+
+    /** What the memory stores under a tracking id: {@code owner} is {@code null} for nobody's. */
+    private record Stored(boolean readable, boolean present, String owner) {
+        private static final Stored NOTHING = new Stored(true, false, null);
+        private static final Stored UNREADABLE = new Stored(false, false, null);
+    }
+
+    /**
+     * What the memory stores under {@code uuid}, an id nobody holds here.
+     * Not asked again for each poll of a long-polling client nobody
+     * authenticated: its first poll was.
+     */
+    private Stored storedConversation(String uuid, Object identity) {
+        if (memory == null || !memory.storesOwners() || (identity == null && longPollingClients.tracks(uuid))) {
+            return Stored.NOTHING;
+        }
+        try {
+            return memory.stored(uuid).map(found -> new Stored(true, true, found.owner())).orElse(Stored.NOTHING);
+        } catch (RuntimeException e) {
+            logger.debug("Could not read whose the conversation stored under a tracking id is", e);
+            return Stored.UNREADABLE;
+        }
+    }
+
+    /**
+     * The identity as it is stored with a conversation: its SHA-256 in
+     * lowercase hex, {@code null} for none, or for one that could not be read.
+     */
+    static String ownerDigest(Object identity) {
+        if (!(identity instanceof String name)) {
+            return null;
+        }
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(name.getBytes(StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            // Every Java platform provides SHA-256.
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
+    }
+
+    /**
+     * The memory as a turn of {@code run} uses it: its connection's identity's,
+     * or nobody's. A run going on without its connection does not know whose
+     * it is, and goes on with the conversation it was in.
+     */
+    private AiConversationMemory memoryOf(AtmosphereResource run) {
+        var request = run.getRequest();
+        if (memory == null || !memory.storesOwners() || request == null
+                || request.getAttribute(ENDPOINT_HANDLER_ATTRIBUTE) == null) {
+            return memory;
+        }
+        return new OwnedConversationMemory(memory, ownerDigest(request.getAttribute(CONNECTION_OWNER_ATTRIBUTE)));
+    }
+
+    /**
+     * The memory as the identity holding {@code uuid} here uses it, when its
+     * connection departs; the memory itself when no identity holds the id.
+     */
+    private AiConversationMemory memoryOfHolder(String uuid) {
+        var claim = trackingIdOwners.get(uuid);
+        return memory != null && memory.storesOwners() && claim != null
+                ? new OwnedConversationMemory(memory, ownerDigest(claim.owner())) : memory;
+    }
+
+    /**
+     * Admit {@code resource} under {@code uuid} or not, in one step with the
+     * check of whose it is.
+     *
+     * @param stored what the memory stores under the id, or {@code null} when
+     *               it was not asked, the id being held here
+     * @return the decision, or {@code null} when it needs {@code stored}
+     */
+    private Admission decideAdmission(AtmosphereResource resource, String uuid, Object identity, Stored stored,
+                                      long now) {
+        var request = resource.getRequest();
+        var admission = new java.util.concurrent.atomic.AtomicReference<>(Admission.UNCLAIMED);
+        var discard = new java.util.concurrent.atomic.AtomicBoolean();
         trackingIdOwners.compute(uuid, (id, held) -> {
             if (held != null && held.expiring()) {
                 // Its owner's too: the release under way would take what the connection opens.
@@ -1144,6 +1248,18 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 admission.set(Admission.HOLDING);
                 return new TrackingIdClaim(held.owner(), held.admitting() + 1, now);
             }
+            if (stored == null) {
+                admission.set(null);
+                return null;
+            }
+            if (!stored.readable()) {
+                admission.set(Admission.UNREADABLE);
+                return null;
+            }
+            if (stored.owner() != null && !stored.owner().equals(ownerDigest(identity))) {
+                admission.set(Admission.REFUSED);
+                return null;
+            }
             if (heldOnAnotherEndpoint(resource, request)) {
                 admission.set(Admission.REFUSED);
                 return null;
@@ -1157,9 +1273,39 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 return null;
             }
             admission.set(Admission.HOLDING);
-            return new TrackingIdClaim(identity, 1, now);
+            // Nobody's conversation is not the identity's: no connection is admitted until it is gone.
+            discard.set(stored.present() && stored.owner() == null);
+            return new TrackingIdClaim(identity, 1, now, discard.get());
         });
+        if (discard.get() && !discardStored(uuid)) {
+            return Admission.UNREADABLE;
+        }
         return admission.get();
+    }
+
+    /**
+     * Drop the conversation stored under {@code uuid} without an owner, for
+     * the identity that just took the id, and let connections in; when it
+     * cannot be dropped the id is free again.
+     */
+    private boolean discardStored(String uuid) {
+        var gone = false;
+        try {
+            new OwnedConversationMemory(memory, null).clear(uuid);
+            // Asked again: a store may only log a removal that failed.
+            gone = memory.stored(uuid).isEmpty();
+            if (gone) {
+                logger.info("A conversation stored without an owner was dropped: an authenticated connection to {} "
+                        + "took its tracking id", pathTemplate);
+            }
+        } catch (RuntimeException e) {
+            logger.debug("Could not drop the conversation stored under a tracking id", e);
+        } finally {
+            var dropped = gone;
+            trackingIdOwners.computeIfPresent(uuid, (id, held) -> dropped
+                    ? new TrackingIdClaim(held.owner(), held.admitting(), held.seenNanos()) : null);
+        }
+        return gone;
     }
 
     /**
@@ -1419,7 +1565,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     /**
      * Refuse a connection {@link #admitConnection} did not admit: {@code 403}
      * to an HTTP transport when the id is another identity's, {@code 503}
-     * when there is no room to record it or what it held is being released,
+     * when there is no room to record it, what it held is being released or
+     * the owner of what is stored under it cannot be read,
      * and the connection is closed. It is
      * closed under a uuid of its own ({@link AtmosphereResourceImpl#renewUuid}),
      * so that its end removes nothing of the connection that holds the id.
@@ -1429,6 +1576,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         var reason = switch (admission) {
             case FULL -> maxTrackingIdOwners + " tracking ids are held; no room for a new one";
             case EXPIRING -> "what its tracking id held is being released";
+            case UNREADABLE -> "the conversation memory could not tell whose the conversation stored under its "
+                    + "tracking id is";
             default -> "it names a tracking id held by another identity";
         };
         var now = System.nanoTime();
@@ -2501,7 +2650,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         }
         if (gone) {
             try {
-                memory.clear(memoryKey);
+                memoryOfHolder(memoryKey).clear(memoryKey);
             } catch (RuntimeException e) {
                 logger.warn("Conversation memory {} could not be cleared ({})", memoryKey, e.toString());
             }
@@ -2940,7 +3089,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
 
             var responseType = injectables.get(Class.class) instanceof Class<?> c ? c : null;
             session = new AiStreamingSession(traced, runtime,
-                    systemPrompt, model, interceptors, run, memory,
+                    systemPrompt, model, interceptors, run, memoryOf(run),
                     toolRegistry, guardrails, contextProviders, metrics, responseType);
             if (turn.memoryKey() != null) {
                 session.setMemoryKey(turn.memoryKey());
@@ -3755,20 +3904,30 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * here, that names a tracking id another identity holds. With no
      * connection suspended under the id (a long-polling client between two
      * polls) the close message is itself the departing resource, and what it
-     * would release is that identity's.
+     * would release is that identity's. An id nobody holds here is that of
+     * the owner stored with its conversation, if any; when that cannot be read
+     * nothing is released.
      */
     private boolean closeMessageOfAnotherIdentity(AtmosphereResource resource) {
         var claim = trackingIdOwners.get(resource.uuid());
-        if (claim == null) {
+        if (claim == null && (memory == null || !memory.storesOwners())) {
             return false;
         }
         try {
             var request = resource.getRequest();
-            return request != null
-                    && request.getAttribute(ENDPOINT_HANDLER_ATTRIBUTE) == null
-                    && org.atmosphere.cpr.HeaderConfig.DISCONNECT_TRANSPORT_MESSAGE.equalsIgnoreCase(
-                            request.getHeader(org.atmosphere.cpr.HeaderConfig.X_ATMOSPHERE_TRANSPORT))
-                    && !sameIdentity(claim.owner(), request);
+            if (request == null
+                    || request.getAttribute(ENDPOINT_HANDLER_ATTRIBUTE) != null
+                    || !org.atmosphere.cpr.HeaderConfig.DISCONNECT_TRANSPORT_MESSAGE.equalsIgnoreCase(
+                            request.getHeader(org.atmosphere.cpr.HeaderConfig.X_ATMOSPHERE_TRANSPORT))) {
+                return false;
+            }
+            if (claim != null) {
+                return !sameIdentity(claim.owner(), request);
+            }
+            var identity = requestIdentity(request);
+            var stored = storedConversation(resource.uuid(), identity);
+            return !stored.readable()
+                    || stored.owner() != null && !stored.owner().equals(ownerDigest(identity));
         } catch (RuntimeException e) {
             // A recycled request is a connection's, not a close message being served.
             logger.trace("Could not read a departing request", e);
@@ -4048,8 +4207,18 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             if (kept) {
                 logger.debug("Conversation memory of {} kept: a parked run of it goes on with it", uuid);
             } else {
-                memory.clear(uuid);
-                releaseTrackingId(uuid);
+                try {
+                    memoryOfHolder(uuid).clear(uuid);
+                    releaseTrackingId(uuid);
+                } catch (RuntimeException e) {
+                    var claim = trackingIdOwners.get(uuid);
+                    if (claim != null && claim.expiring()) {
+                        // The expiry keeps the claim, and tries again.
+                        throw e;
+                    }
+                    // The departure goes on; the id stays its owner's until it expires, which tries again.
+                    logger.warn("Conversation memory {} could not be cleared ({})", uuid, e.toString());
+                }
             }
         } else {
             releaseTrackingId(uuid);
@@ -4062,6 +4231,16 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         org.atmosphere.ai.tape.TapeSupport.resourceDisconnected(uuid);
     }
 
+    /** The history of a connection that departed; none when it cannot be read. */
+    private List<org.atmosphere.ai.llm.ChatMessage> departedHistory(String conversationId) {
+        try {
+            return memoryOfHolder(conversationId).getHistory(conversationId);
+        } catch (RuntimeException e) {
+            logger.warn("Conversation memory {} could not be read ({})", conversationId, e.toString());
+            return List.of();
+        }
+    }
+
     /**
      * Notify interceptors of disconnect BEFORE memory is cleared so they can
      * extract facts from conversation history.
@@ -4071,7 +4250,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             return;
         }
         var history = memory != null
-                ? memory.getHistory(conversationId)
+                ? departedHistory(conversationId)
                 : List.<org.atmosphere.ai.llm.ChatMessage>of();
         for (var interceptor : interceptors) {
             try {

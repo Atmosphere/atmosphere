@@ -426,8 +426,29 @@ public interface AiConversationMemory {
     void addMessage(String conversationId, ChatMessage message);
     void clear(String conversationId);
     int maxMessages();
+    // Optional: tell whose a stored conversation is (see below)
+    default boolean storesOwners() { return false; }
+    default Optional<StoredConversation> stored(String conversationId) { return Optional.empty(); }
+    default List<ChatMessage> getHistory(String conversationId, String owner) { return getHistory(conversationId); }
+    default void addMessage(String conversationId, ChatMessage message, String owner) { addMessage(conversationId, message); }
 }
 ```
+
+### Whose a stored conversation is
+
+A conversation is keyed by the tracking id, which any client can name. With a `ConversationPersistence` on the classpath (SQLite, Redis) it outlives the endpoint that wrote it, so `PersistentConversationMemory` stores its owner with it: the SHA-256 of the identity its connection was authenticated as, under a key of its own (`atmosphere.owner/<tracking id>`), written before the first message and removed after the history. An endpoint that knows no connection under a tracking id (after a restart, on another node, at another endpoint) reads it before it admits one:
+
+| Stored under the id | Connection of the owner | Of another identity | Anonymous |
+|---|---|---|---|
+| nothing | admitted | admitted | admitted |
+| a conversation with an owner | goes on with it | refused (`403`) | refused (`403`) |
+| a conversation without an owner | not applicable | admitted, and the stored conversation is dropped: it starts empty | goes on with it |
+
+- When the store cannot be read, the connection is refused (`503`), whoever it is. A close message under the id of a conversation with an owner releases nothing unless it is the owner's, nor does any while the store cannot be read. When a connection departs while the store cannot be read, its id stays its owner's until it has been idle (`atmosphere.ai.tracking-id.idle`), and clearing is tried again then.
+- Conversations stored by a version that kept no owner, or by an anonymous connection, have none: an authenticated client that reconnects under the id of one starts empty, once. That includes a user who signs in and keeps the tracking id of its anonymous conversation. During a rolling upgrade, a node of the older version neither checks the owner nor erases it.
+- Two nodes can admit one new id for two identities before either stored a message. The conversation is then the one's that stored first; the other's turns run without its history, and are not added to it.
+- A `ConversationPersistence` whose `load` logs a failure and returns empty must override `loadOrFail` to throw; the SQLite and Redis ones do. A store sees one more read per message, and one more write when the conversation has an owner.
+- A custom `AiConversationMemory` is covered only when it implements the four methods above. Without them it works as before, going by the connections the endpoint has seen itself, and each endpoint using one says so in its startup log.
 
 ## Distributed Memory & Stream Replication
 
@@ -1632,6 +1653,11 @@ connections, for `atmosphere.ai.tracking-id.idle` (env `LLM_TRACKING_ID_IDLE`, d
 at the next pass of the AI sweeper (every minute): the conversation kept under it is
 cleared, the interceptors' `onDisconnect` runs, and the id is free for another identity.
 A release that fails keeps the id its owner's for another idle period.
+A conversation that outlives the endpoint in a `ConversationPersistence` store keeps its
+owner there: after a restart, on another node or at another endpoint, another identity or
+an anonymous connection under its id is refused too
+([Whose a stored conversation is](#whose-a-stored-conversation-is)). What a broadcaster's
+cache keeps under the id is not replayed to the identity that takes it next.
 The identity is read as the connection reaches the endpoint, before `@Ready` runs,
 and a close message is answered by `OnDisconnectInterceptor`, a default interceptor.
 An interceptor that sets `ai.userId` therefore has to run before that one: implementing

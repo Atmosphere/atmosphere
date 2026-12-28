@@ -125,6 +125,16 @@ public class SqliteConversationPersistence implements ConversationPersistence {
 
     @Override
     public Optional<String> load(String conversationId) {
+        try {
+            return loadOrFail(conversationId);
+        } catch (IllegalStateException e) {
+            logger.error("Failed to load conversation {}", conversationId, e.getCause());
+            return Optional.empty();
+        }
+    }
+
+    @Override
+    public Optional<String> loadOrFail(String conversationId) {
         lock.lock();
         try (var stmt = connection.prepareStatement(
                 "SELECT data FROM ai_conversations WHERE conversation_id = ?")) {
@@ -135,7 +145,7 @@ public class SqliteConversationPersistence implements ConversationPersistence {
                 }
             }
         } catch (SQLException e) {
-            logger.error("Failed to load conversation {}", conversationId, e);
+            throw new IllegalStateException("Failed to load a conversation", e);
         } finally {
             lock.unlock();
         }
