@@ -122,8 +122,8 @@ public final class AdminMcpBridge {
     /**
      * Run a read of recorded content for a caller the content-read authorizer
      * lets through, and record it. A call without a principal is not recorded,
-     * refused or not: the audit log is bounded, and anyone could otherwise push
-     * its entries out.
+     * refused or not: the audit log keeps few entries of such calls, and these
+     * would push out the refused anonymous writes.
      */
     private Object readContent(String action, String target, String principal,
                                java.util.function.Supplier<Object> read) {

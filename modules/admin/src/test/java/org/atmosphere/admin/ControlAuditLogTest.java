@@ -70,6 +70,38 @@ public class ControlAuditLogTest {
         assertEquals("action4", entries.get(2).action());
     }
 
+    /** Any client can have a write refused: that must not erase what operators did. */
+    @Test
+    public void refusalsWithoutAPrincipalDoNotEvictTheRecordsOfNamedCallers() {
+        var log = new ControlAuditLog(1000);
+        for (var i = 0; i < 80; i++) {
+            log.record("operator", "broadcast", "/chat-" + i, true, null);
+        }
+        for (var i = 0; i < 3000; i++) {
+            log.record(null, "disconnect.denied.flag", "x-" + i, false, null);
+        }
+
+        assertEquals(80, log.entries().stream().filter(e -> "operator".equals(e.principal())).count());
+        assertEquals(130, log.entries().size());
+        assertEquals("x-2999", log.entries().getLast().target());
+        // The window the admin reads by default still shows operators' actions.
+        assertEquals(50, log.entries(100).stream().filter(e -> "operator".equals(e.principal())).count());
+    }
+
+    @Test
+    public void entriesOfBothKindsAreReturnedInTheOrderTheyWereRecorded() {
+        var log = new ControlAuditLog(100);
+        log.record("a", "action1", "t", true, null);
+        log.record(null, "action2", "t", false, null);
+        log.record("b", "action3", "t", true, null);
+        log.record(null, "action4", "t", false, null);
+
+        assertEquals(java.util.List.of("action1", "action2", "action3", "action4"),
+                log.entries().stream().map(ControlAuditLog.AuditEntry::action).toList());
+        assertEquals(java.util.List.of("action3", "action4"),
+                log.entries(2).stream().map(ControlAuditLog.AuditEntry::action).toList());
+    }
+
     @Test
     public void testEntriesWithLimit() {
         var log = new ControlAuditLog(100);

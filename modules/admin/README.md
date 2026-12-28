@@ -117,7 +117,10 @@ Spring Boot 3 starter and Quarkus:
 3. **`ControlAuthorizer`** — user-supplied `@Bean` / CDI bean wins;
    fallback is `REQUIRE_PRINCIPAL`. Returns 403 on deny.
 
-Every decision (grant and deny) is recorded in the audit log.
+Every decision (grant and deny) is recorded in the audit log. The log is
+bounded (1000 entries); the refusals recorded without a principal, which any
+client can cause, are kept apart (the last 50), so they never push out the
+record of an authenticated caller's action.
 
 #### Opt-in read-side auth
 
@@ -574,7 +577,7 @@ atmosphere.admin.workflow.engine=plan      # Workflow engine: plan (default) or 
 | `AdminEventProducer` | Hooks into framework listeners, produces events |
 | `AdminMcpBridge` | Registers operations as MCP tools |
 | `ControlAuthorizer` | SPI for gating write operations and MCP content reads |
-| `ControlAuditLog` | In-memory ring buffer for write operation audit |
+| `ControlAuditLog` | In-memory ring buffer for write operation audit; entries without a principal have a smaller ring of their own |
 | `AgentSessionRegistry` | Tracks active sessions per agent (in `atmosphere-agent` module) |
 
 ## Requirements
