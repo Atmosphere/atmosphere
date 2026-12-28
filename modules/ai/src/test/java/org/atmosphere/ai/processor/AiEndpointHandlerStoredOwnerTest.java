@@ -281,6 +281,32 @@ class AiEndpointHandlerStoredOwnerTest {
         assertTrue(store.values.isEmpty());
     }
 
+    /** The interceptors extract what they keep from the history: one that could not be read is given later. */
+    @Test
+    void theInterceptorsAreToldAgainWhenTheHistoryCouldNotBeRead() throws Exception {
+        var told = new ArrayList<List<ChatMessage>>();
+        var interceptor = new AiInterceptor() {
+            @Override
+            public void onDisconnect(String userId, String conversationId, List<ChatMessage> history) {
+                told.add(history);
+            }
+        };
+        var handler = handler(new PersistentConversationMemory(store), interceptor);
+        var alice = connectionOf(handler, "alice");
+        handler.onRequest(alice);
+        storedAs(AiEndpointHandler.ownerDigest("alice"));
+
+        store.down = true;
+        handler.onStateChange(leaving(alice));
+        // As the end of a connection does.
+        config.resourcesFactory().remove(uuid);
+        store.down = false;
+        handler.trackingIdIdle(Duration.ZERO);
+        assertEquals(HOLDING, handler.admitConnection(connectionOf(handler, "bob")));
+
+        assertEquals(List.of(List.of(), List.of(QUESTION)), told);
+    }
+
     /** A memory that does not tell whose a conversation is goes on as before, and says so once per endpoint. */
     @Test
     void aMemoryThatStoresNoOwnersGoesOnAsBefore() throws Exception {

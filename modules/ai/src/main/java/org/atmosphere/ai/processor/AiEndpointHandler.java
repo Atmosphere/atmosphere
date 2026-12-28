@@ -253,16 +253,20 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * @param expiring  what the id holds is being released
      *                  ({@link #expireTrackingId}): no connection is admitted
      *                  under it until that ends
+     * @param told      the interceptors were told of the owner's departure,
+     *                  with its history, and no connection of the owner was
+     *                  admitted since: a release that is tried again does not
+     *                  tell them twice
      */
-    private record TrackingIdClaim(Object owner, int admitting, long seenNanos, boolean expiring) {
+    private record TrackingIdClaim(Object owner, int admitting, long seenNanos, boolean expiring, boolean told) {
 
         TrackingIdClaim(Object owner, int admitting, long seenNanos) {
-            this(owner, admitting, seenNanos, false);
+            this(owner, admitting, seenNanos, false, false);
         }
 
         /** The claim with {@code seenNanos} as its last sign of its owner. */
         TrackingIdClaim seen(long seenNanos) {
-            return new TrackingIdClaim(owner, admitting, seenNanos, expiring);
+            return new TrackingIdClaim(owner, admitting, seenNanos, expiring, told);
         }
     }
 
@@ -1098,6 +1102,17 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * nobody's: an identity that newly takes the id starts without it.</p>
      */
     Admission admitConnection(AtmosphereResource resource) {
+        // One id is one endpoint's at a time, whoever asks: what an endpoint
+        // keeps under it is keyed by the id alone.
+        var application = joinApplication(resource.getAtmosphereConfig());
+        if (application != null) {
+            var hold = application.hold(resource.uuid(), this);
+            if (hold != ApplicationEndpoints.Hold.MINE) {
+                // Nothing was taken, so nothing is settled: that would end the admission
+                // of another connection under the id, taken here meanwhile.
+                return hold == ApplicationEndpoints.Hold.FULL ? Admission.FULL : Admission.REFUSED;
+            }
+        }
         var admission = Admission.REFUSED;
         try {
             admission = decideAdmission(resource);
@@ -1127,15 +1142,6 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         var request = resource.getRequest();
         var uuid = resource.uuid();
         var identity = requestIdentity(request);
-        // One id is one endpoint's at a time, whoever asks: what an endpoint
-        // keeps under it is keyed by the id alone.
-        var application = joinApplication(resource.getAtmosphereConfig());
-        if (application != null) {
-            var hold = application.hold(uuid, this);
-            if (hold != ApplicationEndpoints.Hold.MINE) {
-                return hold == ApplicationEndpoints.Hold.FULL ? Admission.FULL : Admission.REFUSED;
-            }
-        }
         if (trackingIdOwners.size() >= maxTrackingIdOwners && !trackingIdOwners.containsKey(uuid)) {
             // Before the id's entry is locked: pruning removes other entries.
             pruneTrackingIdOwners(resource);
@@ -1275,7 +1281,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             admission.set(Admission.HOLDING);
             // Nobody's conversation is not the identity's: no connection is admitted until it is gone.
             discard.set(stored.present() && stored.owner() == null);
-            return new TrackingIdClaim(identity, 1, now, discard.get());
+            return new TrackingIdClaim(identity, 1, now, discard.get(), false);
         });
         if (discard.get() && !discardStored(uuid)) {
             return Admission.UNREADABLE;
@@ -1316,7 +1322,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     void admissionSettled(String uuid) {
         trackingIdOwners.computeIfPresent(uuid, (id, held) ->
                 new TrackingIdClaim(held.owner(), Math.max(0, held.admitting() - 1), held.seenNanos(),
-                        held.expiring()));
+                        held.expiring(), held.told()));
     }
 
     /**
@@ -1485,7 +1491,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             }
             expiring.set(true);
             // Not released, and nobody's to connect under, until the cleanup ends.
-            return new TrackingIdClaim(held.owner(), held.admitting(), held.seenNanos(), true);
+            return new TrackingIdClaim(held.owner(), held.admitting(), held.seenNanos(), true, held.told());
         });
         if (!expiring.get()) {
             return;
@@ -1496,22 +1502,22 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             cleanupDisconnected(runOwner, uuid, false, true);
             released = true;
         } catch (RuntimeException e) {
-            // The next try tells the interceptors whose departure it is, as this one did.
+            // The next try tells the interceptors whose departure it is, when this one could not.
             rememberRunOwner(uuid, runOwner);
             // The id stays its owner's with what could not be released.
             logger.warn("Could not release what an idle connection to {} left ({})", pathTemplate, e.toString());
         } finally {
             var free = released;
             // A release that failed is tried again one idle period later, not
-            // by the next connection: what it tells the interceptors and asks
-            // of the store is not repeated at the rate connections arrive.
+            // by the next connection: what it asks of the store is not
+            // repeated at the rate connections arrive.
             var retryFrom = System.nanoTime();
             trackingIdOwners.computeIfPresent(uuid, (id, held) ->
                     free && held.admitting() == 0 && !liveConnections.containsKey(uuid)
                             && !keptMemory.contains(uuid) && !deferredReleases.containsKey(uuid)
                             ? null
                             : new TrackingIdClaim(held.owner(), held.admitting(),
-                                    free ? held.seenNanos() : retryFrom, false));
+                                    free ? held.seenNanos() : retryFrom, false, held.told()));
             releaseHoldIfUnused(uuid);
         }
     }
@@ -3963,13 +3969,14 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
 
     /**
      * Whether this endpoint keeps anything under the tracking id {@code uuid}:
-     * a connection, an owner, a long-polling client between two polls, or a
-     * conversation kept for a run or a reconnect.
+     * a connection, an owner, a long-polling client between two polls, a run
+     * started under it that goes on, or a conversation kept for a run or a
+     * reconnect.
      */
     boolean usesTrackingId(String uuid) {
         return uuid != null && (trackingIdOwners.containsKey(uuid) || liveConnections.containsKey(uuid)
                 || keptMemory.contains(uuid) || deferredReleases.containsKey(uuid)
-                || longPollingClients.tracks(uuid));
+                || longPollingClients.tracks(uuid) || AiStreamingSession.resourceHasActiveSessions(uuid));
     }
 
     /** The application's endpoints this one joined, from its first connection until {@link #destroy()}. */
@@ -4119,7 +4126,12 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         repollGate.connectionGone(uuid);
         // Sent between two polls, a close message ends no poll the client is watched by.
         longPollingClients.gone(uuid);
-        notifyInterceptorsOnDisconnect(userIdStr, uuid);
+        var claim = trackingIdOwners.get(uuid);
+        if ((claim == null || !claim.told()) && notifyInterceptorsOnDisconnect(userIdStr, uuid)) {
+            trackingIdOwners.computeIfPresent(uuid, (id, held) ->
+                    held.admitting() > 0 || liveConnections.containsKey(uuid) ? held
+                            : new TrackingIdClaim(held.owner(), 0, held.seenNanos(), held.expiring(), true));
+        }
         forgetRunOwner(uuid);
         DefaultStreamingSession.cleanupResource(uuid);
         // After the sessions are closed, so none of them parks a reply for the
@@ -4244,10 +4256,14 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     /**
      * Notify interceptors of disconnect BEFORE memory is cleared so they can
      * extract facts from conversation history.
+     *
+     * @return whether they were given a history. An empty one may be one the
+     *         store could not read, and most stores do not tell: when the
+     *         release is tried again, they are told again
      */
-    private void notifyInterceptorsOnDisconnect(String userIdStr, String conversationId) {
+    private boolean notifyInterceptorsOnDisconnect(String userIdStr, String conversationId) {
         if (interceptors.isEmpty()) {
-            return;
+            return false;
         }
         var history = memory != null
                 ? departedHistory(conversationId)
@@ -4260,6 +4276,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                         interceptor.getClass().getName(), e);
             }
         }
+        return !history.isEmpty();
     }
 
     /**

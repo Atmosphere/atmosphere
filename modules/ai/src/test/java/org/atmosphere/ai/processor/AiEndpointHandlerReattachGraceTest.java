@@ -1017,6 +1017,39 @@ class AiEndpointHandlerReattachGraceTest {
     }
 
     /**
+     * An id nobody owns stays its endpoint's while a run started under it goes
+     * on, though its client has no connection: another endpoint's connection
+     * under it would end the run by leaving.
+     */
+    @Test
+    void anIdNobodyOwnsIsNotReleasedWhileARunStartedUnderItGoesOn() throws Exception {
+        var runtime = new HeldRuntime();
+        newHandler(runtime, new InMemoryConversationMemory());
+        var other = otherEndpoint();
+        try {
+            var anonymous = connectionOf(null, java.util.UUID.randomUUID().toString());
+            handler.onRequest(anonymous);
+            assertTrue(handler.dispatchPrompt(anonymous, "explain"));
+            assertTrue(runtime.streaming.await(10, TimeUnit.SECONDS), "the model call must be in flight");
+            assertTrue(new BlockingIOCometSupport(config).completeLifecycle(anonymous, false));
+            var application = ApplicationEndpoints.of(config).orElseThrow();
+
+            application.releaseUnused(handler, 0);
+            assertTrue(application.heldByAnother(anonymous.uuid(), other), "the run goes on under the id");
+
+            runtime.finish();
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (application.heldByAnother(anonymous.uuid(), other) && System.nanoTime() < deadline) {
+                application.releaseUnused(handler, 0);
+                Thread.sleep(20);
+            }
+            assertFalse(application.heldByAnother(anonymous.uuid(), other), "it is free once the run ended");
+        } finally {
+            other.destroy();
+        }
+    }
+
+    /**
      * At the bound, a connection makes room by expiring a few idle ids itself
      * and leaves the others to the sweeper: one connection does not release,
      * on its own thread, what a full map of idle ids held.
@@ -1140,6 +1173,7 @@ class AiEndpointHandlerReattachGraceTest {
         var alice = connectionOf("alice", java.util.UUID.randomUUID().toString());
         handler.onRequest(alice);
         var uuid = alice.uuid();
+        memory.addMessage(uuid, org.atmosphere.ai.llm.ChatMessage.user("Alice's question"));
         AiEndpointHandler.rememberRunOwner(uuid, "alice");
         assertTrue(new BlockingIOCometSupport(config).completeLifecycle(alice, false));
         var idle = java.time.Duration.ofSeconds(2);
@@ -1155,7 +1189,7 @@ class AiEndpointHandlerReattachGraceTest {
         Thread.sleep(idle.toMillis() + 200);
         assertEquals(AiEndpointHandler.Admission.REFUSED, handler.admitConnection(connectionOf("bob", uuid)));
         assertEquals(2, attempts.get(), "it is tried again once the id was idle for another period");
-        assertEquals(List.of("alice", "alice"), departed, "each try names whose departure it is");
+        assertEquals(List.of("alice"), departed, "the interceptors are told once of a departure");
         assertEquals("alice", handler.trackingIdOwner(uuid));
     }
 
