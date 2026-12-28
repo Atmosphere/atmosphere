@@ -157,6 +157,31 @@ describe('Atmosphere close message (#2783)', () => {
       expect(params(url).get('X-Atmosphere-tracking-id')).toBe('lp-uuid-1');
     });
 
+    it('follows the default delivery: headers to the page\'s own origin, the URL elsewhere', async () => {
+      const same = await longPolling({ url: '/chat', authToken: 'token-1' });
+      pagehide();
+      await same.close();
+
+      const sameOrigin = closeCalls();
+      // The page going away and close(): both by fetch, a beacon cannot carry the header.
+      expect(sameOrigin).toHaveLength(2);
+      expect(beaconCalls()).toHaveLength(0);
+      for (const [url, init] of sameOrigin) {
+        expect(init.headers).toEqual({ 'X-Atmosphere-Auth': 'token-1' });
+        expect(params(url).has('X-Atmosphere-Auth')).toBe(false);
+      }
+
+      const cross = await longPolling({ url: 'http://api.example.com/chat', authToken: 'token-1' });
+      pagehide();
+      await cross.close();
+
+      expect(beaconCalls()).toHaveLength(1);
+      expect(params(beaconCalls()[0]).get('X-Atmosphere-Auth')).toBe('token-1');
+      const [url, init] = closeCalls()[0];
+      expect(params(url).get('X-Atmosphere-Auth')).toBe('token-1');
+      expect(init.headers).toBeUndefined();
+    });
+
     it('keeps the credential in the URL when the polls send it there', async () => {
       const sub = await longPolling({ headerDelivery: 'query', headers: { Authorization: 'Bearer alice' } });
 
