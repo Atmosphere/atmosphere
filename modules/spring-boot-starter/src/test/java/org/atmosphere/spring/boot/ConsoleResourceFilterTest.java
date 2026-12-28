@@ -22,6 +22,8 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -140,6 +142,33 @@ class ConsoleResourceFilterTest {
 
         verify(chain, never()).doFilter(request, response);
         verify(response).setContentType("application/octet-stream");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "/atmosphere/console//index.html",
+            "/atmosphere/console/./index.html",
+            "/atmosphere/console/index.html/",
+            "/atmosphere/console/index.html;x",
+            "/atmosphere/console/%69ndex.html"})
+    void aSpellingOfTheShellThatIsNotItsNameIsNotServed(String uri) throws Exception {
+        when(request.getRequestURI()).thenReturn(uri);
+        filter.doFilter(request, response, chain);
+
+        verify(chain).doFilter(request, response);
+        verify(response, never()).setContentType(org.mockito.ArgumentMatchers.anyString());
+        assertThat(capturedOutput.size()).isZero();
+    }
+
+    @Test
+    void onlyThePlainNameOfABundleFileIsABundleResourceName() {
+        assertThat(AtmosphereAutoConfiguration.ConsoleResourceFilter.isBundleResourceName("index.html")).isTrue();
+        assertThat(AtmosphereAutoConfiguration.ConsoleResourceFilter.isBundleResourceName("assets/app-1a2b.js")).isTrue();
+        for (var name : new String[] {"", "/index.html", "./index.html", "index.html/", "a//b.js",
+                "index.html;x", "%69ndex.html", "a\\b.js", "../index.html"}) {
+            assertThat(AtmosphereAutoConfiguration.ConsoleResourceFilter.isBundleResourceName(name))
+                    .as(name).isFalse();
+        }
     }
 
     @Test

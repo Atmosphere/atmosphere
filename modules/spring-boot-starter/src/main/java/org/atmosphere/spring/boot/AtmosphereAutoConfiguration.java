@@ -270,6 +270,24 @@ public class AtmosphereAutoConfiguration {
             this.webTransportPort = webTransportPort;
         }
 
+        /**
+         * Whether {@code name} is the plain name of a bundle file: segments
+         * separated by one {@code /}, none of them empty, {@code .} or
+         * {@code ..}, and no {@code ;}, {@code %} or backslash anywhere.
+         */
+        static boolean isBundleResourceName(String name) {
+            if (name == null || name.isEmpty() || name.indexOf(';') >= 0
+                    || name.indexOf('%') >= 0 || name.indexOf('\\') >= 0) {
+                return false;
+            }
+            for (var segment : name.split("/", -1)) {
+                if (segment.isEmpty() || segment.equals(".") || segment.equals("..")) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         @Override
         public void doFilter(jakarta.servlet.ServletRequest request,
                              jakarta.servlet.ServletResponse response,
@@ -295,6 +313,14 @@ public class AtmosphereAutoConfiguration {
             }
 
             var resourceName = relativePath.startsWith("/") ? relativePath.substring(1) : relativePath;
+            // Only the name a bundle file has is looked up. Another spelling of
+            // it ("//index.html", "./index.html", "index.html/", "index.html;x")
+            // can resolve to the same file on a directory classpath, where the
+            // headers below, keyed on the name, would not be set for it.
+            if (!isBundleResourceName(resourceName)) {
+                chain.doFilter(request, response);
+                return;
+            }
             var resourcePath = RESOURCE_BASE + resourceName;
 
             java.io.InputStream resource = Thread.currentThread().getContextClassLoader()
