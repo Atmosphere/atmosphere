@@ -74,7 +74,7 @@ public final class AtmosphereMetrics {
     private static final String INSTALLED_KEY = AtmosphereMetrics.class.getName() + ".installed";
 
     private final MeterRegistry registry;
-    private final AtomicInteger activeConnections = new AtomicInteger();
+    private final ConcurrentHashMap<String, AtomicInteger> memberships = new ConcurrentHashMap<>();
     private final AtomicInteger activeBroadcasters = new AtomicInteger();
 
     private final Counter totalConnections;
@@ -87,7 +87,7 @@ public final class AtmosphereMetrics {
     private AtmosphereMetrics(MeterRegistry registry) {
         this.registry = registry;
 
-        Gauge.builder("atmosphere.connections.active", activeConnections, AtomicInteger::get)
+        Gauge.builder("atmosphere.connections.active", memberships, ConcurrentHashMap::size)
                 .description("Active Atmosphere connections")
                 .register(registry);
 
@@ -265,8 +265,14 @@ public final class AtmosphereMetrics {
 
         @Override
         public void onAddAtmosphereResource(Broadcaster b, AtmosphereResource r) {
-            activeConnections.incrementAndGet();
-            totalConnections.increment();
+            memberships.compute(r.uuid(), (k, v) -> {
+                if (v == null) {
+                    totalConnections.increment();
+                    return new AtomicInteger(1);
+                }
+                v.incrementAndGet();
+                return v;
+            });
 
             // The one instance: a resource that joins several broadcasters keeps one
             // listener (addEventListener ignores a listener already added), so its
@@ -276,7 +282,7 @@ public final class AtmosphereMetrics {
 
         @Override
         public void onRemoveAtmosphereResource(Broadcaster b, AtmosphereResource r) {
-            activeConnections.decrementAndGet();
+            memberships.computeIfPresent(r.uuid(), (k, v) -> v.decrementAndGet() <= 0 ? null : v);
         }
 
         @Override
@@ -307,6 +313,8 @@ public final class AtmosphereMetrics {
         @Override
         public void onDisconnect(AtmosphereResourceEvent event) {
             disconnects.increment();
+            // membership map is cleared so a late per-broadcaster remove is a no-op
+            memberships.remove(event.getResource().uuid());
         }
     }
 
