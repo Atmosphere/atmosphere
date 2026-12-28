@@ -214,4 +214,18 @@ class UUIDBroadcasterCacheTest {
         // Same message id won't be added again — totalSize stays 1
         assertEquals(1, cache.totalSize());
     }
+
+    @Test
+    void forgetDropsWhatIsKeptForOneClientOnly() {
+        cache.cacheCandidate("b1", "gone");
+        cache.cacheCandidate("b1", "other");
+        cache.addToCache("b1", BroadcasterCache.NULL, new BroadcastMessage("before"));
+
+        cache.forget("b1", "gone");
+        cache.addToCache("b1", BroadcasterCache.NULL, new BroadcastMessage("after"));
+
+        assertTrue(cache.retrieveFromCache("b1", "gone").isEmpty(),
+                "neither what was kept nor what is broadcast after is the forgotten client's");
+        assertEquals(List.of("before", "after"), cache.retrieveFromCache("b1", "other"));
+    }
 }

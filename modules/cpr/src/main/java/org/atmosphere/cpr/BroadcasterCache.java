@@ -135,6 +135,23 @@ public interface BroadcasterCache extends AtmosphereConfigAware {
     BroadcasterCache cacheCandidate(String broadcasterId, String uuid);
 
     /**
+     * Forget everything kept for one {@link org.atmosphere.cpr.AtmosphereResource#uuid()}: the messages it
+     * missed, and that messages are to be cached for it. Called before a client that is not the one the messages
+     * were kept for connects under the same uuid, so {@link #retrieveFromCache(String, String)} gives it none of
+     * them. What is kept for other clients is untouched.
+     *
+     * <p>The default does nothing: a cache that keeps messages by uuid and does not override it hands them to
+     * whoever connects under the uuid next.</p>
+     *
+     * @param broadcasterId The {@link org.atmosphere.cpr.Broadcaster#getID()}
+     * @param uuid          an {@link org.atmosphere.cpr.AtmosphereResource#uuid()}
+     * @return this
+     */
+    default BroadcasterCache forget(String broadcasterId, String uuid) {
+        return this;
+    }
+
+    /**
      * Add a {@link BroadcasterCacheInspector} that will be invoked before a message gets added to the cache.
      *
      * @param interceptor an instance of {@link BroadcasterCacheInspector}

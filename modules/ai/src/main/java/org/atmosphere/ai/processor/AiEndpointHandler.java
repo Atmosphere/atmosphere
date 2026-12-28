@@ -896,6 +896,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                             closing -> sameIdentity(owner, closing));
         }
         assignPerPathBroadcaster(resource);
+        forgetCacheOfAnotherIdentity(resource, owner);
         registerBroadcastFilters(resource.getBroadcaster());
         registerCacheInspector(resource.getBroadcaster());
         if (broadcastReply) {
@@ -983,6 +984,58 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 && resource.isSuspended() && LongPollingReplies.hasParked(resource.uuid(),
                         parkedOwner -> sameIdentity(parkedOwner, resource.getRequest()))) {
             resource.resume();
+        }
+    }
+
+    /** Bound on {@link #cacheHolders}. */
+    static final int MAX_CACHE_HOLDERS = 100_000;
+
+    /**
+     * What a broadcaster's cache keeps under a tracking id: one entry per
+     * broadcaster and id, a client being in several rooms of a templated path.
+     */
+    private record CacheSlot(String broadcasterId, String uuid) {
+    }
+
+    /** Whose connection was last opened in a {@link CacheSlot}: {@code identity} is {@code null} for nobody's. */
+    private record CacheHolder(Object identity) {
+    }
+
+    /**
+     * Whose the frames a broadcaster's cache keeps under a tracking id are.
+     * The id is free as soon as its owner left, while the cache keeps the
+     * room's frames under it for its own idle time, so this outlives the
+     * owner's claim. Kept until {@link #MAX_CACHE_HOLDERS} more recent ones
+     * push it out, however long the cache retains; an entry pushed out makes
+     * the next connection start with nothing cached.
+     */
+    private final Map<CacheSlot, CacheHolder> cacheHolders = new java.util.LinkedHashMap<>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<CacheSlot, CacheHolder> eldest) {
+            return size() > MAX_CACHE_HOLDERS;
+        }
+    };
+
+    /**
+     * Before {@code resource} joins its broadcaster, which writes it what the
+     * cache kept for its tracking id: drop that unless the last connection
+     * opened there under the id was of the same identity. Nobody's connections
+     * count as one another's, the id being their only credential.
+     */
+    private void forgetCacheOfAnotherIdentity(AtmosphereResource resource, Object identity) {
+        var broadcaster = resource.getBroadcaster();
+        var cache = broadcaster.getBroadcasterConfig().getBroadcasterCache();
+        if (cache == null || cache.getClass().equals(org.atmosphere.cpr.BroadcasterCache.DEFAULT.getClass())) {
+            return;
+        }
+        CacheHolder previous;
+        synchronized (cacheHolders) {
+            previous = cacheHolders.put(new CacheSlot(broadcaster.getID(), resource.uuid()),
+                    new CacheHolder(identity));
+        }
+        if (previous == null || identity == UNRESOLVED_IDENTITY
+                || !java.util.Objects.equals(previous.identity(), identity)) {
+            cache.forget(broadcaster.getID(), resource.uuid());
         }
     }
 
@@ -4084,6 +4137,9 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         }
         liveConnections.clear();
         trackingIdOwners.clear();
+        synchronized (cacheHolders) {
+            cacheHolders.clear();
+        }
         var deployedIn = durableConfig;
         if (deployedIn != null) {
             org.atmosphere.ai.resume.DurableRuns.of(deployedIn).removeEndpoint(pathTemplate, runtime);

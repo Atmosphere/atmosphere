@@ -1357,6 +1357,47 @@ class AiEndpointHandlerReattachGraceTest {
         }
     }
 
+    /**
+     * What the room's cache keeps under a tracking id is that of the last
+     * connection opened there under it: written to the next one of the same
+     * identity, nobody's included, and dropped for one of another.
+     */
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource(value = {
+            "alice, alice, true", "alice, bob, false", "alice, NOBODY, false",
+            "NOBODY, NOBODY, true", "NOBODY, alice, false"}, nullValues = "NOBODY")
+    void theRoomsCacheIsReplayedToTheSameIdentityOnly(String before, String after, boolean replayed)
+            throws Exception {
+        var cache = new org.atmosphere.cache.UUIDBroadcasterCache();
+        cache.configure(config);
+        room.getBroadcasterConfig().setBroadcasterCache(cache);
+        newHandler(new HeldRuntime(), null);
+        var id = java.util.UUID.randomUUID().toString();
+        var first = connectionOf(before, id);
+        handler.onRequest(first);
+        assertTrue(first.isSuspended(), "the first connection is suspended");
+        room.removeAtmosphereResource(first);
+        handler.onStateChange(leaving(first));
+        // As for a member whose connection was lost.
+        cache.cacheCandidate(room.getID(), id);
+        cache.addToCache(room.getID(), org.atmosphere.cpr.BroadcasterCache.NULL,
+                new org.atmosphere.cache.BroadcastMessage("missed"));
+        assertEquals(1, cache.messages().get(id).size(), "the cache keeps the frame under the id");
+
+        var written = new CopyOnWriteArrayList<Object>();
+        var second = connectionOf(after, id);
+        room.addBroadcasterListener(new org.atmosphere.cpr.BroadcasterListenerAdapter() {
+            @Override
+            public void onDelivered(Broadcaster b, AtmosphereResource r, Object message) {
+                written.add(message);
+            }
+        });
+        handler.onRequest(second);
+        assertTrue(second.isSuspended(), "the id is free: the second connection is suspended");
+
+        assertEquals(replayed ? List.of("missed") : List.of(), written);
+    }
+
     private AiEndpointHandler otherEndpoint() throws Exception {
         return new AiEndpointHandler(new HeldEndpoint(),
                 HeldEndpoint.class.getDeclaredMethod("onPrompt", String.class, StreamingSession.class),

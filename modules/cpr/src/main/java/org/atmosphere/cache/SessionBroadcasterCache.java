@@ -17,6 +17,7 @@
 package org.atmosphere.cache;
 
 import org.atmosphere.cpr.AtmosphereResource;
+import org.atmosphere.cpr.BroadcasterCache;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -98,5 +99,21 @@ public class SessionBroadcasterCache extends AbstractBroadcasterCache {
             logger.warn("The Session has been invalidated. Unable to retrieve cached messages");
             return List.of();
         }
+    }
+
+    /**
+     * What a client missed is told by a time kept in its {@code HttpSession}, not by its uuid: that time is
+     * dropped from the session of the connection now open under {@code uuid}, which may have been another
+     * identity's before it. The messages stay for the other sessions.
+     */
+    @Override
+    public BroadcasterCache forget(String broadcasterId, String uuid) {
+        try {
+            config.resourcesFactory().findResource(uuid).map(r -> r.session(false))
+                    .ifPresent(session -> session.removeAttribute(broadcasterId));
+        } catch (IllegalStateException ex) {
+            logger.trace("The Session has been invalidated. Nothing kept in it", ex);
+        }
+        return this;
     }
 }

@@ -399,6 +399,19 @@ public class UUIDBroadcasterCache implements BroadcasterCache {
     }
 
     @Override
+    public BroadcasterCache forget(String broadcasterId, String uuid) {
+        // Exclusive with addMessage, which starts a queue only for an active client.
+        readWriteLock.writeLock().lock();
+        try {
+            activeClients.remove(uuid);
+            messages.remove(uuid);
+        } finally {
+            readWriteLock.writeLock().unlock();
+        }
+        return this;
+    }
+
+    @Override
     public String toString() {
         return this.getClass().getName();
     }

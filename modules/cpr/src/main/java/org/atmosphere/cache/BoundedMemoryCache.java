@@ -204,6 +204,19 @@ public class BoundedMemoryCache implements BroadcasterCache {
     }
 
     @Override
+    public BroadcasterCache forget(String broadcasterId, String uuid) {
+        lock.writeLock().lock();
+        try {
+            clientPending.remove(uuid);
+            // The exclusion was the client's that is forgotten.
+            excluded.remove(uuid);
+        } finally {
+            lock.writeLock().unlock();
+        }
+        return this;
+    }
+
+    @Override
     public BroadcasterCache inspector(BroadcasterCacheInspector interceptor) {
         inspectors.add(interceptor);
         return this;

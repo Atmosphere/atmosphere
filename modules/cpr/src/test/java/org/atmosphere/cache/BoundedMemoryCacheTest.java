@@ -188,4 +188,31 @@ class BoundedMemoryCacheTest {
         var second = cache.retrieveFromCache("b1", "client-1");
         assertTrue(second.isEmpty());
     }
+
+    @Test
+    void forgetDropsWhatIsKeptForOneClientOnly() {
+        cache.cacheCandidate("b1", "gone");
+        cache.cacheCandidate("b1", "other");
+        cache.addToCache("b1", "sender", new BroadcastMessage("before"));
+
+        cache.forget("b1", "gone");
+        cache.addToCache("b1", "sender", new BroadcastMessage("after"));
+
+        assertTrue(cache.retrieveFromCache("b1", "gone").isEmpty(),
+                "neither what was kept nor what is broadcast after is the forgotten client's");
+        assertEquals(List.of("before", "after"), cache.retrieveFromCache("b1", "other"));
+    }
+
+    @Test
+    void forgetEndsTheExclusionOfTheClientBefore() {
+        var resource = mock(AtmosphereResource.class);
+        when(resource.uuid()).thenReturn("client-1");
+        cache.excludeFromCache("b1", resource);
+
+        cache.forget("b1", "client-1");
+        cache.cacheCandidate("b1", "client-1");
+        cache.addToCache("b1", "sender", new BroadcastMessage("msg"));
+
+        assertEquals(List.of("msg"), cache.retrieveFromCache("b1", "client-1"));
+    }
 }
