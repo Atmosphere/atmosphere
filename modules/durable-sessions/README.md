@@ -36,6 +36,13 @@ the session, and forgets it when the application closes the subscription
 (`Subscription.close()`) or calls `clearSessionToken(url)`; a reconnect, a reload and
 `Subscription.abandon()` of a connection that already failed keep it.
 
+A request that names the tracking id (`X-Atmosphere-tracking-id`) of a live connection
+without sending the token keeps that connection's session: a long-polling client may
+poll before it has read the token. When the connection was authenticated (by the
+container or `AuthInterceptor`) only a request authenticated as the same principal does;
+any other gets a session of its own. With no principal on the connection, the tracking id
+alone is enough.
+
 A client that leaves on purpose also ends the session on the server: a WebSocket closed
 with `1000`, or an HTTP transport's close message without the going-away reason (what
 `Subscription.close()` sends), removes the stored session, so its token no longer

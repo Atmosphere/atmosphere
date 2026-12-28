@@ -25,11 +25,13 @@ import org.atmosphere.cpr.AtmosphereResourceEventListener;
 import org.atmosphere.cpr.AtmosphereResponse;
 import org.atmosphere.cpr.Broadcaster;
 import org.atmosphere.cpr.BroadcasterFactory;
+import org.atmosphere.cpr.FrameworkConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.security.Principal;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
@@ -41,6 +43,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -269,6 +272,74 @@ class DurableSessionBookkeepingTest {
         var other = request("tracking-2", null);
         interceptor.inspect(other);
         assertEquals(2, store.tokens.size());
+    }
+
+    /**
+     * The tracking id is the client's to choose. Somebody else's request naming
+     * it without the token must not hold the connection's session: leaving would
+     * remove it, and going would save another connection's state in it.
+     */
+    @Test
+    void anotherPrincipalLeavingWithoutTheTokenDoesNotEndTheConnectionsSession() {
+        var alicePoll = authenticated(request("tracking-1", null), "alice");
+        interceptor.inspect(alicePoll);
+        var token = tokenSentTo(alicePoll);
+        saveListener(alicePoll).onSuspend(eventFor(alicePoll));
+
+        var leaving = authenticated(request("tracking-1", null), "bob");
+        interceptor.inspect(leaving);
+        saveListener(leaving).onSuspend(eventFor(leaving));
+        var left = eventFor(leaving);
+        when(left.isClosedByClient()).thenReturn(true);
+        saveListener(leaving).onClose(left);
+        assertTrue(store.restore(token).isPresent(), "bob leaving must not end alice's session");
+    }
+
+    @Test
+    void anAnonymousRequestWithoutTheTokenDoesNotSaveItsStateInAnAuthenticatedConnectionsSession() {
+        var alicePoll = authenticated(request("tracking-1", null), "alice");
+        interceptor.inspect(alicePoll);
+        var token = tokenSentTo(alicePoll);
+        saveListener(alicePoll).onSuspend(eventFor(alicePoll));
+
+        var going = request("tracking-1", null);
+        interceptor.inspect(going);
+        saveListener(going).onSuspend(eventFor(going));
+        var bobs = broadcaster("/bob");
+        when(going.broadcasters()).thenReturn(List.of(bobs));
+        saveListener(going).onDisconnect(eventFor(going));
+        assertEquals(Set.of(), store.restore(token).orElseThrow().broadcasters(),
+                "an anonymous request must not save its state in alice's session");
+
+        // Her own next poll without the token still keeps it.
+        var next = authenticated(request("tracking-1", null), "alice");
+        interceptor.inspect(next);
+        verify(next.getResponse(), never())
+                .setHeader(eq(DurableSessionInterceptor.SESSION_TOKEN_RESPONSE_HEADER), anyString());
+        saveListener(next).onSuspend(eventFor(next));
+        var chat = broadcaster("/chat");
+        when(next.broadcasters()).thenReturn(List.of(chat));
+        saveListener(next).onDisconnect(eventFor(next));
+        assertEquals(Set.of("/chat"), store.restore(token).orElseThrow().broadcasters());
+    }
+
+    @Test
+    void aRequestWhosePrincipalCannotBeReadDoesNotGetTheConnectionsSession() {
+        var poll = authenticated(request("tracking-1", null), "alice");
+        interceptor.inspect(poll);
+        var token = tokenSentTo(poll);
+
+        var recycled = request("tracking-1", null);
+        when(recycled.getRequest().getUserPrincipal()).thenThrow(new IllegalStateException("recycled"));
+        interceptor.inspect(recycled);
+
+        assertNotEquals(token, tokenSentTo(recycled));
+    }
+
+    private static AtmosphereResource authenticated(AtmosphereResource resource, String name) {
+        Principal principal = () -> name;
+        when(resource.getRequest().getAttribute(FrameworkConfig.AUTH_PRINCIPAL)).thenReturn(principal);
+        return resource;
     }
 
     @Test

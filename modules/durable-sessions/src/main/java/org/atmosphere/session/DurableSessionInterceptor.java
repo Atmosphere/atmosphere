@@ -29,6 +29,7 @@ import org.atmosphere.cpr.FrameworkConfig;
 import org.atmosphere.interceptor.AllowInterceptor;
 import org.atmosphere.interceptor.InvokationOrder;
 import org.atmosphere.room.RoomManager;
+import org.atmosphere.util.Utils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -137,7 +138,10 @@ public class DurableSessionInterceptor extends AtmosphereInterceptorAdapter {
      * the runtime closes it, but leaves the entry to the poll that replaced it. The
      * entry's session is fixed until the connection ends: a request presenting
      * another token for a live connection gets that session for itself, and cannot
-     * make the connection's later requests feed it.</p>
+     * make the connection's later requests feed it. The entry also names who the
+     * connection was authenticated as: a request without the token is one of the
+     * connection's only when nobody was, or when it is authenticated as the same
+     * principal.</p>
      *
      * <p>Bounded by the live connections: an entry goes when its connection's state
      * is saved on disconnect, and {@link #sweep()} drops the entries of connections
@@ -240,6 +244,9 @@ public class DurableSessionInterceptor extends AtmosphereInterceptorAdapter {
             return Action.CONTINUE;
         }
 
+        // Read once, here: what is authenticated later in the chain is not seen for
+        // the connection's first request, so it must not be for the next ones.
+        var owner = ownerOf(r);
         if (token == null) {
             // A request of a live connection that did not send the token: a
             // long-polling client polling before it read the token, or a client
@@ -248,15 +255,17 @@ public class DurableSessionInterceptor extends AtmosphereInterceptorAdapter {
             // trusts to name the connection, so this path only goes as far as
             // that trust does: it neither sends the token back nor restores the
             // session's rooms and broadcasters, both of which need the token.
+            // An authenticated connection's session is kept for its own principal
+            // only: anyone may name a tracking id.
             var known = connections.get(r.uuid());
-            if (known != null) {
+            if (known != null && (known.owner() == null || known.owner().equals(owner))) {
                 try {
                     store.touch(known.token());
                 } catch (Exception e) {
                     logger.warn("Failed to touch durable session {}", known.token(), e);
                 }
                 logger.trace("Request of resource {} keeps durable session {}", r.uuid(), known.token());
-                registerSaveOnDisconnect(r, known.token(), null);
+                registerSaveOnDisconnect(r, known.token(), owner, null);
                 return Action.CONTINUE;
             }
         } else {
@@ -276,7 +285,7 @@ public class DurableSessionInterceptor extends AtmosphereInterceptorAdapter {
                     // session's broadcasters and rooms: a save then would
                     // overwrite the stored session with that empty state.
                     var restorePending = new AtomicBoolean(true);
-                    registerSaveOnDisconnect(r, token, restorePending);
+                    registerSaveOnDisconnect(r, token, owner, restorePending);
                     // Re-join once the resource is suspended: a broadcaster adds
                     // a resource that is not suspended yet, but warns that
                     // messages its cache holds may then be delivered unexpectedly.
@@ -304,11 +313,24 @@ public class DurableSessionInterceptor extends AtmosphereInterceptorAdapter {
 
         logger.debug("Created new durable session {} for resource {}", newToken, r.uuid());
 
-        registerSaveOnDisconnect(r, newToken, null);
+        registerSaveOnDisconnect(r, newToken, owner, null);
         if (inbandToken(r)) {
             r.addEventListener(new OnSuspendOnce(r, null, newToken, null));
         }
         return Action.CONTINUE;
+    }
+
+    /**
+     * The principal the request is authenticated as, {@code null} for nobody. One
+     * that cannot be read is a name of its own, which no other request has.
+     */
+    private static String ownerOf(AtmosphereResource r) {
+        try {
+            return Utils.principalName(r.getRequest());
+        } catch (RuntimeException e) {
+            logger.debug("Could not read the principal of resource {}", r.uuid(), e);
+            return "unreadable-" + UUID.randomUUID();
+        }
     }
 
     /**
@@ -444,11 +466,14 @@ public class DurableSessionInterceptor extends AtmosphereInterceptorAdapter {
      * Save the current session state when the resource disconnects,
      * so it can be restored on reconnect.
      *
+     * @param owner          the principal the request is authenticated as, or
+     *                       {@code null} for nobody
      * @param restorePending set while a restored session has not re-joined its
      *                       broadcasters and rooms on {@code r} yet (no save
      *                       then), or {@code null} when there is nothing to restore
      */
-    private void registerSaveOnDisconnect(AtmosphereResource r, String token, AtomicBoolean restorePending) {
+    private void registerSaveOnDisconnect(AtmosphereResource r, String token, String owner,
+                                          AtomicBoolean restorePending) {
         var registration = registrations.incrementAndGet();
         var now = System.nanoTime();
         // A connection without an entry is held by this resource. Otherwise the
@@ -456,7 +481,7 @@ public class DurableSessionInterceptor extends AtmosphereInterceptorAdapter {
         // request presenting another session's token never takes it over.
         connections.compute(r.uuid(), (uuid, connection) -> {
             if (connection == null) {
-                return new Connection(token, registration, now, restorePending);
+                return new Connection(token, owner, registration, now, restorePending);
             }
             if (connection.token().equals(token)) {
                 return connection.seen(now);
@@ -465,7 +490,7 @@ public class DurableSessionInterceptor extends AtmosphereInterceptorAdapter {
                     uuid, token);
             return connection;
         });
-        r.addEventListener(new SaveOnDisconnect(token, registration, restorePending));
+        r.addEventListener(new SaveOnDisconnect(token, owner, registration, restorePending));
     }
 
     /**
@@ -489,6 +514,7 @@ public class DurableSessionInterceptor extends AtmosphereInterceptorAdapter {
             implements AllowInterceptor {
 
         private final String token;
+        private final String owner;
         private final long registration;
         /** Set until a restored session re-joined on this resource, or {@code null}. */
         private final AtomicBoolean restorePending;
@@ -497,8 +523,9 @@ public class DurableSessionInterceptor extends AtmosphereInterceptorAdapter {
         /** Saves once when this resource goes after a newer one took the connection over. */
         private final AtomicBoolean savedReplaced = new AtomicBoolean();
 
-        SaveOnDisconnect(String token, long registration, AtomicBoolean restorePending) {
+        SaveOnDisconnect(String token, String owner, long registration, AtomicBoolean restorePending) {
             this.token = token;
+            this.owner = owner;
             this.registration = registration;
             this.restorePending = restorePending;
         }
@@ -517,7 +544,7 @@ public class DurableSessionInterceptor extends AtmosphereInterceptorAdapter {
             connections.compute(event.getResource().uuid(), (uuid, connection) -> {
                 if (connection == null || connection.token().equals(token)) {
                     held = true;
-                    return new Connection(token, registration, System.nanoTime(), restorePending);
+                    return new Connection(token, owner, registration, System.nanoTime(), restorePending);
                 }
                 return connection;
             });
@@ -739,13 +766,15 @@ public class DurableSessionInterceptor extends AtmosphereInterceptorAdapter {
     }
 
     /**
-     * The session a live connection uses, the registration of the resource that
-     * holds the connection, and when a request of the connection was last seen.
+     * The session a live connection uses, the principal it was authenticated as
+     * ({@code null} for nobody), the registration of the resource that holds the
+     * connection, and when a request of the connection was last seen.
      */
-    private record Connection(String token, long registration, long seenNanos, AtomicBoolean restorePendingFlag) {
+    private record Connection(String token, String owner, long registration, long seenNanos,
+                              AtomicBoolean restorePendingFlag) {
 
         Connection seen(long nanos) {
-            return new Connection(token, registration, nanos, restorePendingFlag);
+            return new Connection(token, owner, registration, nanos, restorePendingFlag);
         }
 
         /** Whether the holding resource has not re-joined its restored session yet. */
