@@ -70,7 +70,7 @@ public class KafkaResourceLifecycleTest {
 
         // Set up consumer to return empty records, then throw WakeupException when shutting down
         when(mockConsumer.poll(any(Duration.class)))
-                .thenReturn(new ConsumerRecords<>(java.util.Collections.emptyMap()))
+                .thenReturn(new ConsumerRecords<>(java.util.Map.of(), java.util.Map.of()))
                 .thenThrow(new WakeupException());
 
         factory.configure(MockableKafkaBroadcaster.class, "NEVER", config);
@@ -95,7 +95,7 @@ public class KafkaResourceLifecycleTest {
         var mockConsumer = mock(KafkaConsumer.class);
 
         when(mockConsumer.poll(any(Duration.class)))
-                .thenReturn(new ConsumerRecords<>(java.util.Collections.emptyMap()))
+                .thenReturn(new ConsumerRecords<>(java.util.Map.of(), java.util.Map.of()))
                 .thenThrow(new WakeupException());
 
         doThrow(new RuntimeException("Consumer close failed")).when(mockConsumer).close();
@@ -122,7 +122,7 @@ public class KafkaResourceLifecycleTest {
         var mockConsumer = mock(KafkaConsumer.class);
 
         when(mockConsumer.poll(any(Duration.class)))
-                .thenReturn(new ConsumerRecords<>(java.util.Collections.emptyMap()))
+                .thenReturn(new ConsumerRecords<>(java.util.Map.of(), java.util.Map.of()))
                 .thenThrow(new WakeupException());
 
         doThrow(new RuntimeException("Producer close failed")).when(mockProducer).close(any(Duration.class));
@@ -146,7 +146,7 @@ public class KafkaResourceLifecycleTest {
         var mockConsumer = mock(KafkaConsumer.class);
 
         when(mockConsumer.poll(any(Duration.class)))
-                .thenReturn(new ConsumerRecords<>(java.util.Collections.emptyMap()))
+                .thenReturn(new ConsumerRecords<>(java.util.Map.of(), java.util.Map.of()))
                 .thenThrow(new WakeupException());
 
         factory.configure(MockableKafkaBroadcaster.class, "NEVER", config);
@@ -178,7 +178,7 @@ public class KafkaResourceLifecycleTest {
         var mockConsumer = mock(KafkaConsumer.class);
 
         when(mockConsumer.poll(any(Duration.class)))
-                .thenReturn(new ConsumerRecords<>(java.util.Collections.emptyMap()))
+                .thenReturn(new ConsumerRecords<>(java.util.Map.of(), java.util.Map.of()))
                 .thenThrow(new WakeupException());
 
         when(mockProducer.send(any())).thenThrow(new RuntimeException("Kafka unavailable"));
@@ -204,7 +204,7 @@ public class KafkaResourceLifecycleTest {
         var mockConsumer = mock(KafkaConsumer.class);
 
         when(mockConsumer.poll(any(Duration.class)))
-                .thenReturn(new ConsumerRecords<>(java.util.Collections.emptyMap()))
+                .thenReturn(new ConsumerRecords<>(java.util.Map.of(), java.util.Map.of()))
                 .thenThrow(new WakeupException());
 
         factory.configure(MockableKafkaBroadcaster.class, "NEVER", config);
@@ -234,7 +234,7 @@ public class KafkaResourceLifecycleTest {
         var mockConsumer = mock(KafkaConsumer.class);
 
         when(mockConsumer.poll(any(Duration.class)))
-                .thenReturn(new ConsumerRecords<>(java.util.Collections.emptyMap()))
+                .thenReturn(new ConsumerRecords<>(java.util.Map.of(), java.util.Map.of()))
                 .thenThrow(new WakeupException());
 
         factory.configure(MockableKafkaBroadcaster.class, "NEVER", config);
@@ -258,7 +258,7 @@ public class KafkaResourceLifecycleTest {
         var mockConsumer = mock(KafkaConsumer.class);
 
         when(mockConsumer.poll(any(Duration.class)))
-                .thenReturn(new ConsumerRecords<>(java.util.Collections.emptyMap()))
+                .thenReturn(new ConsumerRecords<>(java.util.Map.of(), java.util.Map.of()))
                 .thenThrow(new WakeupException());
 
         factory.configure(MockableKafkaBroadcaster.class, "NEVER", config);

@@ -36,7 +36,7 @@ class KafkaAuditSinkTest {
 
     @Test
     void writeSerializesEntryAsJsonAndPublishes() {
-        var producer = new MockProducer<>(true, new StringSerializer(), new StringSerializer());
+        var producer = new MockProducer<>(true, null, new StringSerializer(), new StringSerializer());
         var sink = new KafkaAuditSink(producer, "governance.audit");
 
         var entry = new AuditEntry(
@@ -70,7 +70,7 @@ class KafkaAuditSinkTest {
 
     @Test
     void externallyOwnedProducerIsNotClosedByClose() {
-        var producer = new MockProducer<>(true, new StringSerializer(), new StringSerializer());
+        var producer = new MockProducer<>(true, null, new StringSerializer(), new StringSerializer());
         var sink = new KafkaAuditSink(producer, "governance.audit");
         sink.close();
         // If sink owned the producer, close() would have closed it too; a
@@ -83,7 +83,7 @@ class KafkaAuditSinkTest {
 
     @Test
     void blankTopicRejected() {
-        var producer = new MockProducer<>(true, new StringSerializer(), new StringSerializer());
+        var producer = new MockProducer<>(true, null, new StringSerializer(), new StringSerializer());
         assertThrows(IllegalArgumentException.class,
                 () -> new KafkaAuditSink(producer, ""));
     }
@@ -97,7 +97,7 @@ class KafkaAuditSinkTest {
 
     @Test
     void jsonEscapesSpecialCharacters() {
-        var producer = new MockProducer<>(true, new StringSerializer(), new StringSerializer());
+        var producer = new MockProducer<>(true, null, new StringSerializer(), new StringSerializer());
         var sink = new KafkaAuditSink(producer, "governance.audit");
 
         var entry = new AuditEntry(

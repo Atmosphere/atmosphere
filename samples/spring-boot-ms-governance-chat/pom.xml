@@ -21,11 +21,12 @@
         <netty.version>4.2.17.Final</netty.version>
         <maven.deploy.skip>true</maven.deploy.skip>
         <atmosphere.starter>atmosphere-spring-boot-starter</atmosphere.starter>
-        <!-- kafka-clients pinned to match the apache/kafka:3.8.1 broker image and
-             the version atmosphere-ai-audit-kafka is compiled against, so the
-             Testcontainers audit-sink delivery test's producer/consumer/admin all
-             align rather than inheriting Spring Boot's 4.x kafka-clients line. -->
-        <kafka.version>3.9.2</kafka.version>
+        <!-- kafka-clients pinned to the version atmosphere-ai-audit-kafka is
+             compiled against, so the Testcontainers audit-sink delivery test's
+             producer/consumer/admin all align. >= 4.2.2 closes
+             GHSA-ppj6-m59w-vr92 and GHSA-7xcv-9qfj-9q57; the 4.x clients still
+             talk to the test's apache/kafka:3.8.1 broker. -->
+        <kafka.version>4.4.0</kafka.version>
     </properties>
 
     <dependencyManagement>

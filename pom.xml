@@ -1355,7 +1355,7 @@
                 <artifactId>commons-compress</artifactId>
                 <version>1.27.1</version>
             </dependency>
-            <!-- Force lz4-java to 1.11.4 (kafka-clients 3.9.2 ships 1.10.1 at
+            <!-- Force lz4-java to 1.11.4 (kafka-clients 4.4.0 ships 1.11.2 at
                  runtime scope; <= 1.11.0 is GHSA-xx22-p4ch-683r, <= 1.11.1 is
                  GHSA-4v53-57pg-c464 / GHSA-6cx8-rjf8-pr8g, <= 1.11.3 is
                  GHSA-mcr4-qmvw-px4g / GHSA-gm45-99xc-r7wv / GHSA-343h-94h5-c4wr).
