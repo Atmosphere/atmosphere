@@ -130,6 +130,227 @@ public class AtmosphereAutoConfiguration implements EnvironmentAware {
         return new AtmosphereLifecycle(framework, applicationContext);
     }
 
+    /**
+     * Serves the built-in AI console static assets from
+     * {@code META-INF/resources/atmosphere/console/} before the Atmosphere
+     * servlet (mapped to {@code /atmosphere/*}), or Spring's static resource
+     * handler when {@code atmosphere.servlet-path} moves it, can answer for
+     * them. Registered in the base auto-configuration, as on Spring Boot 4: the
+     * console ships in this jar with or without {@code atmosphere-ai}.
+     */
+    @Bean
+    @ConditionalOnMissingBean(name = "atmosphereConsoleFilter")
+    org.springframework.boot.web.servlet.FilterRegistrationBean<jakarta.servlet.Filter> atmosphereConsoleFilter() {
+        var registration = new org.springframework.boot.web.servlet.FilterRegistrationBean<jakarta.servlet.Filter>(
+                new ConsoleResourceFilter());
+        registration.addUrlPatterns("/atmosphere/console/*");
+        registration.setOrder(0);
+        return registration;
+    }
+
+    /**
+     * Serves built-in console static assets from {@code META-INF/resources/atmosphere/console/}
+     * before the Atmosphere servlet (mapped to {@code /atmosphere/*}) can intercept them.
+     */
+    static class ConsoleResourceFilter implements jakarta.servlet.Filter {
+
+        private static final String CONSOLE_PREFIX = "/atmosphere/console";
+        private static final String RESOURCE_BASE = "META-INF/resources/atmosphere/console/";
+
+        /**
+         * Whether {@code name} is the plain name of a bundle file: segments
+         * separated by one {@code /}, none of them empty, {@code .} or
+         * {@code ..}, and no {@code ;}, {@code %} or backslash anywhere.
+         */
+        static boolean isBundleResourceName(String name) {
+            if (name == null || name.isEmpty() || name.indexOf(';') >= 0
+                    || name.indexOf('%') >= 0 || name.indexOf('\\') >= 0) {
+                return false;
+            }
+            for (var segment : name.split("/", -1)) {
+                if (segment.isEmpty() || segment.equals(".") || segment.equals("..")) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        @Override
+        public void doFilter(jakarta.servlet.ServletRequest request,
+                             jakarta.servlet.ServletResponse response,
+                             jakarta.servlet.FilterChain chain)
+                throws java.io.IOException, jakarta.servlet.ServletException {
+            var httpReq = (jakarta.servlet.http.HttpServletRequest) request;
+            var httpRes = (jakarta.servlet.http.HttpServletResponse) response;
+            var path = httpReq.getRequestURI();
+            var contextPath = httpReq.getContextPath();
+            if (contextPath != null && path.startsWith(contextPath)) {
+                path = path.substring(contextPath.length());
+            }
+
+            // The container matches this filter's mapping on the decoded path,
+            // so a request that is here without the prefix spells it another
+            // way ("/atmosphere/%63onsole/", "//atmosphere/console/").
+            if (!path.startsWith(CONSOLE_PREFIX)) {
+                httpRes.sendError(jakarta.servlet.http.HttpServletResponse.SC_NOT_FOUND);
+                return;
+            }
+
+            var relativePath = path.substring(CONSOLE_PREFIX.length());
+            if (relativePath.isEmpty() || relativePath.equals("/")) {
+                relativePath = "/index.html";
+            }
+
+            if (relativePath.contains("..")) {
+                httpRes.sendError(jakarta.servlet.http.HttpServletResponse.SC_BAD_REQUEST);
+                return;
+            }
+
+            var resourceName = relativePath.startsWith("/") ? relativePath.substring(1) : relativePath;
+            // Only the name a bundle file has is looked up. Another spelling of
+            // it ("//index.html", "./index.html", "index.html/", "index.html;x")
+            // can resolve to the same file on a directory classpath, where the
+            // headers below, keyed on the name, would not be set for it. Nor is
+            // it passed on: with the Atmosphere servlet mapped elsewhere
+            // (atmosphere.servlet-path), Spring's static resource handler is
+            // next, and it decodes the path and serves the raw shell.
+            if (!isBundleResourceName(resourceName)) {
+                httpRes.sendError(jakarta.servlet.http.HttpServletResponse.SC_NOT_FOUND);
+                return;
+            }
+            var resourcePath = RESOURCE_BASE + resourceName;
+
+            java.io.InputStream resource = Thread.currentThread().getContextClassLoader()
+                    .getResourceAsStream(resourcePath);
+            if (resource != null) {
+                try (resource) {
+                    var contentType = guessContentType(resourceName);
+                    httpRes.setContentType(contentType);
+                    // Baseline hardening on every console resource: block MIME
+                    // sniffing and suppress referrer leakage. Safe on the
+                    // cross-origin-framed sandbox.html and on static assets.
+                    httpRes.setHeader("X-Content-Type-Options", "nosniff");
+                    httpRes.setHeader("Referrer-Policy", "no-referrer");
+                    // The console SPA shell (index.html) carries no static <meta>
+                    // CSP: the MCP Apps sandbox frames a DISTINCT sibling origin
+                    // (localhost<->127.0.0.1) for isolation, and that origin is
+                    // only known at request time. A meta CSP can't express it, and
+                    // CSP combines by intersection so a runtime header can't loosen
+                    // a restrictive meta. So the full policy is emitted here, with
+                    // frame-src widened to the resolvable sandbox origins.
+                    //
+                    // NOT applied to sandbox.html: the sandbox proxy runs an inline
+                    // bootstrap <script> and builds its OWN inner-app CSP; its
+                    // isolation is the sandboxed opaque origin, so a script-src 'self'
+                    // header would break the proxy bridge.
+                    //
+                    // Decided by what is served, not by the name asked for: on a
+                    // file system that ignores case, "Index.html" is the shell too.
+                    // Every HTML response is hardened but the sandbox proxy's.
+                    if (contentType.startsWith("text/html") && !resourceName.equals("sandbox.html")) {
+                        // Per-request nonce -> nonce-based strict CSP (no
+                        // 'unsafe-inline'). The Vite build stamps a placeholder on
+                        // the meta/script/link tags; we mint a fresh 128-bit value
+                        // per response, substitute it into the served HTML, and
+                        // match it in the CSP header. index.html is served no-store
+                        // so a nonce is never reused; the hashed assets carry no
+                        // nonce and stay cacheable.
+                        var nonce = freshNonce();
+                        var html = new String(resource.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
+                                .replace(NONCE_PLACEHOLDER, nonce);
+                        httpRes.setHeader("Content-Security-Policy",
+                                buildConsoleCsp(httpReq.getScheme(), httpReq.getHeader("Host"), nonce));
+                        // Anti-clickjacking: the console is always the top frame (it
+                        // frames the sandbox; nothing frames it). frame-ancestors
+                        // 'none' in the CSP is the modern control; X-Frame-Options
+                        // DENY covers legacy browsers. Deliberately NOT set on
+                        // sandbox.html, which the MCP Apps proxy frames from a
+                        // distinct sibling origin (localhost<->127.0.0.1).
+                        httpRes.setHeader("X-Frame-Options", "DENY");
+                        httpRes.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+                        httpRes.getOutputStream().write(html.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    } else {
+                        resource.transferTo(httpRes.getOutputStream());
+                    }
+                }
+                return;
+            }
+
+            chain.doFilter(request, response);
+        }
+
+        /** The literal nonce sentinel the Vite build stamps onto meta/script/link tags. */
+        static final String NONCE_PLACEHOLDER = "__ATMO_CSP_NONCE__";
+        private static final java.security.SecureRandom NONCE_RNG = new java.security.SecureRandom();
+
+        /** A fresh, base64-encoded 128-bit CSP nonce for a single response. */
+        static String freshNonce() {
+            var b = new byte[16];
+            NONCE_RNG.nextBytes(b);
+            return java.util.Base64.getEncoder().encodeToString(b);
+        }
+
+        /**
+         * The console's nonce-based strict Content-Security-Policy. {@code script-src}
+         * and {@code style-src} carry the per-request {@code nonce}; {@code script-src}
+         * adds {@code 'strict-dynamic'} so the nonced Vite entry propagates trust to its
+         * hashed ES-module chunks (no {@code 'self'}, no {@code 'unsafe-inline'}).
+         * {@code frame-src} lists the resolvable MCP Apps sandbox origins: {@code 'self'}
+         * and the dev loopback sibling ({@code localhost}<->{@code 127.0.0.1}, same
+         * port/scheme). This starter has no {@code atmosphere.mcp-sandbox-origin} and no
+         * WebTransport server, so neither origin the Spring Boot 4 starter adds applies.
+         * Package-visible for unit testing.
+         */
+        static String buildConsoleCsp(String scheme, String host, String nonce) {
+            var frameSrc = new StringBuilder("'self'");
+            var sibling = siblingOrigin(scheme, host);
+            if (sibling != null) {
+                frameSrc.append(' ').append(sibling);
+            }
+            return "default-src 'self'; "
+                    + "script-src 'nonce-" + nonce + "' 'strict-dynamic'; "
+                    + "style-src 'self' 'nonce-" + nonce + "'; "
+                    + "img-src 'self' data:; font-src 'self' data:; "
+                    + "connect-src 'self' ws: wss:; "
+                    + "frame-src " + frameSrc + "; object-src 'none'; "
+                    + "base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+        }
+
+        /**
+         * The loopback sibling origin: when the page is served from
+         * {@code localhost} the sandbox is framed from {@code 127.0.0.1} (and
+         * vice versa), same scheme and port. Returns {@code null} when the host
+         * is neither loopback alias (no dev sibling to allow).
+         */
+        static String siblingOrigin(String scheme, String host) {
+            if (host == null || host.isBlank() || scheme == null || scheme.isBlank()) {
+                return null;
+            }
+            var colon = host.indexOf(':');
+            var name = colon >= 0 ? host.substring(0, colon) : host;
+            var port = colon >= 0 ? host.substring(colon) : "";
+            String siblingName;
+            if (name.equals("localhost")) {
+                siblingName = "127.0.0.1";
+            } else if (name.equals("127.0.0.1")) {
+                siblingName = "localhost";
+            } else {
+                return null;
+            }
+            return scheme + "://" + siblingName + port;
+        }
+
+        private String guessContentType(String path) {
+            if (path.endsWith(".html")) return "text/html; charset=utf-8";
+            if (path.endsWith(".js")) return "application/javascript; charset=utf-8";
+            if (path.endsWith(".css")) return "text/css; charset=utf-8";
+            if (path.endsWith(".svg")) return "image/svg+xml";
+            if (path.endsWith(".png")) return "image/png";
+            if (path.endsWith(".ico")) return "image/x-icon";
+            return "application/octet-stream";
+        }
+    }
+
     private Map<Class<? extends Annotation>, Set<Class<?>>> scanAnnotations(
             AtmosphereProperties properties) {
         ClassPathScanningCandidateComponentProvider scanner =
