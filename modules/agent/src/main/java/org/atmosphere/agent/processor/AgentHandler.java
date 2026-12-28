@@ -30,6 +30,7 @@ import org.atmosphere.cpr.AtmosphereResourceEventListenerAdapter;
 import org.atmosphere.cpr.AtmosphereResourceHeartbeatEventListener;
 import org.atmosphere.config.managed.Decoder;
 import org.atmosphere.config.managed.Encoder;
+import org.atmosphere.cpr.FrameworkConfig;
 import org.atmosphere.cpr.RawMessage;
 import org.atmosphere.handler.AbstractReflectorAtmosphereHandler;
 import org.atmosphere.util.PayloadTooLargeException;
@@ -124,28 +125,6 @@ public class AgentHandler extends AbstractReflectorAtmosphereHandler
     public void onRequest(AtmosphereResource resource) throws IOException {
         var method = resource.getRequest().getMethod();
 
-        // Session tracking: register on first request, track messages on POST
-        if (agentName != null) {
-            var registry = AgentSessionRegistry.instance();
-            var uuid = resource.uuid();
-            if ("GET".equalsIgnoreCase(method)) {
-                registry.sessionStarted(uuid, agentName, Utils.transportName(resource));
-                resource.addEventListener(new AtmosphereResourceEventListenerAdapter() {
-                    @Override
-                    public void onDisconnect(AtmosphereResourceEvent event) {
-                        registry.sessionEnded(uuid);
-                    }
-
-                    @Override
-                    public void onClose(AtmosphereResourceEvent event) {
-                        registry.sessionEnded(uuid);
-                    }
-                });
-            } else if ("POST".equalsIgnoreCase(method)) {
-                registry.messageReceived(uuid);
-            }
-        }
-
         if ("POST".equalsIgnoreCase(method)) {
             // An SSE, streaming or long-polling POST arrives unread, a WebSocket frame
             // cached: read both the way the AI endpoint does, bounded, so a
@@ -170,6 +149,7 @@ public class AgentHandler extends AbstractReflectorAtmosphereHandler
                     if (sender.isEmpty()) {
                         return;
                     }
+                    messageAccepted(sender.get());
                     // The answer's session is started before the command runs,
                     // as a prompt's is: it reads, from the connection, the
                     // identity a long-polling reply is kept for, which a poll
@@ -209,13 +189,91 @@ public class AgentHandler extends AbstractReflectorAtmosphereHandler
                 // Try @Message handler before AI pipeline
                 if (messageMethod != null) {
                     var handled = invokeMessageHandler(resource, msg);
-                    if (handled) return;
+                    if (handled) {
+                        // A WebSocket frame comes from its own connection; a POST
+                        // only names one, which nothing has checked here.
+                        if (resource.getRequest().getAttribute(FrameworkConfig.WEBSOCKET_MESSAGE) != null) {
+                            messageAccepted(resource);
+                        }
+                        return;
+                    }
                 }
             }
         }
 
         // Delegate to the AI endpoint handler for connection setup and LLM
+        if (agentName == null || !"GET".equalsIgnoreCase(method)) {
+            aiDelegate.onRequest(resource);
+            return;
+        }
+        // The admin listing names the connections the endpoint admitted: a
+        // refused one is closed under a new id, and one answered at once is
+        // not held. The listener is there before the endpoint opens the
+        // connection, so one that ends meanwhile is not listed after it ended.
+        var session = new ListedSession(resource.uuid(), agentName, Utils.transportName(resource),
+                resource.transport() == AtmosphereResource.TRANSPORT.LONG_POLLING);
+        resource.addEventListener(session);
         aiDelegate.onRequest(resource);
+        if (resource.isSuspended() && session.id.equals(resource.uuid())) {
+            session.admitted();
+        }
+    }
+
+    /** Count a message for the session of the connection that sent it. */
+    private void messageAccepted(AtmosphereResource connection) {
+        if (agentName != null) {
+            AgentSessionRegistry.instance().messageReceived(connection.uuid());
+        }
+    }
+
+    /** One connection's entry in the admin session listing. */
+    private static final class ListedSession extends AtmosphereResourceEventListenerAdapter {
+
+        private final AgentSessionRegistry registry = AgentSessionRegistry.instance();
+        private final String id;
+        private final String agent;
+        private final String transport;
+        private final boolean polling;
+        private volatile boolean ended;
+
+        ListedSession(String id, String agent, String transport, boolean polling) {
+            this.id = id;
+            this.agent = agent;
+            this.transport = transport;
+            this.polling = polling;
+        }
+
+        void admitted() {
+            registry.connected(id, agent, transport, this);
+            if (ended) {
+                // It ended while it was being recorded: its event found no entry.
+                end(polling);
+            }
+        }
+
+        private void end(boolean comesBack) {
+            ended = true;
+            if (comesBack) {
+                registry.pollEnded(id, this);
+            } else {
+                registry.disconnected(id, this);
+            }
+        }
+
+        @Override
+        public void onDisconnect(AtmosphereResourceEvent event) {
+            end(false);
+        }
+
+        @Override
+        public void onClose(AtmosphereResourceEvent event) {
+            end(false);
+        }
+
+        @Override
+        public void onResume(AtmosphereResourceEvent event) {
+            end(polling);
+        }
     }
 
     @Override
@@ -309,6 +367,7 @@ public class AgentHandler extends AbstractReflectorAtmosphereHandler
         this.agentName = agentName;
         if (aiDelegate != null) {
             aiDelegate.setLineageAgentId(agentName);
+            aiDelegate.onAcceptedMessage(this::messageAccepted);
         }
     }
 

@@ -791,14 +791,14 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 // tracking id to every subscriber on the other nodes.
                 var target = findOriginatingResource(resource);
                 var clientRunId = clientRunIdOf(resource);
-                if (target == null || !(clientRunId == null
+                if (target == null || !accepted(target, clientRunId == null
                         ? dispatchPrompt(target, msg) : dispatchPrompt(target, msg, clientRunId))) {
                     // No connection, or one whose request the container already
                     // recycled (a long-polling poll that just returned): both wait
                     // for the client's next connection, never run on a dead one.
                     if (resource.getRequest().getAttribute(FrameworkConfig.WEBSOCKET_MESSAGE) != null) {
                         var frameTarget = awaitWebSocketSetUp(resource, since);
-                        if (frameTarget == null || !dispatchPrompt(frameTarget, msg)) {
+                        if (frameTarget == null || !accepted(frameTarget, dispatchPrompt(frameTarget, msg))) {
                             refuseWebSocketFrame(resource);
                         }
                         return;
@@ -827,7 +827,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                             () -> resolveTrackingId(resource, trackingId),
                             resource.getAtmosphereConfig());
                     var next = outcome.target();
-                    if (next == null || !dispatchPrompt(next, msg)) {
+                    if (next == null || !accepted(next, dispatchPrompt(next, msg))) {
                         logger.warn("No connection of {} on {} could take its prompt ({}); answering 503",
                                 trackingId, pathTemplate,
                                 next == null ? outcome.refusal() : "request no longer usable");
@@ -2044,6 +2044,28 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
 
     private static final tools.jackson.databind.ObjectMapper HUMAN_INPUT_JSON =
             tools.jackson.databind.json.JsonMapper.builder().build();
+
+    /** Told the connection of each message this endpoint accepted; {@code null} for nobody. */
+    private volatile java.util.function.Consumer<AtmosphereResource> acceptedMessageListener;
+
+    /**
+     * Report each message a client's connection sent and this endpoint
+     * accepted to {@code listener}, with that connection: a refused message, or
+     * one that names a connection its sender does not hold, is not reported.
+     *
+     * @param listener the listener, or {@code null} for none
+     */
+    public void onAcceptedMessage(java.util.function.Consumer<AtmosphereResource> listener) {
+        this.acceptedMessageListener = listener;
+    }
+
+    private boolean accepted(AtmosphereResource connection, boolean dispatched) {
+        var listener = acceptedMessageListener;
+        if (dispatched && listener != null) {
+            listener.accept(connection);
+        }
+        return dispatched;
+    }
 
     /**
      * Runs {@code userMessage} as a prompt of {@code resource}, the one

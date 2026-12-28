@@ -15,10 +15,10 @@
  */
 package org.atmosphere.agent.session;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Lightweight registry tracking active agent sessions. Thread-safe,
@@ -28,13 +28,42 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <p>Uses a global singleton pattern (like {@code AgentRuntimeResolver})
  * so it can be accessed from any module without explicit wiring.</p>
  *
+ * <p>An entry recorded with {@link #connected} belongs to the connection that
+ * recorded it: a replaced connection that goes away later does not end the
+ * entry of the one that took its place. A long-polling client has no
+ * connection between two polls, so its entry is kept for {@link #BETWEEN_POLLS}
+ * after a poll returns and is dropped when no other poll came. At most
+ * {@link #MAX_SESSIONS} entries are kept; a connection past that is served but
+ * not listed.</p>
+ *
  * @since 4.0
  */
 public final class AgentSessionRegistry {
 
     private static final AgentSessionRegistry INSTANCE = new AgentSessionRegistry();
 
-    private final ConcurrentHashMap<String, SessionInfo> sessions = new ConcurrentHashMap<>();
+    /** How long the entry of a client that is between two polls is kept. */
+    static final Duration BETWEEN_POLLS = Duration.ofMinutes(2);
+
+    /** The most entries kept. */
+    static final int MAX_SESSIONS = 10_000;
+
+    private final ConcurrentHashMap<String, Entry> sessions = new ConcurrentHashMap<>();
+
+    /**
+     * A listed session.
+     *
+     * @param info       what the listing shows
+     * @param connection the connection that holds it, or {@code null} for one
+     *                   recorded by id alone ({@link #sessionStarted})
+     * @param pollEnded  when its last poll returned, or {@code null} while connected
+     */
+    private record Entry(SessionInfo info, Object connection, Instant pollEnded) {
+
+        boolean expired(Instant now) {
+            return pollEnded != null && pollEnded.plus(BETWEEN_POLLS).isBefore(now);
+        }
+    }
 
     /**
      * Snapshot of an active agent session.
@@ -64,17 +93,65 @@ public final class AgentSessionRegistry {
      */
     public void sessionStarted(String sessionId, String agentName, String transport) {
         var now = Instant.now();
-        sessions.put(sessionId, new SessionInfo(
-                sessionId, agentName, transport, now, now, 0));
+        record(sessionId, new Entry(new SessionInfo(
+                sessionId, agentName, transport, now, now, 0), null, null));
+    }
+
+    /**
+     * Record the session of an admitted connection. A client that comes back
+     * under its id to the same agent, as each poll does, keeps the session's
+     * start and message count.
+     *
+     * @param connection identifies the connection to {@link #disconnected} and
+     *                   {@link #pollEnded}
+     */
+    public void connected(String sessionId, String agentName, String transport, Object connection) {
+        var now = Instant.now();
+        var known = sessions.get(sessionId);
+        var info = known != null && !known.expired(now) && known.info().agentName().equals(agentName)
+                ? new SessionInfo(sessionId, agentName, transport, known.info().startTime(),
+                        known.info().lastActivity(), known.info().messageCount())
+                : new SessionInfo(sessionId, agentName, transport, now, now, 0);
+        record(sessionId, new Entry(info, connection, null));
+    }
+
+    /** End the session {@code connection} holds; one another connection took over is left. */
+    public void disconnected(String sessionId, Object connection) {
+        sessions.computeIfPresent(sessionId, (id, entry) ->
+                entry.connection() == connection ? null : entry);
+    }
+
+    /** The poll {@code connection} returned: its client is expected back under the same id. */
+    public void pollEnded(String sessionId, Object connection) {
+        sessions.computeIfPresent(sessionId, (id, entry) -> entry.connection() == connection
+                ? new Entry(entry.info(), connection, Instant.now()) : entry);
+    }
+
+    private void record(String sessionId, Entry entry) {
+        if (sessions.size() >= MAX_SESSIONS && !sessions.containsKey(sessionId)) {
+            dropExpired();
+            if (sessions.size() >= MAX_SESSIONS) {
+                return;
+            }
+        }
+        sessions.put(sessionId, entry);
+    }
+
+    private void dropExpired() {
+        var now = Instant.now();
+        sessions.values().removeIf(entry -> entry.expired(now));
     }
 
     /**
      * Record a message received on an existing session.
      */
     public void messageReceived(String sessionId) {
-        sessions.computeIfPresent(sessionId, (id, info) ->
-                new SessionInfo(id, info.agentName(), info.transport(),
-                        info.startTime(), Instant.now(), info.messageCount() + 1));
+        sessions.computeIfPresent(sessionId, (id, entry) -> {
+            var info = entry.info();
+            return new Entry(new SessionInfo(id, info.agentName(), info.transport(),
+                    info.startTime(), Instant.now(), info.messageCount() + 1),
+                    entry.connection(), entry.pollEnded());
+        });
     }
 
     /**
@@ -88,7 +165,7 @@ public final class AgentSessionRegistry {
      * Get all active sessions for a specific agent.
      */
     public List<SessionInfo> sessionsForAgent(String agentName) {
-        return sessions.values().stream()
+        return allSessions().stream()
                 .filter(s -> s.agentName().equals(agentName))
                 .toList();
     }
@@ -97,13 +174,15 @@ public final class AgentSessionRegistry {
      * Get all active sessions across all agents.
      */
     public List<SessionInfo> allSessions() {
-        return List.copyOf(sessions.values());
+        dropExpired();
+        return sessions.values().stream().map(Entry::info).toList();
     }
 
     /**
      * Get the total number of active sessions.
      */
     public int totalSessionCount() {
+        dropExpired();
         return sessions.size();
     }
 
@@ -111,12 +190,6 @@ public final class AgentSessionRegistry {
      * Get the number of active sessions for a specific agent.
      */
     public int sessionCount(String agentName) {
-        var count = new AtomicInteger();
-        sessions.values().forEach(s -> {
-            if (s.agentName().equals(agentName)) {
-                count.incrementAndGet();
-            }
-        });
-        return count.get();
+        return sessionsForAgent(agentName).size();
     }
 }
