@@ -158,6 +158,11 @@ org.atmosphere.mcp.auth.scopes=mcp:tools mcp:resources
 org.atmosphere.auth.tokenValidator=com.example.MyJwtTokenValidator
 ```
 
+A connection (a WebSocket or an event stream) that names the `X-Atmosphere-tracking-id` of
+an open MCP connection replaces it. When that one was authenticated, only a connection
+authenticated as the same principal may: any other is refused (`403`, or its WebSocket is
+closed).
+
 The flow is end-to-end tested on the embedded server, Spring Boot, and Quarkus (JVM).
 
 ## Connecting Clients

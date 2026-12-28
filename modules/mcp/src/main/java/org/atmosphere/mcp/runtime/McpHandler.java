@@ -18,9 +18,13 @@ package org.atmosphere.mcp.runtime;
 import org.atmosphere.cpr.AtmosphereHandler;
 import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.AtmosphereResourceEvent;
+import org.atmosphere.cpr.AtmosphereResourceEventListenerAdapter;
+import org.atmosphere.cpr.AtmosphereResourceImpl;
 import org.atmosphere.mcp.protocol.Mcp2026;
 import org.atmosphere.mcp.protocol.McpMethod;
 import org.atmosphere.protocol.SseEvents;
+import org.atmosphere.util.Utils;
+import org.atmosphere.websocket.WebSocket;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.JsonNode;
@@ -57,6 +61,8 @@ public final class McpHandler implements AtmosphereHandler {
     private static final String TEXT_EVENT_STREAM = "text/event-stream";
     /** Request attribute holding the sink a GET stream was attached to its session with. */
     private static final String STREAM_SINK_ATTRIBUTE = "org.atmosphere.mcp.streamSink";
+    /** Request attribute: who the connection was authenticated as when it opened. */
+    private static final String CONNECTION_PRINCIPAL_ATTRIBUTE = McpHandler.class.getName() + ".principal";
     private static final int DEFAULT_MAX_SESSIONS = 10_000;
     private static final int MAX_BODY_SIZE = 10 * 1024 * 1024;
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -70,9 +76,11 @@ public final class McpHandler implements AtmosphereHandler {
     private final McpProtocolHandler protocolHandler;
     private final Map<String, McpSession> sessions = new ConcurrentHashMap<>();
     /**
-     * The session each open WebSocket is the stream of, by resource uuid.
-     * Bounded by the open connections: an entry is removed when its socket
-     * closes.
+     * The open WebSocket that is each session's stream, by session id. Not by
+     * resource uuid, which is the tracking id the client chose: the end of a
+     * connection must not reach the session of another one that uses the same id.
+     * Bounded by the sessions: an entry is removed when its session is closed,
+     * which the end of its socket does.
      */
     private final Map<String, WebSocketStream> webSocketStreams = new ConcurrentHashMap<>();
     /** Tool calls one WebSocket may have running at once; past this a call is refused. */
@@ -348,7 +356,7 @@ public final class McpHandler implements AtmosphereHandler {
                 response.getWriter().write(message);
                 response.getWriter().flush();
             };
-            if (session != null && webSocketStreams.containsKey(resource.uuid())) {
+            if (session != null && webSocketStream(resource) != null) {
                 // One socket carries this answer and the requests tool threads
                 // write on the session's stream: do not let them interleave.
                 session.writeSerialized(writer, jsonResponse);
@@ -439,10 +447,27 @@ public final class McpHandler implements AtmosphereHandler {
             return;
         }
 
+        // The bearer token is validated here, past every interceptor: so is
+        // whether the connection may take over the one open under its tracking id.
+        if (heldByAnotherPrincipal(resource)) {
+            refuseConnection(resource);
+            return;
+        }
+
         // SSE notification stream or WebSocket upgrade
         response.setContentType(TEXT_EVENT_STREAM);
         response.setCharacterEncoding("UTF-8");
         resource.suspend();
+        if (isWebSocket(resource)) {
+            // One replaced by a newer connection under its tracking id is closed
+            // without onStateChange being told, and its session ends all the same.
+            resource.addEventListener(new AtmosphereResourceEventListenerAdapter() {
+                @Override
+                public void onDisconnect(AtmosphereResourceEvent event) {
+                    detachWebSocketStream(resource);
+                }
+            });
+        }
 
         // This stream becomes the session's: messages queued while the client
         // was disconnected are replayed on it, and server-initiated requests
@@ -456,6 +481,53 @@ public final class McpHandler implements AtmosphereHandler {
             session.attachStream(sink);
             logger.debug("GET stream attached to MCP session {}", sessionId);
         }
+    }
+
+    /**
+     * Whether the MCP connection open under this one's tracking id, which this
+     * one would replace, was authenticated as somebody else. Records who this one
+     * is authenticated as for the next. A connection nobody was authenticated on
+     * is replaced by any other, as its tracking id is all there is to know it by.
+     */
+    private static boolean heldByAnotherPrincipal(AtmosphereResource resource) {
+        var request = resource.getRequest();
+        var principal = Utils.principalName(request);
+        request.setAttribute(CONNECTION_PRINCIPAL_ATTRIBUTE, principal);
+        var config = resource.getAtmosphereConfig();
+        if (config == null || config.resourcesFactory() == null) {
+            return false;
+        }
+        var live = config.resourcesFactory().findResource(resource.uuid()).orElse(null);
+        if (live == null || live == resource || live.isCancelled()) {
+            return false;
+        }
+        try {
+            var held = live.getRequest();
+            var holder = held != null ? held.getAttribute(CONNECTION_PRINCIPAL_ATTRIBUTE) : null;
+            return holder != null && !holder.equals(principal);
+        } catch (IllegalStateException e) {
+            // It ended meanwhile: nothing is left to take over.
+            logger.trace("The connection open under a tracking id ended while it was read", e);
+            return false;
+        }
+    }
+
+    /**
+     * Refuse a connection under another principal's tracking id: {@code 403} to
+     * an HTTP transport, and the connection is closed. It is closed under a uuid
+     * of its own ({@link AtmosphereResourceImpl#renewUuid}), so that its end
+     * removes nothing of the connection that holds the id.
+     */
+    private static void refuseConnection(AtmosphereResource resource) throws IOException {
+        // Not logged with the id or the principals: they are another user's.
+        logger.debug("Refusing an MCP connection: it names a tracking id held by another principal");
+        if (resource instanceof AtmosphereResourceImpl impl) {
+            impl.renewUuid();
+        }
+        if (!isWebSocket(resource)) {
+            resource.getResponse().setStatus(403);
+        }
+        resource.close();
     }
 
     /**
@@ -572,7 +644,7 @@ public final class McpHandler implements AtmosphereHandler {
      */
     private boolean callToolOffTheSocketThread(AtmosphereResource resource, String message)
             throws IOException {
-        var stream = isWebSocket(resource) ? webSocketStreams.get(resource.uuid()) : null;
+        var stream = webSocketStream(resource);
         if (stream == null) {
             return false;
         }
@@ -629,7 +701,7 @@ public final class McpHandler implements AtmosphereHandler {
                 ? s : null;
         if (response != null) {
             McpSession.StreamSink writer = message -> SseEvents.deliver(resource, message);
-            if (session != null && webSocketStreams.containsKey(resource.uuid())) {
+            if (session != null && webSocketStream(resource) != null) {
                 session.writeSerialized(writer, response);
             } else {
                 writer.send(response);
@@ -656,16 +728,39 @@ public final class McpHandler implements AtmosphereHandler {
             return;
         }
         var attached = new boolean[1];
-        webSocketStreams.computeIfAbsent(resource.uuid(), uuid -> {
+        var stream = webSocketStreams.computeIfAbsent(session.sessionId(), id -> {
             attached[0] = true;
             return new WebSocketStream(session, message -> SseEvents.deliver(resource, message),
                     new Semaphore(MAX_WEBSOCKET_TOOL_CALLS));
         });
         if (attached[0]) {
-            session.attachStream(webSocketStreams.get(resource.uuid()).sink());
+            session.attachStream(stream.sink());
             logger.debug("WebSocket {} attached as the stream of MCP session {}",
                     resource.uuid(), session.sessionId());
         }
+        if (session.isClosed()) {
+            // Closed while it was attached: what closed it found no entry to remove.
+            webSocketStreams.remove(session.sessionId());
+        }
+    }
+
+    /**
+     * The session a WebSocket created and carries, or {@code null}. One whose
+     * upgrade named its session is attached to it by {@link #handleGet} instead,
+     * and the session outlives it.
+     */
+    private static McpSession ownSession(AtmosphereResource resource) {
+        var request = resource.getRequest();
+        return isWebSocket(resource) && request != null
+                && request.getAttribute(STREAM_SINK_ATTRIBUTE) == null
+                && request.getAttribute(McpSession.ATTRIBUTE_KEY) instanceof McpSession session
+                ? session : null;
+    }
+
+    /** The stream {@link #attachWebSocketStream} made of this WebSocket, or {@code null}. */
+    private WebSocketStream webSocketStream(AtmosphereResource resource) {
+        var session = ownSession(resource);
+        return session != null ? webSocketStreams.get(session.sessionId()) : null;
     }
 
     /**
@@ -676,11 +771,10 @@ public final class McpHandler implements AtmosphereHandler {
      * slot under {@code maxSessions} instead of holding it until expiry.
      */
     private void detachWebSocketStream(AtmosphereResource resource) {
-        var stream = webSocketStreams.remove(resource.uuid());
-        if (stream == null) {
+        var session = ownSession(resource);
+        if (session == null) {
             return;
         }
-        var session = stream.session();
         sessions.remove(session.sessionId(), session);
         var cancelled = closeSession(session);
         logger.debug("MCP session {} closed with its WebSocket {} ({} pending server request(s) cancelled)",
@@ -695,6 +789,7 @@ public final class McpHandler implements AtmosphereHandler {
      */
     private int closeSession(McpSession session) {
         var cancelled = session.close();
+        webSocketStreams.remove(session.sessionId());
         var tasks = protocolHandler.taskManager()
                 .release(McpTaskManager.Owner.session(session.sessionId()), "Session closed");
         if (tasks > 0) {
@@ -703,8 +798,15 @@ public final class McpHandler implements AtmosphereHandler {
         return cancelled;
     }
 
+    /**
+     * Whether the resource is an open WebSocket or one of its frames. The
+     * transport alone does not tell: it is what the request's headers say, and an
+     * HTTP client that offers any upgrade ({@code Upgrade: h2c}) reads as one.
+     */
     private static boolean isWebSocket(AtmosphereResource resource) {
-        return resource.transport() == AtmosphereResource.TRANSPORT.WEBSOCKET;
+        var request = resource.getRequest();
+        return resource.transport() == AtmosphereResource.TRANSPORT.WEBSOCKET
+                && request != null && request.getAttribute(WebSocket.WEBSOCKET_SUSPEND) != null;
     }
 
     /**
@@ -712,6 +814,11 @@ public final class McpHandler implements AtmosphereHandler {
      */
     public Map<String, McpSession> sessions() {
         return sessions;
+    }
+
+    /** Number of WebSockets that are their session's stream, for tests. */
+    int webSocketStreamCount() {
+        return webSocketStreams.size();
     }
 
     @Override

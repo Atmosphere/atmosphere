@@ -39,6 +39,7 @@ import org.atmosphere.mcp.registry.McpRegistry;
 import org.atmosphere.mcp.runtime.McpHandler;
 import org.atmosphere.mcp.runtime.McpProtocolHandler;
 import org.atmosphere.mcp.runtime.McpSession;
+import org.atmosphere.websocket.WebSocket;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -201,6 +202,7 @@ class McpHandlerSseFramingTest {
                 .inputStream(new ByteArrayInputStream(new byte[0]))
                 .build();
         request.header(HeaderConfig.X_ATMOSPHERE_TRANSPORT, "websocket");
+        request.setAttribute(WebSocket.WEBSOCKET_SUSPEND, true);
         var frames = new ByteArrayOutputStream();
         // As a WebSocket response: no status line, writes go to the socket.
         var response = new AtmosphereResponseImpl.Builder()
@@ -235,6 +237,7 @@ class McpHandlerSseFramingTest {
                 .inputStream(new ByteArrayInputStream(new byte[0]))
                 .build();
         request.header(HeaderConfig.X_ATMOSPHERE_TRANSPORT, "websocket");
+        request.setAttribute(WebSocket.WEBSOCKET_SUSPEND, true);
         var frames = new ByteArrayOutputStream();
         var response = new AtmosphereResponseImpl.Builder()
                 .request(request)
