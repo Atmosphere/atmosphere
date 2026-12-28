@@ -694,14 +694,56 @@ public final class ToolExecutionHelper {
         var caller = new CallerAuthorities(
                 roles == null ? Set.of() : Set.copyOf(roles),
                 permissions == null ? Set.of() : Set.copyOf(permissions));
+        return runOutsideTurn(tool, args, null, Map.<Class<?>, Object>of(CallerAuthorities.class, caller));
+    }
+
+    /**
+     * Run a tool for a caller that is not a model's turn and that asks for
+     * approvals itself, such as a plan executor behind its own approval gate.
+     *
+     * <p>As {@link #executeOutsideTurn(ToolDefinition, Map)}, with two
+     * differences. With {@code approved} set, the caller states that the
+     * approval this call needs was given, and a tool annotated
+     * {@code @RequiresApproval} runs; an approval a
+     * {@code ToolPermissionPolicy} asks for is not covered, and neither is
+     * {@code @Authorize}. With {@code policies} given, the call is admitted by
+     * those governance policies first, as a tool call of a turn is.</p>
+     *
+     * @param tool     the tool
+     * @param args     the arguments
+     * @param approved whether the caller obtained the approval the tool's
+     *                 annotation asks for
+     * @param policies the governance policies that admit the call; empty or
+     *                 {@code null} for none
+     * @return the tool's own return value
+     * @throws ToolNotExecutedException when the tool did not run to its end:
+     *                                  refused by a gate, invalid arguments, or
+     *                                  the execution time limit
+     * @throws Exception                what the tool itself threw
+     */
+    public static Object executeOutsideTurn(ToolDefinition tool, Map<String, Object> args,
+                                            boolean approved,
+                                            List<org.atmosphere.ai.governance.GovernancePolicy> policies)
+            throws Exception {
+        var scope = new java.util.LinkedHashMap<Class<?>, Object>();
+        scope.put(CallerAuthorities.class, new CallerAuthorities(Set.of(), Set.of()));
+        if (policies != null && !policies.isEmpty()) {
+            scope.put(org.atmosphere.ai.governance.GovernancePolicyChain.class,
+                    new org.atmosphere.ai.governance.GovernancePolicyChain(policies));
+        }
+        return runOutsideTurn(tool, args, approved ? ToolApprovalPolicy.allowAll() : null, scope);
+    }
+
+    private static Object runOutsideTurn(ToolDefinition tool, Map<String, Object> args,
+                                         ToolApprovalPolicy policy, Map<Class<?>, Object> scope)
+            throws Exception {
         var call = new CapturingExecutor(tool.executor());
         var gated = new ToolDefinition(tool.name(), tool.description(), tool.parameters(),
                 tool.returnType(), call, tool.approvalMessage(), tool.approvalTimeout(),
                 tool.executionTimeout(), tool.kind());
         // The live path, as a call with no session reaches it: there is no turn
         // to be cancelled or ended, no idle bound to pause and no durable run.
-        var answer = executeWithApprovalLive(tool.name(), gated, args, null, null, null,
-                Map.<Class<?>, Object>of(CallerAuthorities.class, caller));
+        var answer = executeWithApprovalLive(tool.name(), gated, args, null, null, policy, scope);
         var outcome = call.outcome.get();
         // A tool that ran past its time limit is reported as timed out, even
         // when it ignored the interrupt and returned, or threw for it. The

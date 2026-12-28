@@ -271,9 +271,13 @@ class VerifierControllerTest {
             register(stub("summarize"));
         }
 
-        private static ToolDefinition stub(String name) {
+        /** Records in its executor: a plan runs the tool it looked up, not {@link #execute}. */
+        private ToolDefinition stub(String name) {
             return ToolDefinition.builder(name, "stub for tests")
-                    .executor(args -> "result-of-" + name)
+                    .executor(args -> {
+                        executed.put(name, new LinkedHashMap<>(args));
+                        return "result-of-" + name;
+                    })
                     .build();
         }
 

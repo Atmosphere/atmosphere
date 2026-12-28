@@ -32,11 +32,17 @@
  * anything.</p>
  *
  * <p>The default dispatcher
- * ({@link org.atmosphere.verifier.execute.RegistryToolDispatcher}) delegates
- * straight to {@link org.atmosphere.ai.tool.ToolRegistry#execute};
- * {@link org.atmosphere.verifier.execute.GatedToolDispatcher} wraps any
+ * ({@link org.atmosphere.verifier.execute.RegistryToolDispatcher}) runs the
+ * registry's tool through the gates a tool call passes outside a model's
+ * turn: argument validation, {@code @Authorize}, the tool permission policy,
+ * {@code @RequiresApproval} and the execution time limit. A plan has no
+ * caller and no approver, so a tool that requires a role is refused, and a
+ * tool that needs an approval runs only behind a
+ * {@link org.atmosphere.verifier.execute.GatedToolDispatcher}, which wraps any
  * dispatcher with a human-in-the-loop
- * {@link org.atmosphere.verifier.execute.ApprovalGate} that fails closed.</p>
+ * {@link org.atmosphere.verifier.execute.ApprovalGate} that fails closed.
+ * Governance policies admit a plan's tool calls when they are given to the
+ * dispatcher's constructor.</p>
  *
  * <p><strong>Terminal-path completeness (correctness invariant #2):</strong>
  * on any tool failure, {@code WorkflowExecutor} throws

@@ -149,9 +149,27 @@ final class PlanFixtures {
             this.failingTool = failingTool;
             // Pre-register the three fixture tools so every test starts
             // from the same known state.
-            register(stubTool(FETCH));
-            register(stubTool(SUMMARIZE));
-            register(stubTool(SEND));
+            register(recordingTool(FETCH));
+            register(recordingTool(SUMMARIZE));
+            register(recordingTool(SEND));
+        }
+
+        /**
+         * A tool that records and fails in its executor: the dispatcher runs
+         * the tool it looked up, not {@link #execute}.
+         */
+        private ToolDefinition recordingTool(String name) {
+            return ToolDefinition.builder(name, "stub for tests")
+                    .executor(args -> {
+                        if (captures != null) {
+                            captures.put(name, new LinkedHashMap<>(args));
+                        }
+                        if (name.equals(failingTool)) {
+                            throw new IllegalStateException("boom");
+                        }
+                        return "result-of-" + name;
+                    })
+                    .build();
         }
 
         @Override

@@ -20,8 +20,8 @@ import java.util.Map;
 /**
  * Pluggable strategy for dispatching a single tool call after SymRef
  * resolution. The default implementation
- * ({@link RegistryToolDispatcher}) delegates straight to
- * {@link org.atmosphere.ai.tool.ToolRegistry#execute};
+ * ({@link RegistryToolDispatcher}) runs the registry's tool through the
+ * gates a tool call passes outside a model's turn;
  * {@link GatedToolDispatcher} wraps any dispatcher with an
  * {@link ApprovalGate} so each call clears human-in-the-loop approval
  * before it fires. The two are drop-in interchangeable.
@@ -46,4 +46,23 @@ public interface ToolDispatcher {
      * @throws RuntimeException if the tool fails; the executor wraps it.
      */
     String dispatch(String toolName, Map<String, Object> args);
+
+    /**
+     * Invoke a tool for which an {@link ApprovalGate} gave its approval:
+     * {@link GatedToolDispatcher} calls this after its gate said yes. A
+     * dispatcher that refuses tools needing an approval, as
+     * {@link RegistryToolDispatcher} does, runs them here.
+     *
+     * <p>The default is {@link #dispatch}, which keeps the refusal: a
+     * dispatcher that wraps another one (to log, to measure) must forward
+     * this method to it, or a tool its gate approved is still refused.</p>
+     *
+     * @param toolName the tool name
+     * @param args     the resolved arguments
+     * @return the tool's result
+     * @throws RuntimeException if the tool fails or is refused
+     */
+    default String dispatchApproved(String toolName, Map<String, Object> args) {
+        return dispatch(toolName, args);
+    }
 }

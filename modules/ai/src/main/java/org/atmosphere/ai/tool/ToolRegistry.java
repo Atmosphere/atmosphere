@@ -84,6 +84,11 @@ public interface ToolRegistry {
     /**
      * Execute a tool by name with the given arguments.
      *
+     * <p>This runs the tool's executor directly: no argument validation,
+     * {@code @Authorize}, tool permission policy, {@code @RequiresApproval}
+     * or time limit applies. A caller that runs a tool for someone else goes
+     * through {@link ToolExecutionHelper} instead.</p>
+     *
      * @param toolName  the tool name
      * @param arguments the arguments from the AI model
      * @return the tool result

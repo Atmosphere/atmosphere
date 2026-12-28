@@ -90,6 +90,12 @@ public final class GatedToolDispatcher implements ToolDispatcher {
         if (cancelled.getAsBoolean()) {
             throw new ApprovalDeniedException(toolName, "the run was cancelled");
         }
-        return delegate.dispatch(toolName, args);
+        return delegate.dispatchApproved(toolName, args);
+    }
+
+    /** An approval given further out does not replace this gate's own. */
+    @Override
+    public String dispatchApproved(String toolName, Map<String, Object> args) {
+        return dispatch(toolName, args);
     }
 }
