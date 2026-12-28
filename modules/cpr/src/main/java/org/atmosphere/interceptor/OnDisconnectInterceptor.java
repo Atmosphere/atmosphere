@@ -23,14 +23,12 @@ import org.atmosphere.cpr.AtmosphereRequest;
 import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.AtmosphereResourceEventImpl;
 import org.atmosphere.cpr.AtmosphereResourceImpl;
-import org.atmosphere.cpr.FrameworkConfig;
 import org.atmosphere.cpr.HeaderConfig;
 import org.atmosphere.util.Utils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import static org.atmosphere.util.Utils.closeMessage;
-
 
 /**
  * When the browser close the connection, the atmosphere.js will send an unsubscribe message to tell
@@ -136,7 +134,7 @@ public class OnDisconnectInterceptor extends AtmosphereInterceptorAdapter {
             if (owned != null && owned.getAttribute(CLOSE_GUARD_ATTRIBUTE) instanceof CloseGuard guard) {
                 return guard.allows(closing);
             }
-            owner = principalName(owned);
+            owner = Utils.principalName(owned);
         } catch (RuntimeException e) {
             // Whose connection it is cannot be told: no close message is known to be its client's.
             logger.trace("Could not read whose connection a close message names", e);
@@ -146,27 +144,11 @@ public class OnDisconnectInterceptor extends AtmosphereInterceptorAdapter {
             return true;
         }
         try {
-            return owner.equals(principalName(closing));
+            return owner.equals(Utils.principalName(closing));
         } catch (RuntimeException e) {
             logger.trace("Could not read the principal of a close message", e);
             return false;
         }
-    }
-
-    /**
-     * The name of the principal {@code request} was authenticated as, by the
-     * framework ({@link FrameworkConfig#AUTH_PRINCIPAL}) or by the container;
-     * {@code null} for none.
-     */
-    private static String principalName(AtmosphereRequest request) {
-        if (request == null) {
-            return null;
-        }
-        if (request.getAttribute(FrameworkConfig.AUTH_PRINCIPAL) instanceof java.security.Principal p) {
-            return p.getName();
-        }
-        var principal = request.getUserPrincipal();
-        return principal != null ? principal.getName() : null;
     }
 
     /**

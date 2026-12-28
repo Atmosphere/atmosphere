@@ -386,4 +386,24 @@ public final class Utils {
     public static boolean isRunningTest() {
         return RUNNING_TEST;
     }
+
+    /**
+     * The name of the caller the container or an Atmosphere interceptor
+     * authenticated {@code request} as, or {@code null} for nobody. Throws what
+     * the container throws for a request it already recycled: a caller deciding
+     * on an identity treats that as one it cannot read, not as nobody.
+     *
+     * @param request the request
+     * @return the principal's name, or {@code null}
+     */
+    public static String principalName(AtmosphereRequest request) {
+        if (request == null) {
+            return null;
+        }
+        if (request.getAttribute(FrameworkConfig.AUTH_PRINCIPAL) instanceof java.security.Principal p) {
+            return p.getName();
+        }
+        var principal = request.getUserPrincipal();
+        return principal != null ? principal.getName() : null;
+    }
 }
