@@ -293,6 +293,13 @@ public class DefaultWebSocketProcessor implements WebSocketProcessor, Serializab
 
             dispatch(webSocket, request, response);
 
+            if (proxy == null && response.getStatus() >= 400
+                    && webSocket.resource() instanceof AtmosphereResourceImpl refused && !refused.isSuspended()) {
+                // Turned away (no handler maps the path, for one), though its socket may stay
+                // open: it gives up the uuid its client named, which may be another connection's.
+                refused.renewUuid();
+            }
+
             if (proxy != null) {
                 webSocket.webSocketHandler(proxy).resource().suspend(-1);
                 proxy.onOpen(webSocket);

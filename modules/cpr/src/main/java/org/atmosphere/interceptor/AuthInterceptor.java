@@ -24,6 +24,7 @@ import org.atmosphere.cpr.AtmosphereInterceptorAdapter;
 import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.AtmosphereResourceEvent;
 import org.atmosphere.cpr.AtmosphereResourceEventListenerAdapter;
+import org.atmosphere.cpr.AtmosphereResourceImpl;
 import org.atmosphere.cpr.FrameworkConfig;
 import org.atmosphere.cpr.HeaderConfig;
 import org.atmosphere.util.Utils;
@@ -232,6 +233,7 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
         logger.debug("Auth rejected for client {}: {}", r.uuid(), reason);
 
         if (disconnectOnFailure) {
+            giveUpClientNamedUuid(r);
             try {
                 r.getResponse().setStatus(401);
                 r.getResponse().setHeader(HeaderConfig.X_ATMOSPHERE_ERROR, reason);
@@ -242,6 +244,18 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
             return Action.CANCELLED;
         }
         return Action.SKIP_ATMOSPHEREHANDLER;
+    }
+
+    /**
+     * A client names the uuid of its connection, so a rejected request may name
+     * another client's. What follows (its close, the listeners told about it)
+     * must not be taken for that connection's. A WebSocket frame keeps the uuid:
+     * it is its own socket's.
+     */
+    private static void giveUpClientNamedUuid(AtmosphereResource r) {
+        if (r instanceof AtmosphereResourceImpl impl && !impl.isSuspended() && !Utils.webSocketMessage(r)) {
+            impl.renewUuid();
+        }
     }
 
     private void cleanup(String uuid) {
