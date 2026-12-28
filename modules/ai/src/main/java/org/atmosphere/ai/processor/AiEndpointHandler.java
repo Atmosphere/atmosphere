@@ -1242,9 +1242,10 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     /**
      * Whose the conversation of a parked run is ({@code null} for nobody's), as
      * its first drive recorded it. A run parked by a version that did not is
-     * taken for its principal's, unless that version, which stored no owners,
-     * stored something in its conversation: the run then goes on with that,
-     * nobody's, until it ends or an identity takes the tracking id.
+     * taken for its principal's, and starts without what that version, which
+     * stored no owners, stored in its conversation, as an identity that takes
+     * a tracking id does: that is anyone's who names the id. It is dropped,
+     * unless a connection is here under the id, which may go on with it.
      */
     private String memoryOwnerOf(org.atmosphere.ai.resume.EffectRecord.PromptSeed seed, String memoryKey) {
         if (memory == null || !memory.storesOwners() || memoryKey == null) {
@@ -1254,12 +1255,12 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             return seed.memoryOwner().isEmpty() ? null : seed.memoryOwner();
         }
         try {
-            var stored = memory.stored(memoryKey);
-            if (stored.isPresent() && stored.get().owner() == null) {
-                return null;
+            var config = durableConfig;
+            if (config != null && config.resourcesFactory().findResource(memoryKey).isEmpty()) {
+                new OwnedConversationMemory(memory, null).clear(memoryKey);
             }
         } catch (RuntimeException e) {
-            logger.debug("Could not read whose the conversation of a parked run is", e);
+            logger.debug("Could not drop what is stored without an owner for a parked run", e);
         }
         // A run of nobody, or of an unresolved principal, does not park.
         return ownerDigest(seed.userId());
@@ -2703,7 +2704,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     /**
      * A parked run's wake or restore drive finished the run: its kept turn
      * goes, and the conversation memory its body used is cleared when the
-     * connection it was kept for left (or, after a restart, when no
+     * connection it was kept for left and is not back (or, after a restart, when no
      * connection by that id is here), unless another parked run goes on with
      * it.
      */
@@ -2718,7 +2719,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     /**
      * The run {@code runId}, which used the conversation memory
      * {@code memoryKey}, ended: that memory is cleared when it was kept for
-     * the runs of a connection that left (or, for a {@code restored} run,
+     * the runs of a connection that left and is not back (or, for a {@code restored} run,
      * when no connection by that id is here) and no other run held here goes
      * on with it. A run that shares it clears it when it ends in turn. Only
      * what is stored as the run's owner's ({@code memoryOwner}), or as the
@@ -4317,7 +4318,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     private void releaseConnectionState(String uuid, AiConversationMemory departed) {
         if (memory != null) {
             // A run parked on a question keeps the conversation it will go on
-            // with; its memory is cleared when the last such run ends.
+            // with; its memory is cleared when the last such run ends, or when
+            // a connection back under the id by then leaves.
             boolean kept;
             synchronized (keptMemoryLock) {
                 kept = parkedRunGoesOnWith(uuid, null);

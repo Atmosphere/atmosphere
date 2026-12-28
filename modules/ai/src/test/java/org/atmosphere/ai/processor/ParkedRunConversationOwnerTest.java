@@ -158,9 +158,9 @@ class ParkedRunConversationOwnerTest {
         assertEquals(ALICE, storedOwner());
     }
 
-    /** What that version stored has no owner either: the run goes on with it, and its end clears it. */
+    /** What that version stored has no owner: as an identity that connects under the id, the run starts without it. */
     @Test
-    void aRunParkedByAnOlderVersionGoesOnWithTheConversationItStoredWithoutAnOwner() throws Exception {
+    void aRunParkedByAnOlderVersionStartsWithoutWhatIsStoredWithoutAnOwner() throws Exception {
         journal.dropMemoryOwner = true;
         parkFirstRunOf("alice");
         new PersistentConversationMemory(store).addMessage(uuid, ChatMessage.user("earlier"));
@@ -168,8 +168,22 @@ class ParkedRunConversationOwnerTest {
 
         answer(second, second.opened(handler, "alice", UUID.randomUUID().toString()));
 
-        assertEquals(List.of(1), runtime.histories.stream().map(List::size).toList());
+        assertEquals(List.of(0), runtime.histories.stream().map(List::size).toList());
         DurableEndpointHarness.awaitThat(store.values::isEmpty, "cleared: " + store.values);
+    }
+
+    @Test
+    void aRunParkedByAnOlderVersionAddsNothingToAConversationAnAnonymousConnectionHolds() throws Exception {
+        journal.dropMemoryOwner = true;
+        parkFirstRunOf("alice");
+        restart();
+        second.opened(handler, null, uuid);
+        new PersistentConversationMemory(store).addMessage(uuid, ChatMessage.user("nobody's"));
+
+        answer(second, second.opened(handler, "alice", UUID.randomUUID().toString()));
+
+        assertEquals(List.of(ChatMessage.user("nobody's")), history(null));
+        assertEquals(List.of(0), runtime.histories.stream().map(List::size).toList());
     }
 
     /** The connection that came back under the id owns the conversation: it is cleared when that one leaves. */
