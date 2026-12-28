@@ -1083,6 +1083,8 @@ public interface ApplicationConfig {
     String AUTH_TOKEN_QUERY_PARAM = "org.atmosphere.auth.queryParam";
     /**
      * Whether to disconnect the client on authentication failure or just skip the handler.
+     * The request is never suspended either way: an HTTP one is answered 401, and a
+     * WebSocket that is not disconnected stays open but is sent no broadcast.
      * <p/>
      * Default: true (disconnect)<br>
      * Value: org.atmosphere.auth.disconnectOnFailure

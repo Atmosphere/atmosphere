@@ -46,6 +46,9 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
 
     private static final Logger logger = LoggerFactory.getLogger(AuthInterceptor.class);
 
+    /** Request attribute: the interceptor that authenticated the request, or its WebSocket's handshake. */
+    private static final String AUTHENTICATED_BY = AuthInterceptor.class.getName() + ".authenticatedBy";
+
     private TokenValidator validator;
     private TokenRefresher refresher;
     private String queryParamName = HeaderConfig.X_ATMOSPHERE_AUTH;
@@ -126,8 +129,9 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
         }
 
         // Skip auth for post-upgrade WebSocket messages — the connection
-        // was already authenticated on the initial handshake
-        if (Utils.webSocketMessage(r) && authenticatedResources.contains(r.uuid())) {
+        // was already authenticated on the initial handshake. The mark is read from
+        // that handshake: another connection may be authenticated under the same uuid.
+        if (Utils.webSocketMessage(r) && r.getRequest().getAttribute(AUTHENTICATED_BY) == this) {
             return Action.CONTINUE;
         }
 
@@ -140,9 +144,7 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
 
         return switch (result) {
             case TokenValidator.Valid valid -> {
-                r.getRequest().setAttribute(FrameworkConfig.AUTH_PRINCIPAL, valid.principal());
-                r.getRequest().setAttribute(FrameworkConfig.AUTH_CLAIMS, valid.claims());
-                authenticatedResources.add(r.uuid());
+                authenticated(r, valid);
                 logger.debug("Authenticated client {} as {}", r.uuid(), valid.principal().getName());
                 yield Action.CONTINUE;
             }
@@ -180,6 +182,13 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
         return InvokationOrder.FIRST_BEFORE_DEFAULT;
     }
 
+    private void authenticated(AtmosphereResource r, TokenValidator.Valid valid) {
+        r.getRequest().setAttribute(FrameworkConfig.AUTH_PRINCIPAL, valid.principal());
+        r.getRequest().setAttribute(FrameworkConfig.AUTH_CLAIMS, valid.claims());
+        r.getRequest().setAttribute(AUTHENTICATED_BY, this);
+        authenticatedResources.add(r.uuid());
+    }
+
     /**
      * Extract the auth token from the request. Checks the HTTP header first,
      * then falls back to the query parameter.
@@ -207,9 +216,7 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
                 // Re-validate the refreshed token
                 var revalidated = validator.validate(newToken.get());
                 if (revalidated instanceof TokenValidator.Valid valid) {
-                    r.getRequest().setAttribute(FrameworkConfig.AUTH_PRINCIPAL, valid.principal());
-                    r.getRequest().setAttribute(FrameworkConfig.AUTH_CLAIMS, valid.claims());
-                    authenticatedResources.add(r.uuid());
+                    authenticated(r, valid);
 
                     // Send the new token to the client
                     r.getResponse().setHeader(HeaderConfig.X_ATMOSPHERE_AUTH_REFRESH, newToken.get());
@@ -232,8 +239,8 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
         totalRejected.incrementAndGet();
         logger.debug("Auth rejected for client {}: {}", r.uuid(), reason);
 
+        giveUpClientNamedUuid(r);
         if (disconnectOnFailure) {
-            giveUpClientNamedUuid(r);
             try {
                 r.getResponse().setStatus(401);
                 r.getResponse().setHeader(HeaderConfig.X_ATMOSPHERE_ERROR, reason);
@@ -242,6 +249,15 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
                 logger.debug("Error closing unauthenticated resource {}", r.uuid(), e);
             }
             return Action.CANCELLED;
+        }
+        if (r instanceof AtmosphereResourceImpl impl && !Utils.webSocketMessage(r)) {
+            // Only the handler is skipped, and the interceptors that suspend the
+            // request after it still run: it must not be subscribed to anything.
+            impl.disableSuspend(true);
+            if (r.transport() != AtmosphereResource.TRANSPORT.WEBSOCKET) {
+                r.getResponse().setStatus(401);
+                r.getResponse().setHeader(HeaderConfig.X_ATMOSPHERE_ERROR, reason);
+            }
         }
         return Action.SKIP_ATMOSPHEREHANDLER;
     }
