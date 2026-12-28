@@ -36,6 +36,7 @@ import java.security.Principal;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The default-deny admin reads of an application that serves its controllers
@@ -46,7 +47,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         classes = AdminReadGatePrefixHttpTest.TestApp.class,
-        properties = "atmosphere.packages=org.atmosphere.adminreadgateprefix")
+        properties = {"atmosphere.packages=org.atmosphere.adminreadgateprefix",
+                "atmosphere.admin.http-write-enabled=true"})
 class AdminReadGatePrefixHttpTest {
 
     @LocalServerPort
@@ -75,6 +77,30 @@ class AdminReadGatePrefixHttpTest {
 
         assertEquals(200, response.statusCode());
         assertEquals("audit of acme", response.body());
+    }
+
+    @Test
+    void aWriteUnderThePrefixIsDecidedForTheTokensPrincipal() throws Exception {
+        var path = "/v1/api/admin/broadcasters/broadcast";
+        assertEquals(401, post(path, null).statusCode());
+        assertEquals(401, post(path, "bad").statusCode());
+        // The caller is known, so the write gate lets the request through to
+        // the handler, which finds no such broadcaster.
+        assertEquals(404, post(path, "good").statusCode());
+        // The audit rows say who the write gate decided for.
+        var audit = get("/v1/api/admin/audit", "good").body();
+        assertTrue(audit.contains("\"principal\":\"alice\"") && audit.contains("\"action\":\"broadcast\""), audit);
+        assertTrue(audit.contains("broadcast.denied.anonymous"), audit);
+    }
+
+    private HttpResponse<String> post(String path, String token) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"broadcasterId\":\"/none\",\"message\":\"m\"}"));
+        if (token != null) {
+            request.header("X-Atmosphere-Auth", token);
+        }
+        return HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private HttpResponse<String> get(String path, String token) throws Exception {

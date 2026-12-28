@@ -21,6 +21,6 @@ import org.atmosphere.spring.boot.AtmosphereAdminEndpoint;
 public class TenantAdminEndpoint extends AtmosphereAdminEndpoint {
 
     public TenantAdminEndpoint() {
-        super(null, false);
+        super(null, null);
     }
 }

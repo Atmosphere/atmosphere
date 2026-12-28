@@ -93,7 +93,8 @@ The event feed streams `AdminEvent` instances over WebSocket — the dashboard e
 All write operations are recorded in the audit log.
 
 Every mutating endpoint passes through three gates (Correctness
-Invariant #6 — Security):
+Invariant #6 — Security), the same on the Spring Boot 4 starter, the
+Spring Boot 3 starter and Quarkus:
 
 1. **Feature flag** — `atmosphere.admin.http-write-enabled=true`.
    Defaults off. Consulted on every call (dynamic) so an operator can

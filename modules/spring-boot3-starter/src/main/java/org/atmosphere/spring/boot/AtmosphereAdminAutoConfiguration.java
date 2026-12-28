@@ -69,11 +69,35 @@ public class AtmosphereAdminAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    public AtmosphereAdmin atmosphereAdmin(AtmosphereFramework framework) {
+    public AtmosphereAdmin atmosphereAdmin(
+            AtmosphereFramework framework,
+            org.springframework.beans.factory.ObjectProvider<ControlAuthorizer> authorizerProvider,
+            @org.springframework.beans.factory.annotation.Value(
+                    "${atmosphere.admin.require-principal:true}") boolean requirePrincipalDefault) {
         // Micrometer wiring is in MicrometerAdminConfiguration (below) —
         // keeping it in a separate @ConditionalOnClass class avoids
         // TypeNotPresentException when Micrometer is not on the classpath.
-        return new AtmosphereAdmin(framework, 1000);
+        var admin = new AtmosphereAdmin(framework, 1000);
+        // Install the authorizer in priority order:
+        //   1. user-supplied @Bean ControlAuthorizer (wins always)
+        //   2. REQUIRE_PRINCIPAL when atmosphere.admin.require-principal=true (default)
+        //   3. DENY_ALL fallback — fail-closed per Correctness Invariant #6
+        var custom = authorizerProvider.getIfAvailable();
+        if (custom != null) {
+            admin.setAuthorizer(custom);
+            logger.info("Atmosphere Admin authorizer: {} (custom @Bean)",
+                    custom.getClass().getName());
+        } else if (requirePrincipalDefault) {
+            admin.setAuthorizer(ControlAuthorizer.REQUIRE_PRINCIPAL);
+            logger.info("Atmosphere Admin authorizer: REQUIRE_PRINCIPAL (default). "
+                    + "Supply a @Bean ControlAuthorizer for fine-grained role/scope checks.");
+        } else {
+            admin.setAuthorizer(ControlAuthorizer.DENY_ALL);
+            logger.warn("Atmosphere Admin authorizer: DENY_ALL — all mutating admin "
+                    + "actions will be rejected. Set atmosphere.admin.require-principal=true "
+                    + "or supply a @Bean ControlAuthorizer to enable mutations.");
+        }
+        return admin;
     }
 
     /** Wires Micrometer metrics into admin — only loaded when Micrometer is on the classpath. */
@@ -433,8 +457,8 @@ public class AtmosphereAdminAutoConfiguration {
      * read (fail closed) rather than being silently ignored — the previous
      * {@code @ConditionalOnBean} skipped the whole filter without a validator,
      * turning the flag into a no-op (Correctness Invariant #6: default deny).
-     * Writes are gated separately by the endpoint's {@code guardWrite}
-     * ({@code atmosphere.admin.http-write-enabled}, default off).</p>
+     * Writes are gated by the endpoint's {@code guardWrite}, which takes the
+     * caller from the principal this filter surfaces.</p>
      */
     @Bean
     public FilterRegistrationBean<AdminApiAuthFilter> adminApiAuthFilter(
@@ -692,7 +716,8 @@ public class AtmosphereAdminAutoConfiguration {
     }
 
     /**
-     * Applies the admin read gates to the handler Spring MVC matched.
+     * Applies the admin read gates to the handler Spring MVC matched, and
+     * carries the token's principal to an admin write served under a prefix.
      * {@link AdminApiAuthFilter} runs before routing and reads the path
      * itself; this runs after routing and reads the matched handler's own
      * pattern, so a path spelling the filter does not know still cannot reach
@@ -710,11 +735,9 @@ public class AtmosphereAdminAutoConfiguration {
         @Override
         public boolean preHandle(HttpServletRequest request, HttpServletResponse response,
                                  Object handler) throws IOException {
-            if (request.getAttribute("org.atmosphere.auth.principal") != null
-                    || !AdminApiAuthFilter.isReadMethod(request)
-                    || !(handler instanceof org.springframework.web.method.HandlerMethod method)
+            if (!(handler instanceof org.springframework.web.method.HandlerMethod method)
                     || !isAdminController(method.getBeanType())) {
-                // Authenticated, a write, or a handler of the application's own.
+                // A handler of the application's own.
                 return true;
             }
             // The whole pattern: an application may serve its controllers under a prefix.
@@ -722,9 +745,19 @@ public class AtmosphereAdminAutoConfiguration {
                     org.springframework.web.servlet.HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
             var matched = pattern instanceof String text ? routedPattern(text) : null;
             var gate = deniedBy(gates, matched, declaredPaths(method));
-            // Under a prefix the filter, mapped to /api/admin/*, did not read the token.
-            if (gate == null || NOT_ADMIN_API.equals(gate) || gates.authenticate(request) != null
-                    || AdminApiAuthFilter.hasContainerPrincipal(request)) {
+            if (NOT_ADMIN_API.equals(gate)) {
+                return true;
+            }
+            // Under a prefix the filter, mapped to /api/admin/*, did not read the
+            // token. Read it for a write too: the controller's own write gate
+            // takes the caller from the attribute this sets.
+            var authenticated = request.getAttribute("org.atmosphere.auth.principal") != null
+                    || gates.authenticate(request) != null
+                    || AdminApiAuthFilter.hasContainerPrincipal(request);
+            if (authenticated || !AdminApiAuthFilter.isReadMethod(request)) {
+                return true;
+            }
+            if (gate == null) {
                 return true;
             }
             AdminApiAuthFilter.refuse(response, gate);

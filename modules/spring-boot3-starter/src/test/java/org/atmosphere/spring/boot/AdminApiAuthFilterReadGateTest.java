@@ -524,7 +524,7 @@ class AdminApiAuthFilterReadGateTest {
                 audit = method;
             }
         }
-        var handler = new org.springframework.web.method.HandlerMethod(new AtmosphereAdminEndpoint(null, false), audit);
+        var handler = new org.springframework.web.method.HandlerMethod(new AtmosphereAdminEndpoint(null, null), audit);
         assertEquals(java.util.List.of("/api/admin/audit"),
                 AtmosphereAdminAutoConfiguration.declaredPaths(handler));
 
