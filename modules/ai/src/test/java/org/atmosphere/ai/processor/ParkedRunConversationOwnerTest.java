@@ -21,6 +21,7 @@ import org.atmosphere.ai.llm.ChatMessage;
 import org.atmosphere.ai.resume.DurableRuns;
 import org.atmosphere.ai.resume.ParkedRuns;
 import org.atmosphere.cpr.AtmosphereResource;
+import org.atmosphere.cpr.AtmosphereResourceEvent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -34,6 +35,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * A run that parked on a question before anything was stored is driven on
@@ -167,6 +170,33 @@ class ParkedRunConversationOwnerTest {
 
         assertEquals(List.of(1), runtime.histories.stream().map(List::size).toList());
         DurableEndpointHarness.awaitThat(store.values::isEmpty, "cleared: " + store.values);
+    }
+
+    /** The connection that came back under the id owns the conversation: it is cleared when that one leaves. */
+    @Test
+    void theOwnerBackUnderTheIdWhileTheRunIsParkedKeepsTheConversationUntilSheLeaves() throws Exception {
+        var alice = parkFirstRunOf("alice");
+        leave(alice);
+        var back = first.opened(handler, "alice", uuid);
+
+        answer(first, back);
+
+        assertEquals(ALICE, storedOwner());
+        assertEquals(2, history(ALICE).size());
+        assertEquals("alice", handler.trackingIdOwner(uuid));
+
+        leave(back);
+        assertTrue(store.values.isEmpty(), "cleared: " + store.values);
+        assertNull(handler.trackingIdOwner(uuid));
+    }
+
+    private void leave(AtmosphereResource connection) throws Exception {
+        var event = mock(AtmosphereResourceEvent.class);
+        when(event.getResource()).thenReturn(connection);
+        when(event.isClosedByClient()).thenReturn(true);
+        handler.onStateChange(event);
+        // As the end of a connection does.
+        first.config().resourcesFactory().remove(uuid);
     }
 
     private DurableEndpointHarness node(String name) {

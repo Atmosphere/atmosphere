@@ -2736,7 +2736,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 logger.debug("Conversation memory {} kept: another parked run goes on with it", memoryKey);
                 return;
             }
-            left = keptMemory.remove(memoryKey);
+            // A connection back under the id owns the conversation: its own departure clears it.
+            left = keptMemory.remove(memoryKey) && !liveConnections.containsKey(memoryKey);
             gone = left
                     || (restored && config != null && config.resourcesFactory().findResource(memoryKey).isEmpty());
         }
