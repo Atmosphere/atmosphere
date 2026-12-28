@@ -1629,15 +1629,21 @@ cleared, the interceptors' `onDisconnect` runs, and the id is free for another i
 A release that fails keeps the id its owner's for another idle period.
 The identity is read as the connection reaches the endpoint, before `@Ready` runs,
 and a close message is answered by `OnDisconnectInterceptor`, a default interceptor.
-An interceptor that sets `ai.userId` therefore has to run before the default ones
-(implement `InvokationOrder` and return `BEFORE_DEFAULT` or `FIRST_BEFORE_DEFAULT`):
-otherwise the owner's own close message carries no identity and is ignored, and the id
-is released when it expires. An `ai.userId` set in `@Ready` gives the connection no
+An interceptor that sets `ai.userId` therefore has to run before that one: implementing
+`InvokationOrder` with `BEFORE_DEFAULT` or `FIRST_BEFORE_DEFAULT` places it there
+(`OnDisconnectInterceptor` has the default priority, `AFTER_DEFAULT`). When it runs
+after, the owner's own close message carries no identity and is ignored, and the id is
+released when it expires. An `ai.userId` set in `@Ready` gives the connection no
 hold on its tracking id at all: it is not refused to another identity, and nothing of
 it expires with the sweep. atmosphere.js sends its close message with the custom
 headers and the auth token delivered as the connection's requests deliver them.
-A close message that reaches an AI endpoint which holds nothing under the id it names
-releases nothing while another AI endpoint of the application is using that id.
+A tracking id is in use at one AI endpoint of an application at a time, whoever
+presents it: what an endpoint keeps under an id (the conversation, its sessions, the
+replies waiting for a poll) is keyed by the id alone. A connection that names, at
+another AI endpoint, an id in use is refused (`403`), and a close message sent there
+releases nothing. The id is free for another endpoint once the first keeps nothing under
+it: when its connection left, or its owner's idle period ended. atmosphere.js gives each
+subscription its own id, so its clients are not affected.
 
 ### OpenAI-compatible serving endpoint (inbound)
 

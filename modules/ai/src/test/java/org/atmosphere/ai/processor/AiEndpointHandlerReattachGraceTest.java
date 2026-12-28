@@ -984,6 +984,81 @@ class AiEndpointHandlerReattachGraceTest {
         assertEquals(List.of(), memory.getHistory(uuid), "and its conversation was released");
     }
 
+    /**
+     * At the bound, a connection makes room by expiring a few idle ids itself
+     * and leaves the others to the sweeper: one connection does not release,
+     * on its own thread, what a full map of idle ids held.
+     */
+    @Test
+    void aConnectionAtTheBoundExpiresAFewIdleIdsAndLeavesTheRestToTheSweeper() throws Exception {
+        var releasedOn = new java.util.concurrent.ConcurrentLinkedQueue<Thread>();
+        var releasing = new CountDownLatch(1);
+        var interceptor = new AiInterceptor() {
+            @Override
+            public void onDisconnect(String userId, String conversationId,
+                                     List<org.atmosphere.ai.llm.ChatMessage> history) {
+                releasedOn.add(Thread.currentThread());
+                if (Thread.currentThread() != connectingThread) {
+                    // The sweep waits here: what the connecting thread did is counted first.
+                    try {
+                        releasing.await(10, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            }
+        };
+        handler = new AiEndpointHandler(new HeldEndpoint(),
+                HeldEndpoint.class.getDeclaredMethod("onPrompt", String.class, StreamingSession.class),
+                30_000L, "", "/ai/grace", new HeldRuntime(), List.<AiInterceptor>of(interceptor),
+                new InMemoryConversationMemory(), AnnotatedLifecycle.scan(HeldEndpoint.class));
+        var bound = 3 * AiEndpointHandler.PRUNE_BATCH;
+        handler.maxTrackingIdOwners(bound);
+        for (var i = 0; i < bound; i++) {
+            var gone = connectionOf("user-" + i, java.util.UUID.randomUUID().toString());
+            handler.onRequest(gone);
+            assertTrue(new BlockingIOCometSupport(config).completeLifecycle(gone, false));
+        }
+        handler.trackingIdIdle(java.time.Duration.ZERO);
+
+        connectingThread = Thread.currentThread();
+        var arriving = connectionOf("alice", java.util.UUID.randomUUID().toString());
+        try {
+            assertEquals(AiEndpointHandler.Admission.HOLDING, handler.admitConnection(arriving));
+            assertEquals(AiEndpointHandler.PRUNE_BATCH,
+                    releasedOn.stream().filter(thread -> thread == connectingThread).count(),
+                    "the connecting thread expires a few ids, not the whole map");
+        } finally {
+            releasing.countDown();
+        }
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (releasedOn.size() < bound && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
+        assertEquals(bound, releasedOn.size(), "the sweeper expires the others");
+        assertEquals(AiEndpointHandler.PRUNE_BATCH,
+                releasedOn.stream().filter(thread -> thread == connectingThread).count());
+    }
+
+    private volatile Thread connectingThread;
+
+    /** At the bound with no idle id, an identified connection under a new id is refused, not left without an owner. */
+    @Test
+    void aConnectionAtTheBoundWithNoIdleIdIsRefused() throws Exception {
+        newHandler(new HeldRuntime(), new InMemoryConversationMemory());
+        handler.maxTrackingIdOwners(2);
+        for (var i = 0; i < 2; i++) {
+            handler.onRequest(connectionOf("user-" + i, java.util.UUID.randomUUID().toString()));
+        }
+
+        var arriving = connectionOf("alice", java.util.UUID.randomUUID().toString());
+        assertEquals(AiEndpointHandler.Admission.FULL, handler.admitConnection(arriving));
+        assertEquals(null, handler.trackingIdOwner(arriving.uuid()));
+        // The ids in use are untouched, and their own connections still come back.
+        var anonymous = connectionOf(null, java.util.UUID.randomUUID().toString());
+        assertEquals(AiEndpointHandler.Admission.UNCLAIMED, handler.admitConnection(anonymous));
+    }
+
     /** An endpoint's task on the sweeper is its own to remove: none is left once it is destroyed. */
     @Test
     void aDestroyedEndpointLeavesNoTaskOnTheSweeper() throws Exception {
@@ -1149,6 +1224,41 @@ class AiEndpointHandlerReattachGraceTest {
                 assertEquals(1, memory.getHistory(alice.uuid()).size(), "sent by " + sender);
                 assertEquals(1, memory.getHistory(anonymous.uuid()).size(), "sent by " + sender);
             }
+
+            // Nor may anybody connect to the other endpoint under those ids, and
+            // so end, by leaving, what this endpoint keeps under them.
+            for (var sender : java.util.Arrays.asList("bob", null, "alice")) {
+                for (var id : List.of(alice.uuid(), anonymous.uuid())) {
+                    var request = new AtmosphereRequestImpl.Builder().method("GET").pathInfo("/ai/other")
+                            .headers(new HashMap<>(Map.of(HeaderConfig.X_ATMOSPHERE_TRANSPORT, "websocket",
+                                    HeaderConfig.X_ATMOSPHERE_TRACKING_ID, id)))
+                            .build();
+                    if (sender != null) {
+                        java.security.Principal principal = () -> sender;
+                        request.setAttribute(org.atmosphere.cpr.FrameworkConfig.AUTH_PRINCIPAL, principal);
+                    }
+                    var connecting = new AtmosphereResourceImpl(config, room, request,
+                            AtmosphereResponseImpl.newInstance(), mock(BlockingIOCometSupport.class), other);
+                    assertEquals(AiEndpointHandler.Admission.REFUSED, other.admitConnection(connecting),
+                            "a connection of " + sender + " to another endpoint");
+                    other.onRequest(connecting);
+                    assertFalse(connecting.isSuspended(), "is not opened");
+                }
+            }
+            assertEquals("alice", handler.trackingIdOwner(alice.uuid()));
+            assertEquals(1, memory.getHistory(alice.uuid()).size());
+            assertEquals(1, memory.getHistory(anonymous.uuid()).size());
+
+            // Once this endpoint keeps nothing under an id, it is free for the other one.
+            handler.onStateChange(leaving(anonymous));
+            assertEquals(List.of(), memory.getHistory(anonymous.uuid()));
+            var after = new AtmosphereRequestImpl.Builder().method("GET").pathInfo("/ai/other")
+                    .headers(new HashMap<>(Map.of(HeaderConfig.X_ATMOSPHERE_TRANSPORT, "websocket",
+                            HeaderConfig.X_ATMOSPHERE_TRACKING_ID, anonymous.uuid())))
+                    .build();
+            assertEquals(AiEndpointHandler.Admission.UNCLAIMED, other.admitConnection(
+                    new AtmosphereResourceImpl(config, room, after, AtmosphereResponseImpl.newInstance(),
+                            mock(BlockingIOCometSupport.class), other)));
 
             // An id no endpoint is using is released as before.
             var unused = java.util.UUID.randomUUID().toString();

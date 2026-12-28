@@ -271,7 +271,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         HOLDING,
         /** Admitted under an id nobody holds: the connection has no identity to hold it by. */
         UNCLAIMED,
-        /** Refused: the id is another identity's. */
+        /** Refused: the id is another identity's, or in use at another AI endpoint of the application. */
         REFUSED,
         /** Refused: no room to record the id as its identity's. */
         FULL,
@@ -291,7 +291,19 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     static final int MAX_TRACKING_ID_OWNERS = 100_000;
 
     /** How many idle ids a connecting thread expires at the bound before it goes on. */
-    private static final int PRUNE_BATCH = 8;
+    static final int PRUNE_BATCH = 8;
+
+    /** The bound in effect: {@link #MAX_TRACKING_ID_OWNERS} unless a test set another. */
+    private volatile int maxTrackingIdOwners = MAX_TRACKING_ID_OWNERS;
+
+    /** Set the bound on the tracking ids held at once; for tests. */
+    void maxTrackingIdOwners(int max) {
+        this.maxTrackingIdOwners = max;
+    }
+
+    /** Set while one connecting thread makes room at the bound: the others do not scan too. */
+    private final java.util.concurrent.atomic.AtomicBoolean pruningTrackingIds =
+            new java.util.concurrent.atomic.AtomicBoolean();
 
     /**
      * How long an id stays its owner's with no connection of the owner under
@@ -997,9 +1009,12 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * Whether {@code resource}, a connection about to be suspended, may have
      * the tracking id its client named: the id is held by nobody, or by the
      * connection's own identity ({@link #sameIdentity}). An id nobody holds
-     * becomes the identity's. An id another identity holds, here or on a
-     * connection of another AI endpoint, is refused: the connection would
-     * close that identity's connection and carry on its conversation.
+     * becomes the identity's. An id another identity holds is refused: the
+     * connection would close that identity's connection and carry on its
+     * conversation. So is an id in use at another AI endpoint of the
+     * application, whoever asks ({@link ApplicationEndpoints}): what an
+     * endpoint keeps under an id is keyed by the id alone, and this
+     * connection's departure would release it.
      *
      * <p>A connection nobody authenticated has no identity to hold an id by:
      * it is admitted under an id nobody holds, which stays free, and refused
@@ -1011,12 +1026,20 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * replaces may be handled in between.</p>
      */
     Admission admitConnection(AtmosphereResource resource) {
-        joinApplication(resource.getAtmosphereConfig());
         var request = resource.getRequest();
         var uuid = resource.uuid();
         var identity = requestIdentity(request);
         var admission = new java.util.concurrent.atomic.AtomicReference<>(Admission.UNCLAIMED);
-        if (trackingIdOwners.size() >= MAX_TRACKING_ID_OWNERS && !trackingIdOwners.containsKey(uuid)) {
+        // One id is one endpoint's at a time, whoever asks: what an endpoint
+        // keeps under it is keyed by the id alone.
+        var application = joinApplication(resource.getAtmosphereConfig());
+        if (application != null) {
+            var hold = application.hold(uuid, this);
+            if (hold != ApplicationEndpoints.Hold.MINE) {
+                return hold == ApplicationEndpoints.Hold.FULL ? Admission.FULL : Admission.REFUSED;
+            }
+        }
+        if (trackingIdOwners.size() >= maxTrackingIdOwners && !trackingIdOwners.containsKey(uuid)) {
             // Before the id's entry is locked: pruning removes other entries.
             pruneTrackingIdOwners(resource);
         }
@@ -1049,13 +1072,17 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 // Nobody, or an identity that matches none, its own next poll included.
                 return null;
             }
-            if (trackingIdOwners.size() >= MAX_TRACKING_ID_OWNERS) {
+            if (trackingIdOwners.size() >= maxTrackingIdOwners) {
                 admission.set(Admission.FULL);
                 return null;
             }
             admission.set(Admission.HOLDING);
             return new TrackingIdClaim(identity, 1, now);
         });
+        if (admission.get() != Admission.HOLDING && admission.get() != Admission.UNCLAIMED) {
+            // Not admitted: the id was taken for nothing unless something is kept under it.
+            releaseHoldIfUnused(uuid);
+        }
         return admission.get();
     }
 
@@ -1099,8 +1126,9 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * Make room at the bound: expire a few idle tracking ids
      * ({@link #expireTrackingId}) on the connecting thread and leave the rest
      * to the sweeper, so one connection does not release what a full map of
-     * idle ids held. A scan that found no idle id is not repeated for a
-     * second: the map is then full of ids in use.
+     * idle ids held. One connecting thread scans at a time, and a scan that
+     * found no idle id is not repeated for a second: the map is then full of
+     * ids in use.
      */
     private void pruneTrackingIdOwners(AtmosphereResource connecting) {
         var now = System.nanoTime();
@@ -1108,17 +1136,25 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         if (last != 0 && now - last < java.util.concurrent.TimeUnit.SECONDS.toNanos(1)) {
             return;
         }
-        AtmosphereConfig config = null;
-        try {
-            config = connecting.getAtmosphereConfig();
-        } catch (RuntimeException e) {
-            logger.trace("Could not read the configuration of a connecting resource", e);
+        if (!pruningTrackingIds.compareAndSet(false, true)) {
+            // Another connecting thread is making room: one scan of the map at a time.
+            return;
         }
-        var expired = expireIdleTrackingIds(config, connecting, PRUNE_BATCH);
-        if (expired == 0) {
-            trackingIdOwnersPrunedAt.set(now == 0 ? 1 : now);
-        } else if (expired >= PRUNE_BATCH) {
-            sweepIdleTrackingIds();
+        try {
+            AtmosphereConfig config = null;
+            try {
+                config = connecting.getAtmosphereConfig();
+            } catch (RuntimeException e) {
+                logger.trace("Could not read the configuration of a connecting resource", e);
+            }
+            var expired = expireIdleTrackingIds(config, connecting, PRUNE_BATCH);
+            if (expired == 0) {
+                trackingIdOwnersPrunedAt.set(now == 0 ? 1 : now);
+            } else if (expired >= PRUNE_BATCH) {
+                sweepIdleTrackingIds();
+            }
+        } finally {
+            pruningTrackingIds.set(false);
         }
     }
 
@@ -1147,6 +1183,13 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     }
 
     /**
+     * How long an id taken for a connection being admitted is left alone by
+     * the sweep: the endpoint keeps nothing under it until the connection is
+     * set up.
+     */
+    private static final long HOLD_SETTLE_NANOS = java.util.concurrent.TimeUnit.MINUTES.toNanos(1);
+
+    /**
      * Expire every idle tracking id, off the calling thread: the release
      * calls the interceptors and may wait for a store. Run at each pass of the
      * sweeper, so an id a client left without a departure does not hold its
@@ -1154,7 +1197,9 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * a time.
      */
     private void sweepIdleTrackingIds() {
-        if (destroyed || trackingIdOwners.isEmpty() || !sweepingTrackingIds.compareAndSet(false, true)) {
+        var joined = joinedEndpoints;
+        if (destroyed || (trackingIdOwners.isEmpty() && (joined == null || joined.held() == 0))
+                || !sweepingTrackingIds.compareAndSet(false, true)) {
             return;
         }
         try {
@@ -1164,6 +1209,12 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 var binding = org.atmosphere.ai.AiEnvironment.bind(environment());
                 try {
                     expireIdleTrackingIds(durableConfig, null, Integer.MAX_VALUE);
+                    if (joined != null) {
+                        // The ids no release was asked for: a long-polling
+                        // client that stopped polling, a kept conversation
+                        // released later.
+                        joined.releaseUnused(this, HOLD_SETTLE_NANOS);
+                    }
                 } catch (RuntimeException e) {
                     logger.warn("Could not expire the idle tracking ids of {} ({})", pathTemplate, e.toString());
                 } finally {
@@ -1234,6 +1285,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                             ? null
                             : new TrackingIdClaim(held.owner(), held.admitting(),
                                     free ? held.seenNanos() : retryFrom, false));
+            releaseHoldIfUnused(uuid);
         }
     }
 
@@ -1274,6 +1326,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     private void releaseTrackingId(String uuid) {
         trackingIdOwners.computeIfPresent(uuid, (id, held) ->
                 held.admitting() > 0 || held.expiring() || liveConnections.containsKey(uuid) ? held : null);
+        releaseHoldIfUnused(uuid);
     }
 
     /** The identity {@code uuid} belongs to here, {@code null} for none; for tests. */
@@ -1293,7 +1346,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     private void refuseConnection(AtmosphereResource resource, Admission admission) {
         // Not logged with the id or the identities: they are another user's.
         var reason = switch (admission) {
-            case FULL -> MAX_TRACKING_ID_OWNERS + " tracking ids are held; no room for a new one";
+            case FULL -> maxTrackingIdOwners + " tracking ids are held; no room for a new one";
             case EXPIRING -> "what its tracking id held is being released";
             default -> "it names a tracking id held by another identity";
         };
@@ -3561,6 +3614,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                     cleanupDisconnected(recallRunOwner(uuid), uuid,
                             org.atmosphere.ai.resume.RunDisconnectGrace.isTransportLoss(event), true);
                 }
+                releaseHoldIfUnused(uuid);
             }
             lifecycle.onDisconnect(target, event);
             return;
@@ -3588,6 +3642,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                     org.atmosphere.ai.resume.RunDisconnectGrace.isTransportLoss(event),
                     resource.transport() == AtmosphereResource.TRANSPORT.LONG_POLLING);
         }
+        releaseHoldIfUnused(resource.uuid());
         lifecycle.onDisconnect(target, event);
         logger.info(logMessage, resource.uuid());
     }
@@ -3620,17 +3675,13 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
 
     /**
      * Whether {@code resource} is a close message, not a connection opened
-     * here, that names a tracking id this endpoint holds nothing under and
-     * another endpoint of the application is using. What a departure releases
-     * is keyed by the id alone: released here, it would be the other
-     * endpoint's client that loses its sessions and its conversation. An id
-     * no endpoint is using is released as before.
+     * here, that names a tracking id in use at another endpoint of the
+     * application. What a departure releases is keyed by the id alone:
+     * released here, it would be the other endpoint's client that loses its
+     * sessions and its conversation. An id no other endpoint is using is
+     * released as before.
      */
     private boolean closeMessageForAnIdInUseElsewhere(AtmosphereResource resource) {
-        var uuid = resource.uuid();
-        if (usesTrackingId(uuid)) {
-            return false;
-        }
         try {
             var request = resource.getRequest();
             if (request == null || request.getAttribute(ENDPOINT_HANDLER_ATTRIBUTE) != null
@@ -3639,7 +3690,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 return false;
             }
             var config = resource.getAtmosphereConfig() != null ? resource.getAtmosphereConfig() : durableConfig;
-            return ApplicationEndpoints.of(config).map(all -> all.usedAtAnother(uuid, this)).orElse(false);
+            return ApplicationEndpoints.of(config).map(all -> all.heldByAnother(resource.uuid(), this))
+                    .orElse(false);
         } catch (RuntimeException e) {
             // A recycled request is a connection's, not a close message being served.
             logger.trace("Could not read a departing request", e);
@@ -3661,13 +3713,37 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     /** The application's endpoints this one joined, from its first connection until {@link #destroy()}. */
     private volatile ApplicationEndpoints joinedEndpoints;
 
-    /** Join the endpoints of the application, so the others can tell which ids this one is using. */
-    private void joinApplication(AtmosphereConfig config) {
-        if (joinedEndpoints == null && !destroyed) {
-            ApplicationEndpoints.of(config).ifPresent(all -> {
-                all.add(this);
-                joinedEndpoints = all;
-            });
+    /**
+     * Join the endpoints of the application, which decides the endpoint each
+     * tracking id is in use at.
+     *
+     * @return the application's endpoints, or {@code null} for a handler used
+     *         with no application, which decides for itself alone
+     */
+    private ApplicationEndpoints joinApplication(AtmosphereConfig config) {
+        var joined = joinedEndpoints;
+        if (joined == null && !destroyed && config != null) {
+            joined = ApplicationEndpoints.of(config).orElse(null);
+            if (joined != null) {
+                joined.add(this);
+                joinedEndpoints = joined;
+                if (destroyed) {
+                    // Destroyed meanwhile: destroy() may have found nothing to leave.
+                    joined.remove(this);
+                }
+            }
+        }
+        return joined;
+    }
+
+    /**
+     * This endpoint may keep nothing under {@code uuid} any more: when so,
+     * the id is free for another endpoint of the application.
+     */
+    private void releaseHoldIfUnused(String uuid) {
+        var joined = joinedEndpoints;
+        if (joined != null && uuid != null && !usesTrackingId(uuid)) {
+            joined.release(uuid, this);
         }
     }
 
