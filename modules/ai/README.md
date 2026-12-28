@@ -1627,6 +1627,8 @@ connections, for `atmosphere.ai.tracking-id.idle` (env `LLM_TRACKING_ID_IDLE`, d
 at the next pass of the AI sweeper (every minute): the conversation kept under it is
 cleared, the interceptors' `onDisconnect` runs, and the id is free for another identity.
 A release that fails keeps the id its owner's for another idle period.
+A close message that reaches an AI endpoint which holds nothing under the id it names
+releases nothing while another AI endpoint of the application is using that id.
 
 ### OpenAI-compatible serving endpoint (inbound)
 

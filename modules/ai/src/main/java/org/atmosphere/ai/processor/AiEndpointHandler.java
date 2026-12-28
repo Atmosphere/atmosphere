@@ -1011,6 +1011,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * replaces may be handled in between.</p>
      */
     Admission admitConnection(AtmosphereResource resource) {
+        joinApplication(resource.getAtmosphereConfig());
         var request = resource.getRequest();
         var uuid = resource.uuid();
         var identity = requestIdentity(request);
@@ -3570,6 +3571,11 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                     pathTemplate);
             return;
         }
+        if (closeMessageForAnIdInUseElsewhere(resource)) {
+            logger.debug("Close message to {} ignored: it names a tracking id in use at another endpoint",
+                    pathTemplate);
+            return;
+        }
         if (!replacedUnderItsId(resource, event, resource.uuid())) {
             if (org.atmosphere.ai.resume.RunDisconnectGrace.isTransportLoss(event)) {
                 keepRoomCacheFor(resource);
@@ -3609,6 +3615,59 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             // A recycled request is a connection's, not a close message being served.
             logger.trace("Could not read a departing request", e);
             return false;
+        }
+    }
+
+    /**
+     * Whether {@code resource} is a close message, not a connection opened
+     * here, that names a tracking id this endpoint holds nothing under and
+     * another endpoint of the application is using. What a departure releases
+     * is keyed by the id alone: released here, it would be the other
+     * endpoint's client that loses its sessions and its conversation. An id
+     * no endpoint is using is released as before.
+     */
+    private boolean closeMessageForAnIdInUseElsewhere(AtmosphereResource resource) {
+        var uuid = resource.uuid();
+        if (usesTrackingId(uuid)) {
+            return false;
+        }
+        try {
+            var request = resource.getRequest();
+            if (request == null || request.getAttribute(ENDPOINT_HANDLER_ATTRIBUTE) != null
+                    || !org.atmosphere.cpr.HeaderConfig.DISCONNECT_TRANSPORT_MESSAGE.equalsIgnoreCase(
+                            request.getHeader(org.atmosphere.cpr.HeaderConfig.X_ATMOSPHERE_TRANSPORT))) {
+                return false;
+            }
+            var config = resource.getAtmosphereConfig() != null ? resource.getAtmosphereConfig() : durableConfig;
+            return ApplicationEndpoints.of(config).map(all -> all.usedAtAnother(uuid, this)).orElse(false);
+        } catch (RuntimeException e) {
+            // A recycled request is a connection's, not a close message being served.
+            logger.trace("Could not read a departing request", e);
+            return false;
+        }
+    }
+
+    /**
+     * Whether this endpoint keeps anything under the tracking id {@code uuid}:
+     * a connection, an owner, a long-polling client between two polls, or a
+     * conversation kept for a run or a reconnect.
+     */
+    boolean usesTrackingId(String uuid) {
+        return uuid != null && (trackingIdOwners.containsKey(uuid) || liveConnections.containsKey(uuid)
+                || keptMemory.contains(uuid) || deferredReleases.containsKey(uuid)
+                || longPollingClients.tracks(uuid));
+    }
+
+    /** The application's endpoints this one joined, from its first connection until {@link #destroy()}. */
+    private volatile ApplicationEndpoints joinedEndpoints;
+
+    /** Join the endpoints of the application, so the others can tell which ids this one is using. */
+    private void joinApplication(AtmosphereConfig config) {
+        if (joinedEndpoints == null && !destroyed) {
+            ApplicationEndpoints.of(config).ifPresent(all -> {
+                all.add(this);
+                joinedEndpoints = all;
+            });
         }
     }
 
@@ -3871,6 +3930,10 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             destroyed = true;
         }
         StreamingSessionSweeper.removeTask(trackingIdSweep);
+        var joined = joinedEndpoints;
+        if (joined != null) {
+            joined.remove(this);
+        }
         for (var session : List.copyOf(leftOpenSessions)) {
             endRunOnDestroy(session);
         }

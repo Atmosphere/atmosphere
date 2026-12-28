@@ -205,6 +205,11 @@ final class LongPollingClients {
     }
 
     /** Wait for the poll opening {@code trackingId}'s connection; {@code false} when it took too long. */
+    /** Whether a long-polling client is tracked under {@code trackingId}, between two polls included. */
+    boolean tracks(String trackingId) {
+        return clients.containsKey(trackingId);
+    }
+
     private static boolean awaitOpening(CountDownLatch prior, String trackingId) {
         try {
             if (prior.await(OPENING_WAIT_MS, TimeUnit.MILLISECONDS)) {

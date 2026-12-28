@@ -1118,6 +1118,49 @@ class AiEndpointHandlerReattachGraceTest {
     }
 
     /**
+     * What a departure releases is keyed by the tracking id alone. A close
+     * message sent to another AI endpoint of the application, which holds
+     * nothing under the id, must release nothing of the endpoint that is
+     * using it, whoever sent it and whether or not the id has an owner.
+     */
+    @Test
+    void aCloseMessageSentToAnotherEndpointReleasesNothingOfAnIdInUseHere() throws Exception {
+        var memory = new InMemoryConversationMemory();
+        newHandler(new HeldRuntime(), memory);
+        var other = new AiEndpointHandler(new HeldEndpoint(),
+                HeldEndpoint.class.getDeclaredMethod("onPrompt", String.class, StreamingSession.class),
+                30_000L, "", "/ai/other", new HeldRuntime(), List.<AiInterceptor>of(),
+                memory, AnnotatedLifecycle.scan(HeldEndpoint.class));
+        try {
+            // Alice long-polls here and is between two polls: nothing is suspended under her id.
+            var alice = connectionOf("alice", java.util.UUID.randomUUID().toString());
+            handler.onRequest(alice);
+            memory.addMessage(alice.uuid(), org.atmosphere.ai.llm.ChatMessage.user("Alice's question"));
+            assertTrue(new BlockingIOCometSupport(config).completeLifecycle(alice, false));
+            // Somebody nobody authenticated is connected here.
+            var anonymous = connectionOf(null, java.util.UUID.randomUUID().toString());
+            handler.onRequest(anonymous);
+            memory.addMessage(anonymous.uuid(), org.atmosphere.ai.llm.ChatMessage.user("a question"));
+
+            for (var sender : java.util.Arrays.asList("bob", null, "alice")) {
+                other.onStateChange(leaving(closeMessageOf(sender, alice.uuid())));
+                other.onStateChange(leaving(closeMessageOf(sender, anonymous.uuid())));
+                assertEquals("alice", handler.trackingIdOwner(alice.uuid()), "sent by " + sender);
+                assertEquals(1, memory.getHistory(alice.uuid()).size(), "sent by " + sender);
+                assertEquals(1, memory.getHistory(anonymous.uuid()).size(), "sent by " + sender);
+            }
+
+            // An id no endpoint is using is released as before.
+            var unused = java.util.UUID.randomUUID().toString();
+            memory.addMessage(unused, org.atmosphere.ai.llm.ChatMessage.user("left over"));
+            other.onStateChange(leaving(closeMessageOf(null, unused)));
+            assertEquals(List.of(), memory.getHistory(unused));
+        } finally {
+            other.destroy();
+        }
+    }
+
+    /**
      * The connection carries a guard for the close messages naming its id:
      * it lets through the identity the connection was opened with, as the
      * handler knows it (here an {@code ai.userId} with no principal), and no
