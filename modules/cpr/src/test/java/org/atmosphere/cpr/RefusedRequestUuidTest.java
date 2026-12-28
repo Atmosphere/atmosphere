@@ -15,6 +15,13 @@
  */
 package org.atmosphere.cpr;
 
+import org.atmosphere.websocket.WebSocketProcessor;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.List;
+import java.util.HashMap;
+import org.atmosphere.websocket.WebSocketHandlerAdapter;
+import org.atmosphere.websocket.WebSocket;
+import org.atmosphere.websocket.DefaultWebSocketProcessor;
 import org.atmosphere.auth.TokenValidator;
 import org.atmosphere.interceptor.AuthInterceptor;
 import org.junit.jupiter.api.AfterEach;
@@ -23,6 +30,9 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.atmosphere.cpr.TrackingIdTestServer.ID;
 import static org.atmosphere.cpr.TrackingIdTestServer.PATH;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -84,6 +94,87 @@ class RefusedRequestUuidTest {
         assertNotEquals(ID, unmapped.resource().uuid(), "the socket may stay open: not under the uuid it named");
         server.processor.close(unmapped, 1000);
         server.assertHolds(alice, connection);
+    }
+
+    /** A handshake the framework turns away before any interceptor runs is not opened at a WebSocketHandler. */
+    @Test
+    void aHandshakeTurnedAwayBeforeItsAuthenticationIsNotOpened() throws Exception {
+        var opened = new CopyOnWriteArrayList<String>();
+        server.framework.addWebSocketHandler("/ws", new WebSocketHandlerAdapter() {
+            @Override
+            public void onOpen(WebSocket webSocket) {
+                opened.add(webSocket.resource().uuid());
+            }
+        });
+        var alice = server.open("/ws", ALICE);
+        var connection = alice.resource();
+
+        var refused = server.open("/ws", Map.of("Connection", "x", "sec-websocket-version", "13"));
+
+        assertTrue(refused.closed);
+        assertEquals(List.of(ID), opened);
+        assertSame(connection, server.framework.atmosphereFactory().findResource(ID).orElseThrow());
+        assertFalse(alice.closed || connection.isCancelled());
+    }
+
+    /** No AtmosphereHandler maps its path, so no interceptor applies there: nothing refused the connection. */
+    @Test
+    void aWebSocketHandlerRegisteredOnTheProcessorAloneIsOpened() throws Exception {
+        var opened = new CopyOnWriteArrayList<String>();
+        server.processor.registerWebSocketHandler("/alone", new WebSocketProcessor.WebSocketHandlerProxy(
+                new WebSocketHandlerAdapter() {
+                    @Override
+                    public void onOpen(WebSocket webSocket) {
+                        opened.add(webSocket.resource().uuid());
+                    }
+                }));
+
+        var socket = server.open("/alone", Map.of());
+
+        assertEquals(List.of(ID), opened);
+        assertFalse(socket.closed);
+
+        // Nothing checked who the next one is: it does not take the first one's uuid.
+        var other = server.open("/alone", Map.of());
+        assertEquals(2, opened.size());
+        assertNotEquals(ID, other.resource().uuid());
+        assertSame(socket.resource(), server.framework.atmosphereFactory().findResource(ID).orElseThrow());
+        assertFalse(socket.closed);
+    }
+
+    /** The query string of a WebSocket does not decide whether its request is an upgrade. */
+    @Test
+    void theQueryStringLeavesTheConnectionHeaderAlone() {
+        var request = new AtmosphereRequestImpl.Builder().queryStrings(new HashMap<>(Map.of(
+                "Connection", new String[] {"x"}, "upgrade", new String[] {"x"}, "X-Other", new String[] {"y"}))).build();
+
+        var headers = DefaultWebSocketProcessor.configureHeader(request);
+
+        assertEquals("y", headers.get("X-Other"));
+        assertFalse(headers.containsKey("Connection") || headers.containsKey("upgrade"), headers.toString());
+    }
+
+    @Test
+    void aSocketNoWebSocketHandlerMapsIsNotReportedAsTheEndOfTheConnectionItNamed() throws Exception {
+        var ended = new CopyOnWriteArrayList<String>();
+        server.framework.addWebSocketHandler("/ws", new WebSocketHandlerAdapter());
+        var alice = server.open("/ws", ALICE);
+        server.framework.atmosphereResourceListener(new AtmosphereResourceListener() {
+            @Override
+            public void onSuspended(String uuid) {
+            }
+
+            @Override
+            public void onDisconnect(String uuid) {
+                ended.add(uuid);
+            }
+        });
+
+        assertThrows(AtmosphereMappingException.class, () -> server.open("/nowhere", Map.of()));
+
+        assertEquals(1, ended.size());
+        assertNotEquals(ID, ended.get(0));
+        assertFalse(alice.closed);
     }
 
     @Test

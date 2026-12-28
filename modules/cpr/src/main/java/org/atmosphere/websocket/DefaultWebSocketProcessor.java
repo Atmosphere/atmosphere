@@ -291,17 +291,35 @@ public class DefaultWebSocketProcessor implements WebSocketProcessor, Serializab
                 proxy = postProcessMapping(webSocket, request, handler);
             }
 
-            dispatch(webSocket, request, response);
+            // The dispatch replaces it with the one that maps the path.
+            var placeholder = r.getAtmosphereHandler();
+            boolean served = dispatched(webSocket, request, response);
+            boolean turnedAway = !served || response.getStatus() >= 400;
+            if (served && proxy != null && response.getStatus() == 404 && r.getAtmosphereHandler() == placeholder) {
+                // A WebSocketHandler registered here alone, at a path no AtmosphereHandler maps, is
+                // served without one. No interceptor applies there, so nothing refused the connection,
+                // and nothing checked that the uuid its client named is not another connection's.
+                turnedAway = false;
+                var named = framework.atmosphereFactory().findResource(r.uuid()).orElse(null);
+                if (named != null && named != r) {
+                    ((AtmosphereResourceImpl) r).renewUuid();
+                }
+            }
 
-            if (proxy == null && response.getStatus() >= 400
-                    && webSocket.resource() instanceof AtmosphereResourceImpl refused && !refused.isSuspended()) {
+            if (turnedAway && webSocket.resource() instanceof AtmosphereResourceImpl refused && !refused.isSuspended()) {
                 // Turned away (no handler maps the path, for one), though its socket may stay
                 // open: it gives up the uuid its client named, which may be another connection's.
                 refused.renewUuid();
+                if (proxy != null) {
+                    // It may not have reached the interceptors that authenticate it.
+                    refused.close();
+                }
             }
 
-            // A connection the dispatch refused is closed: its handler never sees it.
-            if (proxy != null && webSocket.resource() != null && !webSocket.resource().isCancelled()) {
+            // A connection the dispatch refused is closed: its handler never sees it, nor one
+            // that is left open but may not be suspended.
+            if (proxy != null && webSocket.resource() instanceof AtmosphereResourceImpl opened
+                    && !opened.isCancelled() && !opened.disableSuspend()) {
                 webSocket.webSocketHandler(proxy).resource().suspend(-1);
                 proxy.onOpen(webSocket);
             }
@@ -335,6 +353,10 @@ public class DefaultWebSocketProcessor implements WebSocketProcessor, Serializab
             if (cleanUpAfterDisconnect) {
                 logger.warn("Problem opening websocket for {}", r.uuid());
                 unregister(r);
+                if (!r.isSuspended()) {
+                    // The listeners told of its end must not take it for another connection's.
+                    ((AtmosphereResourceImpl) r).renewUuid();
+                }
 
                 ((AtmosphereResourceEventImpl) r.getAtmosphereResourceEvent()).setCancelled(true);
                 ((AsynchronousProcessor) framework.getAsyncSupport()).completeLifecycle(r, true);
@@ -695,7 +717,12 @@ public class DefaultWebSocketProcessor implements WebSocketProcessor, Serializab
      * @param r       a {@link AtmosphereResponse}
      */
     public final void dispatch(WebSocket webSocket, final AtmosphereRequest request, final AtmosphereResponse r) {
-        if (request == null) return;
+        dispatched(webSocket, request, r);
+    }
+
+    /** {@link #dispatch}, telling whether the request was served: {@code false} when that threw. */
+    private boolean dispatched(WebSocket webSocket, AtmosphereRequest request, AtmosphereResponse r) {
+        if (request == null) return true;
 
         try {
             framework.doCometSupport(request, r);
@@ -706,12 +733,13 @@ public class DefaultWebSocketProcessor implements WebSocketProcessor, Serializab
                             .request(request)
                             .status(500)
                             .statusMessage("Server Error").build()));
-            return;
+            return false;
         }
 
         if (r.getStatus() >= 400) {
             webSocketProtocol.onError(webSocket, new WebSocketException("Status code higher or equal than 400", r));
         }
+        return true;
     }
 
     @Override
@@ -945,7 +973,10 @@ public class DefaultWebSocketProcessor implements WebSocketProcessor, Serializab
         String s;
         while (e.hasMoreElements()) {
             s = e.nextElement();
-            headers.put(s, request.getParameter(s));
+            // A WebSocket's request is an upgrade, whatever its query string says.
+            if (!"connection".equalsIgnoreCase(s) && !"upgrade".equalsIgnoreCase(s)) {
+                headers.put(s, request.getParameter(s));
+            }
         }
 
         headers.put(HeaderConfig.X_ATMOSPHERE_TRANSPORT, HeaderConfig.WEBSOCKET_TRANSPORT);

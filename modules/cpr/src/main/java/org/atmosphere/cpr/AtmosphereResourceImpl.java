@@ -1129,6 +1129,11 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
         return this;
     }
 
+    /** Whether {@link #suspend()} does nothing. */
+    public boolean disableSuspend() {
+        return disableSuspend;
+    }
+
     @Override
     public HttpSession session(boolean create) {
         if (config.isSupportSession() && session == null) {
