@@ -282,13 +282,20 @@ public class AtmosphereAdminAutoConfiguration {
             // mutation/pre-redaction-content channel (Correctness Invariant #6 —
             // default deny). Applications that expose admin writes intentionally
             // can inject their own ControlAuthorizer bean.
+            // Without that bean a write needs a principal and the admin's authorizer,
+            // as over HTTP: DENY_ALL with atmosphere.admin.require-principal=false.
             ControlAuthorizer writeAuthorizer = customAuthorizer != null
+                    ? customAuthorizer
+                    : (action, target, principal) ->
+                            ControlAuthorizer.REQUIRE_PRINCIPAL.authorize(action, target, principal)
+                                    && admin.authorizer().authorize(action, target, principal);
+            ControlAuthorizer contentReadAuthorizer = customAuthorizer != null
                     ? customAuthorizer
                     : ControlAuthorizer.REQUIRE_PRINCIPAL;
             var contentGated = contentReadAuthRequired(env);
             var bridge = new AdminMcpBridge(admin, mcpRegistry,
                     customAuthorizer != null ? customAuthorizer : ControlAuthorizer.ALLOW_ALL,
-                    contentGated ? writeAuthorizer : ControlAuthorizer.ALLOW_ALL,
+                    contentGated ? contentReadAuthorizer : ControlAuthorizer.ALLOW_ALL,
                     () -> contentGated ? requiredRole(env) : null);
             bridge.registerReadTools();
             if (Boolean.TRUE.toString().equalsIgnoreCase(

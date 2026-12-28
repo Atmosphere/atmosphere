@@ -115,7 +115,8 @@ Spring Boot 3 starter and Quarkus:
 
    Returns 401 when all applicable sources are null/blank.
 3. **`ControlAuthorizer`** — user-supplied `@Bean` / CDI bean wins;
-   fallback is `REQUIRE_PRINCIPAL`. Returns 403 on deny.
+   fallback is `REQUIRE_PRINCIPAL`, or `DENY_ALL` on Spring Boot with
+   `atmosphere.admin.require-principal=false`. Returns 403 on deny.
 
 Every decision (grant and deny) is recorded in the audit log. The log is
 bounded (1000 entries); the refusals recorded without a principal, which any
@@ -543,7 +544,7 @@ Three of them return recorded content and are gated as the [HTTP reads of the sa
 
 When `atmosphere-verifier` is on the classpath, the static plan-and-verify ("Guardians") stack is also exposed read-only: `atmosphere_verifier_summary` (active chain, SMT solver, policy), `atmosphere_verifier_examples`, and `atmosphere_verifier_check` (plan a goal and run every verifier over the resulting plan *without executing it* — status `verified`/`refused` with the per-verifier violations). The mutating verify-then-execute path stays behind the admin write gate.
 
-**Write tools** (opt-in via `atmosphere.admin-mcp-write-tools=true`): `atmosphere_broadcast`, `atmosphere_disconnect_resource`, `atmosphere_destroy_broadcaster`, `atmosphere_cancel_task`, `atmosphere_resume_run`, and `atmosphere_read_tape` when `atmosphere-ai` is on the classpath. Gated by `atmosphere.admin.required-role`, as above, then by the `ControlAuthorizer` SPI.
+**Write tools** (opt-in via `atmosphere.admin-mcp-write-tools=true`): `atmosphere_broadcast`, `atmosphere_disconnect_resource`, `atmosphere_destroy_broadcaster`, `atmosphere_cancel_task`, `atmosphere_resume_run`, and `atmosphere_read_tape` when `atmosphere-ai` is on the classpath. Gated by `atmosphere.admin.required-role`, as above, then by the `ControlAuthorizer` SPI: the application's bean, else an authenticated principal, or nobody with `atmosphere.admin.require-principal=false`, as for the HTTP writes.
 
 **Parked-run tools** (registered with the write tools when `atmosphere-ai` is on the classpath, each gated in the same way and audit-logged, a denied call included). They act on the application the admin serves. The list shows the runs this node holds; `atmosphere_run_output` reads the replay buffer of a run registered on this node; `atmosphere_cancel_parked_run` also ends a run its journal records parked that no node here holds (one whose node restarted, say), and on a journal shared by several nodes that includes a run another node holds: the cancel records the run ended in the journal, but does not end that node's parked question, its hold of the run or its replay buffer. See *Parked runs* in the AI module's README:
 
