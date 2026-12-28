@@ -397,7 +397,12 @@ permissions the MCP request carried), the application's `ToolPermissionPolicy`,
 the execution time limit, and `@RequiresApproval`, which refuses the call because an
 MCP caller cannot be asked.
 
-The same holds when that method also carries `@McpTool` under the same name.
+The same holds when that method also carries `@McpTool` under the same name. The
+`@AiTool` declaration then describes the call: its arguments are named by `@Param`,
+not `@McpParam`, and the parameters only a direct MCP call can fill
+(`McpServerContext`, `McpInputContext`, a `StreamingSession` for a `topic`) are not
+supplied. Give the two annotations different names, or declare two methods, to keep
+such a tool callable directly; a direct call passes none of the gates above.
 
 A method declared with `@McpTool` only is called directly, behind the MCP admission
 above (authorization of the endpoint and `PolicyAdmissionGate`). The
