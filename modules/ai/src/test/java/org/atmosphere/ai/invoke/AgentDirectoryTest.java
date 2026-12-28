@@ -162,7 +162,7 @@ class AgentDirectoryTest {
     }
 
     @Test
-    void anApprovalIdThisPipelineDoesNotHoldRunsAsAPrompt() throws Exception {
+    void anApprovalIdThisPipelineDoesNotHoldIsNotRunAsAPrompt() throws Exception {
         var target = new Support();
         var agent = support("support", target, ScriptedRuntime.answering("ok"));
 
@@ -170,7 +170,7 @@ class AgentDirectoryTest {
             var events = ScriptedRuntime.drain(cursor);
             assertTrue(events.getLast() instanceof AiEvent.Complete || events.getLast() instanceof AiEvent.Error);
         }
-        // An unknown approval id is not an answer this pipeline holds: it runs as a prompt.
-        assertEquals(List.of("acme"), target.tenants);
+        // Nothing waits for it, and it is an answer to a tool approval, not a question for the model.
+        assertEquals(List.of(), target.tenants);
     }
 }
