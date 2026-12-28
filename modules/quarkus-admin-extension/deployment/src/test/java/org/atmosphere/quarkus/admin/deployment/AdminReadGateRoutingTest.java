@@ -65,6 +65,17 @@ public class AdminReadGateRoutingTest {
         assertEquals(401, status(path), "anonymous GET " + path);
     }
 
+    /**
+     * The path of these reads, once decoded, has a segment more than any
+     * gated path: only the template of the method the router matched says
+     * that a gated read is being served.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"/api/admin/journal/a%2Fb/tree", "/api/admin/agents/a%2Fb/facts?userId=u"})
+    public void anEncodedSlashInAnIdIsStillTheGatedRead(String path) throws Exception {
+        assertEquals(401, status(path), "anonymous GET " + path);
+    }
+
     @Test
     public void theOpenReadPlaneStaysOpen() throws Exception {
         assertNotEquals(401, status("/api/admin/overview"), "a metadata read needs no credentials by default");

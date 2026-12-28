@@ -43,8 +43,10 @@ import java.util.Map;
  * so a token that works for writes also works for reads.</p>
  *
  * <p>Registered as a JAX-RS {@code @Provider} so Quarkus picks it up
- * automatically; the {@code @PreMatching} + path check keeps the
- * filter scoped to the admin URI space.</p>
+ * automatically. It runs after matching on purpose: it reads the path
+ * template of the resource method the router matched, and the path check
+ * covers a request with no matched template and keeps the filter scoped
+ * to the admin URI space.</p>
  */
 @Provider
 @Priority(100)
