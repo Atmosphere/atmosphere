@@ -196,6 +196,26 @@ describe.each(EVAL_PAGES)('eval dashboard (%s)', (_host, html) => {
     expect(d.doc.getElementById('record-runs')!.hidden).toBe(true)
   })
 
+  /**
+   * With atmosphere.admin.http-read-auth-required=true the gate answers every
+   * admin read before it is routed, on a host without the eval API too.
+   */
+  it.each([401, 403])('says the eval API may not be served when every admin read is refused (%i)', async (status) => {
+    const d = boot(html, {
+      '/evals/baselines': { status, body: { error: 'Refused' } },
+      '/evals/runs': { status, body: { error: 'Refused' } },
+    })
+    await settle()
+
+    const message = d.doc.getElementById('status')!.textContent
+    expect(message).toContain('may not serve')
+    expect(message).toContain('Spring Boot 3 starter has none')
+    expect(d.doc.querySelector('#baseline-table')!.textContent).toContain(`Access denied (HTTP ${status})`)
+    expect(d.doc.querySelector('#runs-table')!.textContent).toContain(`Access denied (HTTP ${status})`)
+    // That flag would not open them: the general gate refused.
+    expect(d.doc.querySelector('#runs-table')!.textContent).not.toContain('content-read-auth-required')
+  })
+
   it('still reports a refused read of the runs beside the open baselines', async () => {
     const d = boot(html, {
       '/evals/baselines': {

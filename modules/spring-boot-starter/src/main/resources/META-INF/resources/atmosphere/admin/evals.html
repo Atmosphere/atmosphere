@@ -179,6 +179,10 @@
         renderNotServed();
         return;
       }
+      if (baselines.status === 401 || baselines.status === 403) {
+        renderReadsRefused(baselines.status);
+        return;
+      }
       if (!baselines.ok) throw new Error('GET /api/admin/evals/baselines returned ' + baselines.status);
       renderBaselines(await baselines.json());
     } catch (e) {
@@ -209,6 +213,19 @@
     document.getElementById('record-runs').hidden = true;
     setStatus('This application does not serve the eval API (/api/admin/evals): the Spring Boot 3 '
       + 'starter has none. Use atmosphere-spring-boot-starter on Spring Boot 4.', 'error');
+  }
+
+  // The baselines are open unless the application gates every admin read, and
+  // that gate answers before the request is routed: the same refusal comes from
+  // a host with no eval API, so the page cannot tell the two apart.
+  function renderReadsRefused(status) {
+    document.querySelector('#baseline-table tbody').innerHTML =
+      `<tr><td colspan="5" class="empty">Access denied (HTTP ${status})</td></tr>`;
+    document.querySelector('#runs-table tbody').innerHTML =
+      `<tr><td colspan="6" class="empty">Access denied (HTTP ${status})</td></tr>`;
+    setStatus(`This application refused the read (HTTP ${status}) before looking for the eval API `
+      + '(/api/admin/evals), which it may not serve. The Spring Boot 4 starter serves it: authenticate '
+      + 'the request. The Spring Boot 3 starter has none, and no credentials will load it.', 'error');
   }
 
   // What a failed read of the runs renders instead of its empty state.
