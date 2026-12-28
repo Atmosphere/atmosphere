@@ -156,6 +156,13 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
     @Override
     public void postInspect(AtmosphereResource r) {
         var uuid = r.uuid();
+        if (!r.isSuspended() && r.transport() != AtmosphereResource.TRANSPORT.WEBSOCKET
+                && !registeredListeners.contains(uuid)) {
+            // The request is over, and no connection of its client is tracked: nothing
+            // will tell of its end, and the client may name another uuid next time.
+            authenticatedResources.remove(uuid);
+            return;
+        }
         if (authenticatedResources.contains(uuid) && registeredListeners.add(uuid)) {
             r.addEventListener(new AtmosphereResourceEventListenerAdapter() {
                 @Override
@@ -186,6 +193,9 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
         r.getRequest().setAttribute(FrameworkConfig.AUTH_PRINCIPAL, valid.principal());
         r.getRequest().setAttribute(FrameworkConfig.AUTH_CLAIMS, valid.claims());
         r.getRequest().setAttribute(AUTHENTICATED_BY, this);
+        if (r.getRequest().getAttribute(FrameworkConfig.REJECTED_REQUEST) == this) {
+            r.getRequest().removeAttribute(FrameworkConfig.REJECTED_REQUEST);
+        }
         authenticatedResources.add(r.uuid());
     }
 
@@ -240,6 +250,8 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
         logger.debug("Auth rejected for client {}: {}", r.uuid(), reason);
 
         giveUpClientNamedUuid(r);
+        // The interceptors' postInspect still runs.
+        r.getRequest().setAttribute(FrameworkConfig.REJECTED_REQUEST, this);
         if (disconnectOnFailure) {
             try {
                 r.getResponse().setStatus(401);

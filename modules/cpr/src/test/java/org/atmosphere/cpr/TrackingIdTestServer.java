@@ -138,7 +138,11 @@ final class TrackingIdTestServer {
 
     /** The status an HTTP request over {@code transport} is answered. */
     int http(String method, String transport, Map<String, String> headers) throws Exception {
-        var request = request(PATH, transport, headers).method(method).body("POST".equals(method) ? "post" : "").build();
+        return http(PATH, method, transport, headers, "POST".equals(method) ? "post" : "");
+    }
+
+    int http(String path, String method, String transport, Map<String, String> headers, String body) throws Exception {
+        var request = request(path, transport, headers).method(method).body(body).build();
         var response = AtmosphereResponseImpl.newInstance(request);
         framework.doCometSupport(request, response);
         return response.getStatus();

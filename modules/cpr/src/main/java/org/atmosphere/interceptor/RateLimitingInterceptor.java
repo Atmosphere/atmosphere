@@ -22,6 +22,7 @@ import org.atmosphere.cpr.AtmosphereInterceptorAdapter;
 import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.AtmosphereResourceEvent;
 import org.atmosphere.cpr.AtmosphereResourceEventListenerAdapter;
+import org.atmosphere.cpr.FrameworkConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -59,6 +60,7 @@ public class RateLimitingInterceptor extends AtmosphereInterceptorAdapter {
 
     private final Map<String, TokenBucket> buckets = new ConcurrentHashMap<>();
     private final Set<String> registeredListeners = ConcurrentHashMap.newKeySet();
+    private final AtomicLong nextEviction = new AtomicLong(System.nanoTime());
     private final AtomicLong totalDropped = new AtomicLong();
     private final AtomicLong totalDisconnected = new AtomicLong();
 
@@ -79,11 +81,17 @@ public class RateLimitingInterceptor extends AtmosphereInterceptorAdapter {
     public Action inspect(AtmosphereResource r) {
         super.inspect(r);
 
+        evictIdleBuckets();
         var uuid = r.uuid();
         var bucket = buckets.computeIfAbsent(uuid,
                 k -> new TokenBucket(maxMessages, windowNanos));
 
+        var request = r.getRequest();
         if (bucket.tryConsume()) {
+            // The frames of a WebSocket share the attributes of its handshake.
+            if (request != null && request.getAttribute(FrameworkConfig.REJECTED_REQUEST) == this) {
+                request.removeAttribute(FrameworkConfig.REJECTED_REQUEST);
+            }
             return Action.CONTINUE;
         }
 
@@ -92,6 +100,10 @@ public class RateLimitingInterceptor extends AtmosphereInterceptorAdapter {
             case DROP -> {
                 totalDropped.incrementAndGet();
                 logger.debug("Rate limit exceeded for client {}, dropping message", uuid);
+                // The interceptors' postInspect still runs.
+                if (request != null && request.getAttribute(FrameworkConfig.REJECTED_REQUEST) == null) {
+                    request.setAttribute(FrameworkConfig.REJECTED_REQUEST, this);
+                }
                 yield Action.SKIP_ATMOSPHEREHANDLER;
             }
             case DISCONNECT -> {
@@ -109,6 +121,10 @@ public class RateLimitingInterceptor extends AtmosphereInterceptorAdapter {
 
     @Override
     public void postInspect(AtmosphereResource r) {
+        if (!r.isSuspended() && r.transport() != AtmosphereResource.TRANSPORT.WEBSOCKET) {
+            // The request is over and nothing will tell of its end: its bucket is evicted once idle.
+            return;
+        }
         var uuid = r.uuid();
         // Register cleanup listener only once per resource to avoid growing the listener list
         if (buckets.containsKey(uuid) && registeredListeners.add(uuid)) {
@@ -124,13 +140,29 @@ public class RateLimitingInterceptor extends AtmosphereInterceptorAdapter {
                     buckets.remove(uuid);
                     registeredListeners.remove(uuid);
                 }
+
+                @Override
+                public void onResume(AtmosphereResourceEvent event) {
+                    // The client of a long-poll comes back, to the same bucket.
+                    registeredListeners.remove(uuid);
+                }
             });
+        }
+    }
+
+    /** A bucket nothing was taken from for a whole window is full again, as a new one is. */
+    private void evictIdleBuckets() {
+        long now = System.nanoTime();
+        long due = nextEviction.get();
+        if (now - due >= 0 && nextEviction.compareAndSet(due, now + windowNanos)) {
+            buckets.values().removeIf(bucket -> bucket.idleAt(now));
         }
     }
 
     @Override
     public void destroy() {
         buckets.clear();
+        registeredListeners.clear();
     }
 
     /**
@@ -206,6 +238,15 @@ public class RateLimitingInterceptor extends AtmosphereInterceptorAdapter {
                     return true;
                 }
                 return false;
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        boolean idleAt(long now) {
+            lock.lock();
+            try {
+                return now - lastRefillNanos >= windowNanos;
             } finally {
                 lock.unlock();
             }

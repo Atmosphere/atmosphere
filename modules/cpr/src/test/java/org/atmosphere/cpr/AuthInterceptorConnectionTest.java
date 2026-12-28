@@ -15,6 +15,11 @@
  */
 package org.atmosphere.cpr;
 
+import org.atmosphere.interceptor.AtmosphereResourceLifecycleInterceptor;
+import org.atmosphere.handler.AbstractReflectorAtmosphereHandler;
+import org.atmosphere.interceptor.BroadcastOnPostAtmosphereInterceptor;
+import org.atmosphere.websocket.WebSocketHandlerAdapter;
+import org.atmosphere.websocket.WebSocket;
 import org.atmosphere.auth.TokenValidator;
 import org.atmosphere.interceptor.AuthInterceptor;
 import org.junit.jupiter.api.AfterEach;
@@ -44,7 +49,7 @@ class AuthInterceptorConnectionTest {
     private final Set<String> tokens = ConcurrentHashMap.newKeySet();
     private TrackingIdTestServer server;
 
-    private void start(boolean disconnectOnFailure) throws Exception {
+    private void start(boolean disconnectOnFailure, AtmosphereInterceptor... others) throws Exception {
         tokens.add("alice");
         var auth = new AuthInterceptor(token -> tokens.contains(token)
                 ? new TokenValidator.Valid(token) : new TokenValidator.Invalid("unknown token")) {
@@ -55,7 +60,9 @@ class AuthInterceptorConnectionTest {
                 super.configure(config);
             }
         };
-        server = new TrackingIdTestServer(auth);
+        var interceptors = new java.util.ArrayList<AtmosphereInterceptor>(List.of(auth));
+        interceptors.addAll(List.of(others));
+        server = new TrackingIdTestServer(interceptors.toArray(AtmosphereInterceptor[]::new));
     }
 
     @AfterEach
@@ -93,6 +100,61 @@ class AuthInterceptorConnectionTest {
         assertEquals(List.of(), server.handled, "its frames are not those of Alice's authenticated socket");
         server.assertHolds(alice, connection);
         assertFalse(rejected.written.toString().contains("after"), "it is subscribed to nothing");
+    }
+
+    @Test
+    void aRejectedWebSocketThatIsNotDisconnectedIsNotOpenedAtItsWebSocketHandler() throws Exception {
+        start(false);
+        var opened = new java.util.concurrent.CopyOnWriteArrayList<WebSocket>();
+        server.framework.addWebSocketHandler("/ws", new WebSocketHandlerAdapter() {
+            @Override
+            public void onOpen(WebSocket webSocket) {
+                opened.add(webSocket);
+            }
+        });
+        var alice = server.open("/ws", ALICE);
+
+        server.open("/ws", Map.of());
+
+        assertEquals(List.of(alice), opened);
+    }
+
+    /** The broadcasts are asynchronous, in order: the authenticated one shows the others would have come first. */
+    @Test
+    void whatARejectedRequestCarriesIsNotBroadcast() throws Exception {
+        start(false, new BroadcastOnPostAtmosphereInterceptor());
+        // Leaves the body to the interceptor.
+        server.framework.addAtmosphereHandler("/posted", new AbstractReflectorAtmosphereHandler.Default(),
+                List.of(new AtmosphereResourceLifecycleInterceptor()));
+        var alice = server.open("/posted", ALICE);
+
+        assertEquals(401, server.http("/posted", "POST", HeaderConfig.LONG_POLLING_TRANSPORT, Map.of(), "from-nobody"));
+        var rejected = server.open("/posted", Map.of());
+        server.processor.invokeWebSocketProtocol(rejected, "from-the-rejected-socket");
+        server.http("/posted", "POST", HeaderConfig.LONG_POLLING_TRANSPORT, ALICE, "from-alice");
+
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (!alice.written.toString().contains("from-alice") && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertEquals("from-alice", alice.written.toString().strip());
+    }
+
+    /** A request that never suspends has no end to be told of: nothing is kept under the uuid it names. */
+    @Test
+    void anAuthenticatedRequestThatIsOverIsNotCounted() throws Exception {
+        start(true);
+        var auth = server.framework.interceptors().stream().filter(AuthInterceptor.class::isInstance)
+                .map(AuthInterceptor.class::cast).findFirst().orElseThrow();
+        for (int i = 0; i < 5; i++) {
+            server.http("POST", HeaderConfig.LONG_POLLING_TRANSPORT, Map.of(HeaderConfig.X_ATMOSPHERE_AUTH, "alice",
+                    HeaderConfig.X_ATMOSPHERE_TRACKING_ID, "request-" + i));
+        }
+        assertEquals(0, auth.authenticatedCount());
+
+        server.open(PATH, ALICE);
+        server.http("POST", HeaderConfig.LONG_POLLING_TRANSPORT, ALICE);
+        assertEquals(1, auth.authenticatedCount(), "a connection is, and a request beside it changes nothing");
     }
 
     @Test

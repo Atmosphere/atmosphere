@@ -19,6 +19,7 @@ import org.atmosphere.cpr.Action;
 import org.atmosphere.cpr.AtmosphereInterceptorAdapter;
 import org.atmosphere.cpr.AtmosphereRequest;
 import org.atmosphere.cpr.AtmosphereResource;
+import org.atmosphere.cpr.FrameworkConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -45,7 +46,8 @@ public class BroadcastOnPostAtmosphereInterceptor extends AtmosphereInterceptorA
 
     @Override
     public void postInspect(AtmosphereResource r) {
-        if (r.getRequest().getMethod().equalsIgnoreCase("POST")) {
+        if (r.getRequest().getMethod().equalsIgnoreCase("POST")
+                && r.getRequest().getAttribute(FrameworkConfig.REJECTED_REQUEST) == null) {
             AtmosphereRequest request = r.getRequest();
             Object o;
             try {

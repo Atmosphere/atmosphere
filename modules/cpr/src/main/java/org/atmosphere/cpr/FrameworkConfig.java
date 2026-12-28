@@ -201,6 +201,12 @@ public interface FrameworkConfig {
      */
     String AUTH_CLAIMS = "org.atmosphere.auth.claims";
     /**
+     * Request attribute holding the {@link org.atmosphere.cpr.AtmosphereInterceptor} that
+     * rejected or dropped the request while the dispatch goes on: an interceptor whose
+     * {@code postInspect} acts on what the request carries must leave it alone.
+     */
+    String REJECTED_REQUEST = "org.atmosphere.cpr.rejectedRequest";
+    /**
      * Request attribute holding the message ID assigned by the
      * {@link org.atmosphere.interceptor.MessageAckInterceptor}.
      */
