@@ -275,7 +275,7 @@ public class PersistentConversationMemoryTest {
         }
     }
 
-    /** A run woken without its connection goes on with a stored conversation and names no owner. */
+    /** A pipeline that names no owner goes on with a stored conversation. */
     @Test
     public void aMessageAddedWithoutAnOwnerLeavesTheStoredOne() {
         var store = new InMemoryPersistence();

@@ -16,8 +16,10 @@
 package org.atmosphere.ai.processor;
 
 import org.atmosphere.ai.InMemoryConversationMemory;
+import org.atmosphere.ai.PersistentConversationMemory;
 import org.atmosphere.ai.human.HumanDesk;
 import org.atmosphere.ai.human.HumanInputs;
+import org.atmosphere.ai.llm.ChatMessage;
 import org.atmosphere.ai.resume.DurableRuns;
 import org.atmosphere.ai.resume.EffectStatus;
 import org.atmosphere.ai.resume.ParkedRuns;
@@ -30,7 +32,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -213,6 +217,42 @@ class ParkDisconnectTest {
             letGo.countDown();
         }
         DurableEndpointHarness.awaitThat(() -> parked.count() == 0, "both runs let go");
+    }
+
+    /** The turn the run ends with is stored as its owner's, so the end of the run clears it. */
+    @Test
+    void theStoredConversationOfAConnectionThatLeftIsClearedWhenItsParkedRunEnds() throws Exception {
+        ParkTestSupport.ParkingEndpoint.mode = ParkTestSupport.ParkingEndpoint.Mode.ASK_THEN_STREAM;
+        ParkTestSupport.installTimers(node);
+        var store = new ParkTestSupport.ConversationStore();
+        var stored = java.util.Collections.synchronizedList(new java.util.ArrayList<String>());
+        var owned = new PersistentConversationMemory(store) {
+            @Override
+            public void addMessage(String conversationId, ChatMessage message, String owner) {
+                super.addMessage(conversationId, message, owner);
+                stored.add(message.role() + " of " + stored(conversationId).orElseThrow().owner());
+            }
+        };
+        var handler = node.deploy(ParkTestSupport.ParkingEndpoint.class, ParkTestSupport.PARAMETERS,
+                new DurableEndpointHarness.StubRuntime(), owned,
+                Map.of(HumanDesk.class, HumanDesk.of(node.config())), 30_000L);
+        var alice = node.opened(handler, "alice", UUID.randomUUID().toString());
+        assertTrue(handler.dispatchPrompt(alice, "order"));
+        var id = ParkTestSupport.questionShownTo(node, alice);
+        var runId = ParkTestSupport.runIdShownTo(node, alice);
+        DurableEndpointHarness.awaitThat(() -> DurableRuns.of(node.config()).parkedRuns().state(runId)
+                .orElse(null) == ParkedRuns.State.PARKED, "the run parks");
+        handler.onStateChange(leaves(alice));
+        assertEquals("alice", handler.trackingIdOwner(alice.uuid()), "the id stays hers for the run");
+
+        var again = node.opened(handler, "alice", UUID.randomUUID().toString());
+        assertTrue(handler.dispatchPrompt(again, "/__approval/" + id + "/respond \"ship\""));
+        node.awaitRunEnd(runId);
+
+        DurableEndpointHarness.awaitThat(() -> handler.trackingIdOwner(alice.uuid()) == null, "the id is free");
+        assertTrue(store.values.isEmpty(), "nothing of hers is left under it: " + store.values);
+        var digest = AiEndpointHandler.ownerDigest("alice");
+        assertEquals(List.of("user of " + digest, "assistant of " + digest), stored);
     }
 
     @Test

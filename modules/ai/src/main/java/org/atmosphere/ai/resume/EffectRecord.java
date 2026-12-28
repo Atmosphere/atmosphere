@@ -134,6 +134,11 @@ public record EffectRecord(
      * @param endpointPath   the {@code @AiEndpoint} path the run was driven against
      * @param model          the model the endpoint resolved, or {@code null}
      * @param toolsDigest    a stable digest of the endpoint's tool set at dispatch
+     * @param memoryOwner    whose the conversation under {@code memoryKey} is, as a
+     *                       memory that stores owners keeps it (the digest of the
+     *                       prompting connection's identity, which may differ from
+     *                       {@code userId}); empty for nobody's, {@code null} when
+     *                       it was not recorded (a seed of an earlier version)
      */
     public record PromptSeed(
             String message,
@@ -142,7 +147,14 @@ public record EffectRecord(
             String userId,
             String endpointPath,
             String model,
-            String toolsDigest) {
+            String toolsDigest,
+            String memoryOwner) {
+
+        /** A seed that does not say whose the conversation is. */
+        public PromptSeed(String message, String memoryKey, String conversationId, String userId,
+                          String endpointPath, String model, String toolsDigest) {
+            this(message, memoryKey, conversationId, userId, endpointPath, model, toolsDigest, null);
+        }
     }
 
     /**

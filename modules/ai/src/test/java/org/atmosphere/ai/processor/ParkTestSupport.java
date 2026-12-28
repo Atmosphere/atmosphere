@@ -481,6 +481,8 @@ final class ParkTestSupport {
         volatile java.util.function.Predicate<String> failAppend = key -> false;
         /** Run before a {@link #commitIfPending}, with its key. */
         volatile Consumer<String> beforeCommitIfPending = key -> { };
+        /** Record a prompt's input as an earlier version did: without whose its conversation is. */
+        volatile boolean dropMemoryOwner;
 
         @Override
         public long appendPending(String runId, EffectKind kind, String idempotencyKey, String requestDigest) {
@@ -494,7 +496,8 @@ final class ParkTestSupport {
         @Override
         public void commit(String runId, String idempotencyKey, String resultPayload) {
             log.add("commit:" + idempotencyKey);
-            super.commit(runId, idempotencyKey, resultPayload);
+            super.commit(runId, idempotencyKey, dropMemoryOwner && resultPayload != null
+                    ? resultPayload.replaceAll(",?\"memoryOwner\":(\"[^\"]*\"|null)", "") : resultPayload);
         }
 
         @Override
@@ -631,6 +634,26 @@ final class ParkTestSupport {
             if (timer != null && routed != null) {
                 routed.accept(timer);
             }
+        }
+    }
+
+    /** A conversation store that outlives a node, as a shared Redis or SQLite one does. */
+    static final class ConversationStore implements org.atmosphere.ai.ConversationPersistence {
+        final java.util.Map<String, String> values = new ConcurrentHashMap<>();
+
+        @Override
+        public Optional<String> load(String conversationId) {
+            return Optional.ofNullable(values.get(conversationId));
+        }
+
+        @Override
+        public void save(String conversationId, String data) {
+            values.put(conversationId, data);
+        }
+
+        @Override
+        public void remove(String conversationId) {
+            values.remove(conversationId);
         }
     }
 }

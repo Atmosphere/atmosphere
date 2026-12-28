@@ -1204,17 +1204,65 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     }
 
     /**
-     * The memory as a turn of {@code run} uses it: its connection's identity's,
-     * or nobody's. A run going on without its connection does not know whose
-     * it is, and goes on with the conversation it was in.
+     * The memory as {@code turn} uses it: its connection's identity's, or
+     * nobody's. A parked run driven again without its connection uses it as
+     * the identity its first drive's connection was, and adds nothing to it
+     * once another identity holds the tracking id here.
      */
-    private AiConversationMemory memoryOf(AtmosphereResource run) {
-        var request = run.getRequest();
-        if (memory == null || !memory.storesOwners() || request == null
-                || request.getAttribute(ENDPOINT_HANDLER_ATTRIBUTE) == null) {
+    private AiConversationMemory memoryOf(TurnStart turn) {
+        if (memory == null || !memory.storesOwners()) {
             return memory;
         }
-        return new OwnedConversationMemory(memory, ownerDigest(request.getAttribute(CONNECTION_OWNER_ATTRIBUTE)));
+        if (turn.detached()) {
+            var owner = turn.memoryOwner();
+            return new OwnedConversationMemory(memory, owner, id -> {
+                var claim = trackingIdOwners.get(id);
+                if (claim == null || java.util.Objects.equals(ownerDigest(claim.owner()), owner)) {
+                    return false;
+                }
+                logger.warn("Conversation {} is another's now: a parked run's message was not added to it", id);
+                return true;
+            });
+        }
+        var owner = connectionOwner(turn.run());
+        return owner == null ? memory : new OwnedConversationMemory(memory, owner.digest());
+    }
+
+    /** Whose a connection is: {@code digest} is {@code null} for nobody's. */
+    private record ConnectionOwner(String digest) {
+    }
+
+    /** Whose the connection of {@code run} is; {@code null} when no connection of this endpoint is behind it. */
+    private static ConnectionOwner connectionOwner(AtmosphereResource run) {
+        var request = run.getRequest();
+        return request == null || request.getAttribute(ENDPOINT_HANDLER_ATTRIBUTE) == null
+                ? null : new ConnectionOwner(ownerDigest(request.getAttribute(CONNECTION_OWNER_ATTRIBUTE)));
+    }
+
+    /**
+     * Whose the conversation of a parked run is ({@code null} for nobody's), as
+     * its first drive recorded it. A run parked by a version that did not is
+     * taken for its principal's, unless that version, which stored no owners,
+     * stored something in its conversation: the run then goes on with that,
+     * nobody's, until it ends or an identity takes the tracking id.
+     */
+    private String memoryOwnerOf(org.atmosphere.ai.resume.EffectRecord.PromptSeed seed, String memoryKey) {
+        if (memory == null || !memory.storesOwners() || memoryKey == null) {
+            return null;
+        }
+        if (seed.memoryOwner() != null) {
+            return seed.memoryOwner().isEmpty() ? null : seed.memoryOwner();
+        }
+        try {
+            var stored = memory.stored(memoryKey);
+            if (stored.isPresent() && stored.get().owner() == null) {
+                return null;
+            }
+        } catch (RuntimeException e) {
+            logger.debug("Could not read whose the conversation of a parked run is", e);
+        }
+        // A run of nobody, or of an unresolved principal, does not park.
+        return ownerDigest(seed.userId());
     }
 
     /**
@@ -2441,7 +2489,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
 
         return startRun(new TurnStart(resource, run, connection, promptText, multiModal, roomBroadcast,
                 runUserId, businessMdc, clientRunId, firstDrive(resource, runUserId), null, null, null, null,
-                null, null, false));
+                null, null, false, null));
     }
 
     /** This endpoint's {@link org.atmosphere.ai.resume.PromptRedriver}: {@link #redrive}. */
@@ -2487,7 +2535,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         public void forget(String runId) {
             var turn = parkedTurns.remove(runId);
             if (turn != null) {
-                releaseKeptMemory(runId, turn.memoryKey(), turn.restored());
+                releaseKeptMemory(runId, turn.memoryKey(), turn.memoryOwner(), turn.restored());
             }
         }
     }
@@ -2520,6 +2568,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         }
         var memoryKey = seed.memoryKey() != null ? seed.memoryKey()
                 : adopt != null ? adopt.memoryKey() : null;
+        var memoryOwner = memoryOwnerOf(seed, memoryKey);
         java.util.Map<String, Object> attributes;
         if (adopt != null) {
             attributes = new java.util.HashMap<>(adopt.attributes());
@@ -2560,7 +2609,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                     spine.completeDrive(c, success);
                 } finally {
                     try {
-                        parkedRunEnded(runId, memoryKey, adopt == null || adopt.restored());
+                        parkedRunEnded(runId, memoryKey, memoryOwner, adopt == null || adopt.restored());
                         end.accept(success ? org.atmosphere.ai.resume.ParkDriver.DriveEnd.COMPLETED
                                 : org.atmosphere.ai.resume.ParkDriver.DriveEnd.FAILED);
                     } finally {
@@ -2606,7 +2655,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                     org.atmosphere.ai.RunScopedResource.connection(resource), message,
                     new org.atmosphere.ai.MultiModalInput.Decoded(message, List.of()), false, context.userId(),
                     businessMdc, null, durability, runId, new ParkedRunLeaf(runId), memoryKey,
-                    seed.conversationId(), adopt, adopt != null ? requestId : null, true));
+                    seed.conversationId(), adopt, adopt != null ? requestId : null, true, memoryOwner));
         } catch (RuntimeException | Error e) {
             // startRun ended the run it registered; the drive did not begin.
             logger.warn("Durable run {}: its body could not be driven again", runId, e);
@@ -2625,12 +2674,12 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * connection by that id is here), unless another parked run goes on with
      * it.
      */
-    private void parkedRunEnded(String runId, String memoryKey, boolean restored) {
+    private void parkedRunEnded(String runId, String memoryKey, String memoryOwner, boolean restored) {
         parkedTurns.remove(runId);
         synchronized (keptMemoryLock) {
             endedParkedRuns.add(runId);
         }
-        releaseKeptMemory(runId, memoryKey, restored);
+        releaseKeptMemory(runId, memoryKey, memoryOwner, restored);
     }
 
     /**
@@ -2638,25 +2687,34 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * {@code memoryKey}, ended: that memory is cleared when it was kept for
      * the runs of a connection that left (or, for a {@code restored} run,
      * when no connection by that id is here) and no other run held here goes
-     * on with it. A run that shares it clears it when it ends in turn.
+     * on with it. A run that shares it clears it when it ends in turn. Only
+     * what is stored as the run's owner's ({@code memoryOwner}), or as the
+     * identity's that left the conversation kept, is cleared.
      */
-    private void releaseKeptMemory(String runId, String memoryKey, boolean restored) {
+    private void releaseKeptMemory(String runId, String memoryKey, String memoryOwner, boolean restored) {
         if (memoryKey == null || memory == null) {
             return;
         }
         var config = durableConfig;
+        boolean left;
         boolean gone;
         synchronized (keptMemoryLock) {
             if (parkedRunGoesOnWith(memoryKey, runId)) {
                 logger.debug("Conversation memory {} kept: another parked run goes on with it", memoryKey);
                 return;
             }
-            gone = keptMemory.remove(memoryKey)
+            left = keptMemory.remove(memoryKey);
+            gone = left
                     || (restored && config != null && config.resourcesFactory().findResource(memoryKey).isEmpty());
         }
         if (gone) {
             try {
-                memoryOfHolder(memoryKey).clear(memoryKey);
+                if (memory.storesOwners()) {
+                    new OwnedConversationMemory(memory, memoryOwner).clear(memoryKey);
+                }
+                if (left || !memory.storesOwners()) {
+                    memoryOfHolder(memoryKey).clear(memoryKey);
+                }
             } catch (RuntimeException e) {
                 logger.warn("Conversation memory {} could not be cleared ({})", memoryKey, e.toString());
             }
@@ -2762,7 +2820,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 org.atmosphere.ai.RunScopedResource.connection(resource), message,
                 new org.atmosphere.ai.MultiModalInput.Decoded(message, List.of()), false, context.userId(),
                 businessMdc, null, durability, context.runId(), session, seed.memoryKey(),
-                seed.conversationId(), null, null, false))) {
+                seed.conversationId(), null, null, false, null))) {
             // Only a run by that id registered here already stops a resumed run starting.
             var already = registered.get();
             return already != null ? already : org.atmosphere.ai.resume.PromptRedriver.Outcome.RUNNING;
@@ -2853,14 +2911,16 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * resume writes to ({@code leaf}, already taped by the resume), the key
      * of the conversation memory its first drive used ({@code memoryKey}) and
      * the conversation it ran in ({@code conversationId}); {@code null} for a
-     * prompt dispatched now.
+     * prompt dispatched now. A parked run driven again without its connection
+     * ({@code detached}) also has whose that memory is ({@code memoryOwner},
+     * {@code null} for nobody's).
      */
     private record TurnStart(AtmosphereResource resource, AtmosphereResource run, AtmosphereResource connection,
                              String promptText, org.atmosphere.ai.MultiModalInput.Decoded multiModal,
                              boolean roomBroadcast, String runUserId, java.util.Map<String, String> businessMdc,
                              String clientRunId, TurnDurability durability, String resumedRunId,
                              StreamingSession leaf, String memoryKey, String conversationId,
-                             ParkedTurn adopt, String muteUntilAnswered, boolean detached) {
+                             ParkedTurn adopt, String muteUntilAnswered, boolean detached, String memoryOwner) {
     }
 
     /**
@@ -2925,14 +2985,15 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * execution handle, which the wake drive goes on with, the slot of its
      * {@code @Prompt} thread, which a cancel of the run interrupts, the
      * attributes its request held (no connection, no roles), its
-     * conversation memory key, and whether the run was restored on this node
+     * conversation memory key and whose that memory is, and whether the run was restored on this node
      * (its first drive ran before a restart, or on another node), so its
      * memory is cleared at its end when no connection by that key is here.
      */
     private record ParkedTurn(org.atmosphere.ai.resume.AgentResumeHandle handle,
                               org.atmosphere.ai.ExecutionHandle.Settable execution,
                               java.util.concurrent.atomic.AtomicReference<Thread> promptThread,
-                              java.util.Map<String, Object> attributes, String memoryKey, boolean restored) {
+                              java.util.Map<String, Object> attributes, String memoryKey, String memoryOwner,
+                              boolean restored) {
 
         /** Whether the drive {@code turn} runs is of a run restored on this node. */
         static boolean restored(TurnStart turn) {
@@ -3095,7 +3156,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
 
             var responseType = injectables.get(Class.class) instanceof Class<?> c ? c : null;
             session = new AiStreamingSession(traced, runtime,
-                    systemPrompt, model, interceptors, run, memoryOf(run),
+                    systemPrompt, model, interceptors, run, memoryOf(turn),
                     toolRegistry, guardrails, contextProviders, metrics, responseType);
             if (turn.memoryKey() != null) {
                 session.setMemoryKey(turn.memoryKey());
@@ -3273,7 +3334,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                         finishParkedDrive(parkedOn.get(), turn.durability(), session, durableScope.get().get(),
                                 resource, new ParkedTurn(handle, runExecutionHandle, promptThreadRef,
                                         parkedAttributes(run), turn.memoryKey() != null ? turn.memoryKey()
-                                        : run.uuid(), ParkedTurn.restored(turn)));
+                                        : run.uuid(), parkedMemoryOwner(turn), ParkedTurn.restored(turn)));
                     } else if (durableScope.get().isEmpty()) {
                         turn.durability().notBegun();
                     } else if (leftOpen[0]) {
@@ -3314,7 +3375,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                             && !watchParkedDrive(promptThread, handle.runId(), durableScope, turn.durability(),
                                     session, resource, new ParkedTurn(handle, runExecutionHandle, promptThreadRef,
                                             parkedAttributes(run), turn.memoryKey() != null ? turn.memoryKey()
-                                            : run.uuid(), ParkedTurn.restored(turn)))) {
+                                            : run.uuid(), parkedMemoryOwner(turn), ParkedTurn.restored(turn)))) {
                         logger.warn("@Prompt method timed out after {}ms for client {}",
                                 suspendTimeout, resource.uuid());
                         var timeout = new TimeoutException(
@@ -3560,9 +3621,11 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                         .sorted()
                         .toArray(String[]::new)
                 : new String[0];
+        var owner = connectionOwner(run);
+        var memoryOwner = owner == null ? null : owner.digest() == null ? "" : owner.digest();
         spine.recordPromptInput(context, new org.atmosphere.ai.resume.EffectRecord.PromptSeed(
                 promptText, run.uuid(), conversationId(run), runUserId, pathTemplate, model,
-                org.atmosphere.ai.resume.EffectKeys.sha256Hex(toolNames)));
+                org.atmosphere.ai.resume.EffectKeys.sha256Hex(toolNames), memoryOwner));
     }
 
     /** How long the watchdog waits for the thread of a parked run to unwind, before and after interrupting it. */
@@ -3604,6 +3667,15 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             }
             logger.debug("Durable run {}: parked drive ended, lease given back", runId);
         });
+    }
+
+    /** Whose the conversation of {@code turn}, which parks, is; {@code null} for nobody's. */
+    private static String parkedMemoryOwner(TurnStart turn) {
+        if (turn.detached()) {
+            return turn.memoryOwner();
+        }
+        var owner = connectionOwner(turn.run());
+        return owner != null ? owner.digest() : null;
     }
 
     /**

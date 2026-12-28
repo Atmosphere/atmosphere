@@ -189,4 +189,14 @@ class PromptInputSeedAllRuntimesTest {
             session.stream(message);
         }
     }
+
+    /** A seed an earlier version recorded says nothing of whose the conversation is, and one recorded now tells it more. */
+    @Test
+    void aSeedIsReadWithoutTheOwnerItLacksAndWithAFieldItDoesNotKnow() {
+        var recorded = "{\"message\":\"hi\",\"memoryKey\":\"conn-1\",\"conversationId\":\"conv-1\","
+                + "\"userId\":\"alice\",\"endpointPath\":\"/chat\",\"model\":null,\"toolsDigest\":null";
+        assertEquals(new EffectRecord.PromptSeed("hi", "conn-1", "conv-1", "alice", "/chat", null, null),
+                PromptSeeds.deserialize(recorded + "}"));
+        assertEquals("conn-1", PromptSeeds.deserialize(recorded + ",\"later\":\"x\"}").memoryKey());
+    }
 }

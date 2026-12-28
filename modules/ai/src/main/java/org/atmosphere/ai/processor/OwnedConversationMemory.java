@@ -21,6 +21,7 @@ import org.atmosphere.ai.llm.ChatMessage;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Predicate;
 
 /**
  * An endpoint's conversation memory as one identity uses it: each message is
@@ -30,8 +31,15 @@ import java.util.Optional;
  *
  * @param memory the endpoint's memory, which stores owners
  * @param owner  whose the connection is ({@link AiEndpointHandler#ownerDigest}); {@code null} for nobody's
+ * @param taken  whether another identity holds the id a message is about to be added under: what a run going on
+ *               without its connection says is then dropped, as it would make the conversation {@code owner}'s
  */
-record OwnedConversationMemory(AiConversationMemory memory, String owner) implements AiConversationMemory {
+record OwnedConversationMemory(AiConversationMemory memory, String owner, Predicate<String> taken)
+        implements AiConversationMemory {
+
+    OwnedConversationMemory(AiConversationMemory memory, String owner) {
+        this(memory, owner, conversationId -> false);
+    }
 
     @Override
     public List<ChatMessage> getHistory(String conversationId) {
@@ -45,12 +53,14 @@ record OwnedConversationMemory(AiConversationMemory memory, String owner) implem
 
     @Override
     public void addMessage(String conversationId, ChatMessage message) {
-        memory.addMessage(conversationId, message, owner);
+        addMessage(conversationId, message, owner);
     }
 
     @Override
     public void addMessage(String conversationId, ChatMessage message, String owner) {
-        memory.addMessage(conversationId, message, owner);
+        if (!taken.test(conversationId)) {
+            memory.addMessage(conversationId, message, owner);
+        }
     }
 
     /** Only when the conversation is {@code owner}'s: another node may have stored another's under the id. */

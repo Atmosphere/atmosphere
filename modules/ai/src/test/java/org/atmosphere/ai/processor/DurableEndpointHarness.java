@@ -46,6 +46,7 @@ import org.atmosphere.cpr.AtmosphereResponseImpl;
 import org.atmosphere.cpr.Broadcaster;
 import org.atmosphere.cpr.DefaultBroadcaster;
 import org.atmosphere.cpr.DefaultBroadcasterFactory;
+import org.atmosphere.cpr.HeaderConfig;
 import org.atmosphere.cpr.RawMessage;
 import org.atmosphere.util.ExecutorsFactory;
 
@@ -223,6 +224,27 @@ final class DurableEndpointHarness implements AutoCloseable {
                 mock(BlockingIOCometSupport.class), new Recorder());
         r.transport(AtmosphereResource.TRANSPORT.WEBSOCKET);
         room.addAtmosphereResource(r);
+        return r;
+    }
+
+    /**
+     * A WebSocket of {@code user} ({@code null} for nobody) that
+     * {@code handler} admitted and suspended under the tracking id
+     * {@code uuid}: whose it is is recorded on it, as on a deployed
+     * endpoint's. What it is written is recorded.
+     */
+    AtmosphereResourceImpl opened(AiEndpointHandler handler, String user, String uuid) throws Exception {
+        var request = new AtmosphereRequestImpl.Builder().method("GET").pathInfo(PATH)
+                .headers(new java.util.HashMap<>(Map.of(HeaderConfig.X_ATMOSPHERE_TRANSPORT, "websocket",
+                        HeaderConfig.X_ATMOSPHERE_TRACKING_ID, uuid)))
+                .build();
+        if (user != null) {
+            request.setAttribute("ai.userId", user);
+        }
+        var r = new AtmosphereResourceImpl(config, room, request, AtmosphereResponseImpl.newInstance(),
+                mock(BlockingIOCometSupport.class), new Recorder());
+        handler.onRequest(r);
+        assertTrue(r.isSuspended(), "the endpoint must have admitted the connection");
         return r;
     }
 
