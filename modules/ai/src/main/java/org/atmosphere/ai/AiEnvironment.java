@@ -897,6 +897,14 @@ public final class AiEnvironment implements AutoCloseable {
     }
 
     /**
+     * @return how long an idle tracking id stays its owner's
+     *         ({@value AiConfig#TRACKING_ID_IDLE_PROPERTY})
+     */
+    public Duration resolveTrackingIdIdle() {
+        return AiConfig.trackingIdIdle(hostValues());
+    }
+
+    /**
      * @return how long a streaming model call may send nothing before its turn
      *         is ended ({@value AiConfig#STREAM_IDLE_TIMEOUT_PROPERTY});
      *         {@link Duration#ZERO} when the bound is off

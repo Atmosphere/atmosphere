@@ -955,6 +955,56 @@ class AiEndpointHandlerReattachGraceTest {
     }
 
     /**
+     * An id its client left without a departure expires at a pass of the
+     * sweeper, with nobody asking for the id: its conversation is not kept
+     * until another connection happens to need room.
+     */
+    @Test
+    void anIdleIdExpiresAtAPassOfTheSweeper() throws Exception {
+        var memory = new InMemoryConversationMemory();
+        newHandler(new HeldRuntime(), memory);
+        var alice = connectionOf("alice", java.util.UUID.randomUUID().toString());
+        handler.onRequest(alice);
+        var uuid = alice.uuid();
+        memory.addMessage(uuid, org.atmosphere.ai.llm.ChatMessage.user("Alice's question"));
+        assertTrue(new BlockingIOCometSupport(config).completeLifecycle(alice, false));
+
+        sweeperPass();
+        Thread.sleep(200);
+        assertEquals("alice", handler.trackingIdOwner(uuid), "not idle for long enough: the id is still Alice's");
+        assertEquals(1, memory.getHistory(uuid).size());
+
+        handler.trackingIdIdle(java.time.Duration.ZERO);
+        sweeperPass();
+        var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+        while (handler.trackingIdOwner(uuid) != null && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
+        assertEquals(null, handler.trackingIdOwner(uuid), "the idle id expired with nobody asking for it");
+        assertEquals(List.of(), memory.getHistory(uuid), "and its conversation was released");
+    }
+
+    /** An endpoint's task on the sweeper is its own to remove: none is left once it is destroyed. */
+    @Test
+    void aDestroyedEndpointLeavesNoTaskOnTheSweeper() throws Exception {
+        var tasks = org.atmosphere.ai.StreamingSessionSweeper.class.getDeclaredField("TASKS");
+        tasks.setAccessible(true);
+        var before = ((java.util.Collection<?>) tasks.get(null)).size();
+        newHandler(new HeldRuntime(), new InMemoryConversationMemory());
+        assertEquals(before + 1, ((java.util.Collection<?>) tasks.get(null)).size());
+
+        handler.destroy();
+        assertEquals(before, ((java.util.Collection<?>) tasks.get(null)).size());
+    }
+
+    /** One pass of the AI module's sweeper, as its timer runs it. */
+    private static void sweeperPass() throws Exception {
+        var sweep = org.atmosphere.ai.StreamingSessionSweeper.class.getDeclaredMethod("sweep");
+        sweep.setAccessible(true);
+        sweep.invoke(null);
+    }
+
+    /**
      * A release that failed is not tried again by every connection that names
      * the id: the id is its owner's for another idle period first.
      */

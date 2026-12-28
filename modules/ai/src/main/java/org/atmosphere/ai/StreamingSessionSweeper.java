@@ -178,7 +178,36 @@ public final class StreamingSessionSweeper {
     }
 
     /** One sweep pass over both registries and the parked long-polling replies. Visible for testing. */
+    /**
+     * What else runs at each pass, added by a holder of the sweeper for as
+     * long as it holds it. A task must not block: this is the timer thread.
+     */
+    private static final java.util.concurrent.CopyOnWriteArrayList<Runnable> TASKS =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    /**
+     * Run {@code task} at each pass, every {@value #SWEEP_INTERVAL_MS} ms,
+     * until {@link #removeTask}. The caller holds the sweeper
+     * ({@link #acquire()}) and removes its task before it releases it.
+     */
+    public static void addTask(Runnable task) {
+        TASKS.add(java.util.Objects.requireNonNull(task, "task"));
+    }
+
+    /** Stop running a task {@link #addTask} added. */
+    public static void removeTask(Runnable task) {
+        TASKS.remove(task);
+    }
+
     static void sweep() {
+        for (var task : TASKS) {
+            try {
+                task.run();
+            } catch (RuntimeException e) {
+                // One holder's failing task must not stop the others or the pass.
+                logger.warn("A task of the AI sweeper failed: {}", e.getMessage(), e);
+            }
+        }
         try {
             var ttl = ttlMs();
             // The AI sessions first: a reaped turn the idle sweep ends with

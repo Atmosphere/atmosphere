@@ -1226,7 +1226,7 @@ skipped, never passed silently.
 
 The `atmosphere.ai.*` knobs `AiConfig` reads — `temperature`, `max-tokens`, `top-p`, `stop`,
 `embedding-model`, `prompt-cache-key`, `logprobs`, `native-structured-output`, `planning`,
-`filesystem`, `runtime`, `reattach.grace`, `stream.idle-timeout`, `allow-cleartext-api-key`, `approval.cluster-relay`; the authoritative list is `AiConfig.knobProperties()` — are resolved in this
+`filesystem`, `runtime`, `reattach.grace`, `stream.idle-timeout`, `tracking-id.idle`, `allow-cleartext-api-key`, `approval.cluster-relay`; the authoritative list is `AiConfig.knobProperties()` — are resolved in this
 order, first non-blank value wins:
 
 1. the JVM system property (`-Datmosphere.ai.temperature=0.2`);
@@ -1618,6 +1618,15 @@ client-presented bearer token: the server adopts any well-formed id a client
 sends for its connection. A prompt goes to whichever of the endpoint's connections holds the id, so
 protect an endpoint whose conversations are private with authentication, as you
 would any other.
+
+A connection that is authenticated when it reaches the endpoint (a principal, or an
+`ai.userId` request attribute an interceptor set) holds its tracking id: a connection
+of another identity under the same id is refused. The id stays its owner's between
+connections, for `atmosphere.ai.tracking-id.idle` (env `LLM_TRACKING_ID_IDLE`, default
+`10m`) after the last one. An id idle for longer, with no run going on for it, expires
+at the next pass of the AI sweeper (every minute): the conversation kept under it is
+cleared, the interceptors' `onDisconnect` runs, and the id is free for another identity.
+A release that fails keeps the id its owner's for another idle period.
 
 ### OpenAI-compatible serving endpoint (inbound)
 

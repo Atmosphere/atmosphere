@@ -280,28 +280,56 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     }
 
     /**
-     * How many tracking ids {@link #trackingIdOwners} holds at most. At the
-     * bound the idle ids expire ({@link #expireTrackingId}), and when none is
-     * idle an authenticated connection under a new id is refused rather than
-     * left without an owner.
+     * How many tracking ids {@link #trackingIdOwners} holds at most. The idle
+     * ids expire at each pass of the sweeper ({@link #sweepIdleTrackingIds}),
+     * and at the bound a connecting thread expires a few itself
+     * ({@link #pruneTrackingIdOwners}); when none is idle an authenticated
+     * connection under a new id is refused rather than left without an owner.
+     * The bound is checked before the id is recorded, so the map can exceed it
+     * by the number of threads recording a new id at the same time.
      */
     static final int MAX_TRACKING_ID_OWNERS = 100_000;
+
+    /** How many idle ids a connecting thread expires at the bound before it goes on. */
+    private static final int PRUNE_BATCH = 8;
 
     /**
      * How long an id stays its owner's with no connection of the owner under
      * it and no run going on for it: longer than a long-polling client is
-     * between polls. Past it the id expires ({@link #expireTrackingId}).
+     * between polls. Past it the id expires ({@link #expireTrackingId}). Read
+     * from the application's environment when first needed
+     * ({@code atmosphere.ai.tracking-id.idle}).
      */
-    private volatile Duration trackingIdIdle = Duration.ofMinutes(10);
+    private volatile Duration trackingIdIdle;
 
     /** Set how long an idle tracking id stays its owner's; for tests. */
     void trackingIdIdle(Duration idle) {
         this.trackingIdIdle = idle;
     }
 
-    /** When {@link #trackingIdOwners} was last pruned, so a full map is not scanned per connection. */
+    private Duration trackingIdIdle() {
+        var idle = trackingIdIdle;
+        if (idle == null) {
+            idle = environment().resolveTrackingIdIdle();
+            trackingIdIdle = idle;
+        }
+        return idle;
+    }
+
+    /**
+     * When a connecting thread last scanned {@link #trackingIdOwners} at the
+     * bound and found no idle id, so a map full of ids in use is not scanned
+     * for every connection.
+     */
     private final java.util.concurrent.atomic.AtomicLong trackingIdOwnersPrunedAt =
             new java.util.concurrent.atomic.AtomicLong();
+
+    /** Whether a pass of {@link #sweepIdleTrackingIds} is running: one at a time. */
+    private final java.util.concurrent.atomic.AtomicBoolean sweepingTrackingIds =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    /** This endpoint's task on the sweeper, from its construction until {@link #destroy()}. */
+    private final Runnable trackingIdSweep = this::sweepIdleTrackingIds;
 
     /** When a refused connection was last logged at WARN: a client decides how often it is refused. */
     private final java.util.concurrent.atomic.AtomicLong refusalWarnedAt =
@@ -524,6 +552,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         StreamingSessionSweeper.acquire();
         org.atmosphere.ai.resume.RunDisconnectGrace.acquire();
         sweeperHeld = true;
+        StreamingSessionSweeper.addTask(trackingIdSweep);
         initializeDispatchPath();
     }
 
@@ -1066,20 +1095,84 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     }
 
     /**
-     * Expire the idle tracking ids ({@link #expireTrackingId}). At most once
-     * a second, so a full map is not scanned for every connection.
+     * Make room at the bound: expire a few idle tracking ids
+     * ({@link #expireTrackingId}) on the connecting thread and leave the rest
+     * to the sweeper, so one connection does not release what a full map of
+     * idle ids held. A scan that found no idle id is not repeated for a
+     * second: the map is then full of ids in use.
      */
     private void pruneTrackingIdOwners(AtmosphereResource connecting) {
         var now = System.nanoTime();
         var last = trackingIdOwnersPrunedAt.get();
-        if (last != 0 && now - last < java.util.concurrent.TimeUnit.SECONDS.toNanos(1)
-                || !trackingIdOwnersPrunedAt.compareAndSet(last, now == 0 ? 1 : now)) {
+        if (last != 0 && now - last < java.util.concurrent.TimeUnit.SECONDS.toNanos(1)) {
             return;
         }
+        AtmosphereConfig config = null;
+        try {
+            config = connecting.getAtmosphereConfig();
+        } catch (RuntimeException e) {
+            logger.trace("Could not read the configuration of a connecting resource", e);
+        }
+        var expired = expireIdleTrackingIds(config, connecting, PRUNE_BATCH);
+        if (expired == 0) {
+            trackingIdOwnersPrunedAt.set(now == 0 ? 1 : now);
+        } else if (expired >= PRUNE_BATCH) {
+            sweepIdleTrackingIds();
+        }
+    }
+
+    /**
+     * Expire up to {@code limit} idle tracking ids.
+     *
+     * @param config   the application, to see the connections registered under
+     *                 an id; {@code null} when no connection was ever opened
+     * @param excluded a connection that does not count as registered under its
+     *                 id; may be {@code null}
+     * @return how many ids were tried
+     */
+    private int expireIdleTrackingIds(AtmosphereConfig config, AtmosphereResource excluded, int limit) {
+        var now = System.nanoTime();
+        var expired = 0;
         for (var claim : trackingIdOwners.entrySet()) {
-            if (idle(claim.getKey(), claim.getValue(), now) && !registeredUnder(connecting, claim.getKey())) {
-                expireTrackingId(claim.getKey());
+            if (expired >= limit) {
+                break;
             }
+            if (idle(claim.getKey(), claim.getValue(), now) && !registeredUnder(config, excluded, claim.getKey())) {
+                expireTrackingId(claim.getKey());
+                expired++;
+            }
+        }
+        return expired;
+    }
+
+    /**
+     * Expire every idle tracking id, off the calling thread: the release
+     * calls the interceptors and may wait for a store. Run at each pass of the
+     * sweeper, so an id a client left without a departure does not hold its
+     * conversation until another connection happens to need room. One pass at
+     * a time.
+     */
+    private void sweepIdleTrackingIds() {
+        if (destroyed || trackingIdOwners.isEmpty() || !sweepingTrackingIds.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            Thread.startVirtualThread(() -> {
+                // The interceptors' onDisconnect is user code: its static
+                // AiConfig reads see this endpoint's application.
+                var binding = org.atmosphere.ai.AiEnvironment.bind(environment());
+                try {
+                    expireIdleTrackingIds(durableConfig, null, Integer.MAX_VALUE);
+                } catch (RuntimeException e) {
+                    logger.warn("Could not expire the idle tracking ids of {} ({})", pathTemplate, e.toString());
+                } finally {
+                    binding.close();
+                    sweepingTrackingIds.set(false);
+                }
+            });
+        } catch (RuntimeException | Error e) {
+            sweepingTrackingIds.set(false);
+            throw e;
         }
     }
 
@@ -1092,7 +1185,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      */
     private boolean idle(String uuid, TrackingIdClaim claim, long now) {
         return claim.admitting() == 0 && !claim.expiring()
-                && now - claim.seenNanos() > trackingIdIdle.toNanos()
+                && now - claim.seenNanos() > trackingIdIdle().toNanos()
                 && !liveConnections.containsKey(uuid) && !keptMemory.contains(uuid)
                 && !deferredReleases.containsKey(uuid);
     }
@@ -1149,8 +1242,18 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * by id is then in use, whatever this endpoint last saw of its owner.
      */
     private boolean registeredUnder(AtmosphereResource connecting, String uuid) {
+        AtmosphereConfig config;
         try {
-            var config = connecting.getAtmosphereConfig();
+            config = connecting.getAtmosphereConfig();
+        } catch (RuntimeException e) {
+            logger.trace("Could not read the connection registered under a tracking id", e);
+            return true;
+        }
+        return registeredUnder(config, connecting, uuid);
+    }
+
+    private boolean registeredUnder(AtmosphereConfig config, AtmosphereResource connecting, String uuid) {
+        try {
             if (config == null || config.resourcesFactory() == null) {
                 return false;
             }
@@ -3767,6 +3870,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             sweeperHeld = false;
             destroyed = true;
         }
+        StreamingSessionSweeper.removeTask(trackingIdSweep);
         for (var session : List.copyOf(leftOpenSessions)) {
             endRunOnDestroy(session);
         }

@@ -267,6 +267,22 @@ public final class AiConfig {
     public static final java.time.Duration DEFAULT_REATTACH_GRACE = java.time.Duration.ofSeconds(30);
 
     /**
+     * Sysprop for how long a tracking id an authenticated client connected
+     * under stays that client's with no connection of the client under it and
+     * no run going on for it. Past it the id expires: the conversation kept
+     * under it is cleared, the interceptors are told the client left, and
+     * another identity may connect under the id. Longer than a long-polling
+     * client is between polls. Env: {@link #TRACKING_ID_IDLE_ENV}. Accepts the
+     * spellings of {@link #REATTACH_GRACE_PROPERTY}; a value that is not
+     * positive is ignored. Default {@link #DEFAULT_TRACKING_ID_IDLE}.
+     */
+    public static final String TRACKING_ID_IDLE_PROPERTY = "atmosphere.ai.tracking-id.idle";
+    /** Env var for the idle period of a tracking id. See {@link #TRACKING_ID_IDLE_PROPERTY}. */
+    public static final String TRACKING_ID_IDLE_ENV = "LLM_TRACKING_ID_IDLE";
+    /** Default idle period of a tracking id. See {@link #TRACKING_ID_IDLE_PROPERTY}. */
+    public static final java.time.Duration DEFAULT_TRACKING_ID_IDLE = java.time.Duration.ofMinutes(10);
+
+    /**
      * Sysprop for how long the model of a turn may send nothing before the turn
      * is ended with a {@link java.util.concurrent.TimeoutException} and its model
      * call is cancelled through the runtime's own {@link ExecutionHandle#cancel()}.
@@ -951,6 +967,7 @@ public final class AiConfig {
             new Knob(RUNTIME_PROPERTY, RUNTIME_ENV),
             new Knob(REATTACH_GRACE_PROPERTY, REATTACH_GRACE_ENV),
             new Knob(STREAM_IDLE_TIMEOUT_PROPERTY, STREAM_IDLE_TIMEOUT_ENV),
+            new Knob(TRACKING_ID_IDLE_PROPERTY, TRACKING_ID_IDLE_ENV),
             new Knob(APPROVAL_CLUSTER_RELAY_PROPERTY, APPROVAL_CLUSTER_RELAY_ENV),
             new Knob(org.atmosphere.ai.llm.CleartextApiKeyPolicy.ALLOW_PROPERTY,
                     org.atmosphere.ai.llm.CleartextApiKeyPolicy.ALLOW_ENV));
@@ -1353,6 +1370,20 @@ public final class AiConfig {
             logger.warn("Ignoring malformed reattach grace '{}' (expected e.g. 30s, 500ms, PT30S "
                     + "or a number of seconds); using {}", raw, DEFAULT_REATTACH_GRACE);
             return DEFAULT_REATTACH_GRACE;
+        }
+        return parsed;
+    }
+
+    static java.time.Duration trackingIdIdle(java.util.Map<String, String> host) {
+        var raw = rawKnob(TRACKING_ID_IDLE_PROPERTY, TRACKING_ID_IDLE_ENV, host);
+        if (raw == null) {
+            return DEFAULT_TRACKING_ID_IDLE;
+        }
+        var parsed = parseDuration(raw);
+        if (parsed == null || parsed.isNegative() || parsed.isZero()) {
+            logger.warn("Ignoring malformed tracking id idle period '{}' (expected e.g. 10m, 600s, PT10M "
+                    + "or a number of seconds, above zero); using {}", raw, DEFAULT_TRACKING_ID_IDLE);
+            return DEFAULT_TRACKING_ID_IDLE;
         }
         return parsed;
     }
