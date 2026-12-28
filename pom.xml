@@ -1292,9 +1292,9 @@
                      bypass CVE-2026-68525 (GHSA-h3x4-894j-xpx5). 11.0.22 itself
                      closed GHSA-5m62-pw8w-7w9f, GHSA-h6fc-48rj-7qqh,
                      GHSA-r29c-68gh-xp6x, GHSA-5mp6-jrq3-r938, GHSA-fv25-8xcx-gqjc,
-                     GHSA-gx5v-xp9w-j4cg and GHSA-9m89-8frq-c98c. Spring Boot 4.1.1
-                     still manages 11.0.24 (4.1.0: 11.0.22), so the pin leads the
-                     BOM within the 11.0 patch line. Only tomcat-embed-core is
+                     GHSA-gx5v-xp9w-j4cg and GHSA-9m89-8frq-c98c; 11.0.29 closes
+                     GHSA-hjgg-fgrg-v37h (RewriteValve). 11.0.30 is what Spring
+                     Boot 4.2.1 manages. Only tomcat-embed-core is
                      pinned here — tomcat-embed-el and -websocket follow their
                      respective Spring Boot BOMs so the Boot 3.5 lanes keep their
                      10.1.x line; there the same CVEs need >= 10.1.59 (GHSA lists
@@ -1391,7 +1391,8 @@
                  httpcore5-h2 MUST move in lockstep (same 5.4.x line) — h2 links
                  against core internals. 5.4.3 closes CVE-2026-54399 (httpcore5)
                  and CVE-2026-54428 (httpcore5-h2); httpclient5 5.6.3 closes
-                 CVE-2026-64607 and requires the 5.4.x core line. -->
+                 CVE-2026-64607, 5.6.4 closes GHSA-72q8-9rgw-5g6j, and both
+                 require the 5.4.x core line. -->
             <dependency>
                 <groupId>org.apache.httpcomponents.core5</groupId>
                 <artifactId>httpcore5</artifactId>
@@ -1486,7 +1487,7 @@
         <maven-plugin.version>1.0.0</maven-plugin.version>
         <servlet-version-range>6.0.0</servlet-version-range>
         <jetty-version>12.1.13</jetty-version>
-        <tomcat-version>11.0.26</tomcat-version>
+        <tomcat-version>11.0.30</tomcat-version>
         <shade-version>1.2.1</shade-version>
         <bnd-maven-plugin.version>7.2.3</bnd-maven-plugin.version>
         <jakarta-servlet-api.version>5.0.0</jakarta-servlet-api.version>
@@ -1535,7 +1536,12 @@
              force-pin block above). -->
         <log4j.version>2.25.5</log4j.version>
         <httpcore5.version>5.4.3</httpcore5.version>
-        <httpclient5.version>5.6.3</httpclient5.version>
+        <httpclient5.version>5.6.4</httpclient5.version>
+        <!-- Used by the modules whose libraries still bring reactor-core 3.4 to
+             3.8.6 (GHSA-5jp2-w3vg-5w3x, GHSA-p9xf-3946-vr35: fixed in 3.8.7, no fix
+             on 3.7 and older). Deliberately not in the root dependencyManagement:
+             it would downgrade the Spring Boot 4 modules, which resolve 3.9.x. -->
+        <reactor-core.version>3.8.10</reactor-core.version>
         <snakeyaml.version>2.3</snakeyaml.version>
         <mockito.version>5.23.0</mockito.version>
         <mockito-kotlin.version>6.3.0</mockito-kotlin.version>

@@ -161,13 +161,14 @@
                      the spring-boot-dependencies POM for the spring-boot.version
                      above (3.5.14 -> 10.1.54, 3.5.15 -> 10.1.55); bumping Boot
                      without it re-creates the very skew this pin exists to
-                     prevent. It may lead the BOM within that line: 10.1.60 closes
+                     prevent. It may lead the BOM within that line: 10.1.63 closes
+                     GHSA-hjgg-fgrg-v37h (RewriteValve, fixed in 10.1.62) and
                      the same three auth bypasses (CVE-2026-65182, CVE-2026-65905,
                      CVE-2026-68525) that the root pin closes for Tomcat 11 — GHSA
                      lists 10.1.58 as first patched, but that release vote failed
                      and 10.1.59 is the first published fix — while Boot 3.5.16
                      still manages the vulnerable 10.1.55. -->
-                <tomcat-version>10.1.60</tomcat-version>
+                <tomcat-version>10.1.63</tomcat-version>
             </properties>
         </profile>
         <profile>

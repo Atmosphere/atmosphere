@@ -20,6 +20,13 @@
 
     <dependencyManagement>
         <dependencies>
+            <!-- google-adk brings a reactor-core without the fix for
+                 GHSA-5jp2-w3vg-5w3x / GHSA-p9xf-3946-vr35. -->
+            <dependency>
+                <groupId>io.projectreactor</groupId>
+                <artifactId>reactor-core</artifactId>
+                <version>${reactor-core.version}</version>
+            </dependency>
             <!-- Pin netty 4.2.x line to 4.2.17.Final. docker-java-transport-netty
                  3.7.0 (pulled by google-adk's image-build tooling) ships netty
                  4.2.7.Final, which lacks the 4.2.13 CVE patches in netty-codec-http,

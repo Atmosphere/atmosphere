@@ -18,6 +18,18 @@
         <atmosphere.module.name>org.atmosphere.agentscope</atmosphere.module.name>
     </properties>
 
+    <dependencyManagement>
+        <dependencies>
+            <!-- agentscope-core brings a reactor-core without the fix for
+                 GHSA-5jp2-w3vg-5w3x / GHSA-p9xf-3946-vr35. -->
+            <dependency>
+                <groupId>io.projectreactor</groupId>
+                <artifactId>reactor-core</artifactId>
+                <version>${reactor-core.version}</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
     <dependencies>
         <dependency>
             <groupId>org.atmosphere</groupId>

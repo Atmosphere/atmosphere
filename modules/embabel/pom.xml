@@ -26,6 +26,13 @@
 
     <dependencyManagement>
         <dependencies>
+            <!-- Spring AI 2.0.0 brings a reactor-core without the fix for
+                 GHSA-5jp2-w3vg-5w3x / GHSA-p9xf-3946-vr35. -->
+            <dependency>
+                <groupId>io.projectreactor</groupId>
+                <artifactId>reactor-core</artifactId>
+                <version>${reactor-core.version}</version>
+            </dependency>
             <!-- Align Spring Framework with the Spring Boot 4.2.0 this module compiles
                  against (7.1.0). Without it embabel-common-core brings spring-web 7.0.8
                  (GHSA-549f-4rpc-3rw9, patched in 7.0.9) beside spring-core 7.1.0. The

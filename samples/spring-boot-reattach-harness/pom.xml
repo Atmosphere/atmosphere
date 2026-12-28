@@ -137,7 +137,7 @@
                      a WebSocket close, so the close never reaches Atmosphere. Same pin, and
                      the same rule for bumping it, as the spring-boot3 profile of
                      samples/spring-boot-chat/pom.xml. -->
-                <tomcat-version>10.1.60</tomcat-version>
+                <tomcat-version>10.1.63</tomcat-version>
             </properties>
         </profile>
     </profiles>

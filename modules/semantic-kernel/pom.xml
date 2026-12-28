@@ -20,6 +20,13 @@
 
     <dependencyManagement>
         <dependencies>
+            <!-- azure-core brings a reactor-core without the fix for
+                 GHSA-5jp2-w3vg-5w3x / GHSA-p9xf-3946-vr35. -->
+            <dependency>
+                <groupId>io.projectreactor</groupId>
+                <artifactId>reactor-core</artifactId>
+                <version>${reactor-core.version}</version>
+            </dependency>
             <!-- Pin netty 4.1.x line to 4.1.137.Final (codec-family GHSA batch). Azure SDK
                  (azure-core-http-netty 1.15.x) pulled in by semantickernel
                  ships netty 4.1.118.Final, which lacks CVE-2026-42577

@@ -33,6 +33,15 @@
             <artifactId>mcp</artifactId>
         </dependency>
 
+        <!-- Direct, so that applications get it too: mcp-core brings a
+             reactor-core without the fix for GHSA-5jp2-w3vg-5w3x /
+             GHSA-p9xf-3946-vr35. -->
+        <dependency>
+            <groupId>io.projectreactor</groupId>
+            <artifactId>reactor-core</artifactId>
+            <version>${reactor-core.version}</version>
+        </dependency>
+
         <dependency>
             <groupId>org.mockito</groupId>
             <artifactId>mockito-core</artifactId>
