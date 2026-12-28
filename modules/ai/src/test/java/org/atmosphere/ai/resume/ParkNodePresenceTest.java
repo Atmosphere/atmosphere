@@ -283,7 +283,7 @@ class ParkNodePresenceTest {
         await(() -> !runs.parkedRuns().holds("r-done"), "its hold is dropped");
         assertEquals(List.of(), driver.drives, "its body is not driven again");
         assertTrue(journal.claimLease("r-done", "node-c", Duration.ofMinutes(1)), "its lease was given back");
-        assertTrue(timers.calls.contains("cancel:r-done"), "its timer is cancelled: " + timers.calls);
+        await(() -> timers.calls.contains("cancel:r-done"), "its timer is cancelled: " + timers.calls);
     }
 
     @Test
@@ -349,7 +349,7 @@ class ParkNodePresenceTest {
 
         await(() -> !runs.parkedRuns().holds("r-moved"), "its hold here is let go of");
         assertEquals(List.of(), driver.drives);
-        assertTrue(timers.calls.contains("cancel:r-moved"), "its timer here is cancelled: " + timers.calls);
+        await(() -> timers.calls.contains("cancel:r-moved"), "its timer here is cancelled: " + timers.calls);
     }
 
     @Test
@@ -371,7 +371,7 @@ class ParkNodePresenceTest {
 
         reconcileUntil(runs, () -> !runs.parkedRuns().holds("r-moved"), "its hold here is let go of");
 
-        assertTrue(timers.calls.contains("cancel:r-moved"), "its timer here is cancelled: " + timers.calls);
+        await(() -> timers.calls.contains("cancel:r-moved"), "its timer here is cancelled: " + timers.calls);
         assertFalse(driver.drives.contains("r-moved:restore"), driver.drives.toString());
         reconcileUntil(runs, () -> driver.drives.contains("r-mine:restore"),
                 "its place under the cap is free again, for this node's own park: " + driver.drives);
@@ -633,7 +633,7 @@ class ParkNodePresenceTest {
         runs.parkWakes().wake("r-done");
 
         await(() -> !runs.parkedRuns().holds("r-done"), "its hold is dropped");
-        assertTrue(timers.calls.contains("cancel:r-done"), "dropped as ended: " + timers.calls);
+        await(() -> timers.calls.contains("cancel:r-done"), "dropped as ended: " + timers.calls);
         assertTrue(timers.calls.stream().noneMatch(call -> call.startsWith("arm:")),
                 "not armed again as a wake that failed to start: " + timers.calls);
     }
