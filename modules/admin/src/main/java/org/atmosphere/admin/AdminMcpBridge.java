@@ -22,6 +22,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * Registers Atmosphere Admin control plane operations as MCP tools,
@@ -32,7 +33,9 @@ import java.util.Map;
  * answer any caller. The ones that return recorded content (the audit log, the
  * coordination journal, A2A tasks) are gated by a {@link ControlAuthorizer} of
  * their own, as the HTTP reads of the same content are gated. Write tools
- * ({@link #registerWriteTools}) are gated by the {@link ControlAuthorizer}.</p>
+ * ({@link #registerWriteTools}) are gated by the {@link ControlAuthorizer}. A
+ * bridge given a required role asks a caller the container authenticated for it
+ * before either authorizer.</p>
  *
  * @since 4.0
  */
@@ -44,6 +47,7 @@ public final class AdminMcpBridge {
     private final McpRegistry registry;
     private final ControlAuthorizer authorizer;
     private final ControlAuthorizer contentReadAuthorizer;
+    private final Supplier<String> requiredRole;
 
     /** A bridge whose write tools and content reads are gated by one authorizer. */
     public AdminMcpBridge(AtmosphereAdmin admin, McpRegistry registry,
@@ -65,6 +69,24 @@ public final class AdminMcpBridge {
      */
     public AdminMcpBridge(AtmosphereAdmin admin, McpRegistry registry,
                            ControlAuthorizer authorizer, ControlAuthorizer contentReadAuthorizer) {
+        this(admin, registry, authorizer, contentReadAuthorizer, () -> null);
+    }
+
+    /**
+     * @param admin                 the admin of the application to expose
+     * @param registry              where the tools are registered
+     * @param authorizer            gates the write tools
+     * @param contentReadAuthorizer gates the read tools that return recorded
+     *                              content
+     * @param requiredRole          the role a caller the container
+     *                              authenticated needs for the tools the two
+     *                              authorizers gate, asked before them; read on
+     *                              each call, {@code null} or blank for none
+     */
+    public AdminMcpBridge(AtmosphereAdmin admin, McpRegistry registry,
+                           ControlAuthorizer authorizer, ControlAuthorizer contentReadAuthorizer,
+                           Supplier<String> requiredRole) {
+        this.requiredRole = requiredRole;
         this.admin = admin;
         this.registry = registry;
         this.authorizer = authorizer;
@@ -110,13 +132,43 @@ public final class AdminMcpBridge {
         registry.registerTool("atmosphere_audit_log",
                 "List recent control plane audit log entries",
                 List.of(),
-                (McpRegistry.IdentityAwareToolHandler) (args, principal) ->
-                        readContent("read_audit_log", "*", principal, () -> admin.auditLog().entries(100)));
+                roleGated("read_audit_log", List.of(), (args, principal) ->
+                        readContent("read_audit_log", "*", principal, () -> admin.auditLog().entries(100))));
 
         // Optional subsystem tools
         registerOptionalReadTools();
 
         logger.info("Atmosphere Admin: registered {} read MCP tools", 8);
+    }
+
+    /**
+     * {@code tool} with the role the admin asks of a caller the container
+     * authenticated, as an HTTP write or gated read asks it. The refusal is
+     * recorded as {@code <action>.denied.role}, on the first of
+     * {@code targetArguments} the call gives.
+     */
+    private McpRegistry.RoleGatedToolHandler roleGated(String action, List<String> targetArguments,
+                                                       McpRegistry.IdentityAwareToolHandler tool) {
+        return new McpRegistry.RoleGatedToolHandler() {
+            @Override
+            public String requiredRole() {
+                return requiredRole.get();
+            }
+
+            @Override
+            public Object execute(Map<String, Object> arguments, String principal) throws Exception {
+                return tool.execute(arguments, principal);
+            }
+
+            @Override
+            public Object refuse(Map<String, Object> arguments, String principal, String role) {
+                var target = targetArguments.stream().map(arguments::get)
+                        .filter(java.util.Objects::nonNull).findFirst().map(Object::toString).orElse("*");
+                admin.auditLog().record(principal, action + ".denied.role", target, false,
+                        "missing role: " + role);
+                return Map.of("error", "Forbidden: caller lacks required role");
+            }
+        };
     }
 
     /**
@@ -156,7 +208,7 @@ public final class AdminMcpBridge {
                 List.of(
                         new ParamEntry("broadcasterId", "Target broadcaster ID", true, String.class),
                         new ParamEntry("message", "Message to broadcast", true, String.class)),
-                (McpRegistry.IdentityAwareToolHandler) (args, principal) -> {
+                roleGated("broadcast", List.of("broadcasterId"), (args, principal) -> {
                     var id = (String) args.get("broadcasterId");
                     var msg = (String) args.get("message");
                     if (!authorizer.authorize("broadcast", id, principal)) {
@@ -166,12 +218,12 @@ public final class AdminMcpBridge {
                     var success = admin.framework().broadcast(id, msg);
                     admin.auditLog().record(principal, "broadcast", id, success, msg);
                     return Map.of("success", success);
-                });
+                }));
 
         registry.registerTool("atmosphere_disconnect_resource",
                 "Disconnect a specific client by resource UUID",
                 List.of(new ParamEntry("uuid", "Resource UUID to disconnect", true, String.class)),
-                (McpRegistry.IdentityAwareToolHandler) (args, principal) -> {
+                roleGated("disconnect", List.of("uuid"), (args, principal) -> {
                     var uuid = (String) args.get("uuid");
                     if (!authorizer.authorize("disconnect", uuid, principal)) {
                         admin.auditLog().record(principal, "disconnect.denied", uuid, false, null);
@@ -180,12 +232,12 @@ public final class AdminMcpBridge {
                     var success = admin.framework().disconnectResource(uuid);
                     admin.auditLog().record(principal, "disconnect", uuid, success, null);
                     return Map.of("success", success);
-                });
+                }));
 
         registry.registerTool("atmosphere_destroy_broadcaster",
                 "Destroy a broadcaster and disconnect all its subscribers",
                 List.of(new ParamEntry("broadcasterId", "Broadcaster ID to destroy", true, String.class)),
-                (McpRegistry.IdentityAwareToolHandler) (args, principal) -> {
+                roleGated("destroy_broadcaster", List.of("broadcasterId"), (args, principal) -> {
                     var id = (String) args.get("broadcasterId");
                     if (!authorizer.authorize("destroy_broadcaster", id, principal)) {
                         admin.auditLog().record(principal, "destroy_broadcaster.denied",
@@ -195,12 +247,12 @@ public final class AdminMcpBridge {
                     var success = admin.framework().destroyBroadcaster(id);
                     admin.auditLog().record(principal, "destroy_broadcaster", id, success, null);
                     return Map.of("success", success);
-                });
+                }));
 
         registry.registerTool("atmosphere_cancel_task",
                 "Cancel an in-flight A2A task",
                 List.of(new ParamEntry("taskId", "Task ID to cancel", true, String.class)),
-                (McpRegistry.IdentityAwareToolHandler) (args, principal) -> {
+                roleGated("cancel_task", List.of("taskId"), (args, principal) -> {
                     var taskId = (String) args.get("taskId");
                     if (!authorizer.authorize("cancel_task", taskId, principal)) {
                         admin.auditLog().record(principal, "cancel_task.denied",
@@ -214,12 +266,12 @@ public final class AdminMcpBridge {
                     var success = controller.cancelTask(taskId);
                     admin.auditLog().record(principal, "cancel_task", taskId, success, null);
                     return Map.of("success", success);
-                });
+                }));
 
         registry.registerTool("atmosphere_resume_run",
                 "Re-drive a crashed durable agent run from its journal (admin-authorized)",
                 List.of(new ParamEntry("runId", "Run ID to re-drive", true, String.class)),
-                (McpRegistry.IdentityAwareToolHandler) (args, principal) -> {
+                roleGated("resume_run", List.of("runId"), (args, principal) -> {
                     var runId = (String) args.get("runId");
                     if (!authorizer.authorize("resume_run", runId, principal)) {
                         admin.auditLog().record(principal, "resume_run.denied", runId, false, null);
@@ -242,7 +294,7 @@ public final class AdminMcpBridge {
                     var success = status == org.atmosphere.ai.resume.DurableRunResumer.Status.RESUMED;
                     admin.auditLog().record(principal, "resume_run", runId, success, status.name());
                     return Map.of("status", status.name(), "output", session.text());
-                });
+                }));
 
         // Session tape read tool — optional AI module, registered like the
         // other optional-module tools.
@@ -285,7 +337,7 @@ public final class AdminMcpBridge {
                 "List the runs of this application held on this node while parked on a human's question: "
                         + "run id, state, endpoint, question request id and deadline",
                 List.of(),
-                (McpRegistry.IdentityAwareToolHandler) (args, principal) -> {
+                roleGated("list_parked_runs", List.of(), (args, principal) -> {
                     if (!authorizer.authorize("list_parked_runs", "*", principal)) {
                         admin.auditLog().record(principal, "list_parked_runs.denied", "*", false, null);
                         return Map.of("error", "unauthorized");
@@ -308,13 +360,13 @@ public final class AdminMcpBridge {
                     }
                     admin.auditLog().record(principal, "list_parked_runs", "*", true, "runs=" + rows.size());
                     return Map.of("parkingEnabled", runs.parkingAvailable(), "runs", rows);
-                });
+                }));
 
         registry.registerTool("atmosphere_run_output",
                 "Read what a run of this application sent, from its replay buffer on this node, "
                         + "at most " + MAX_RUN_OUTPUT_BYTES + " bytes",
                 List.of(new ParamEntry("runId", "Run ID to read", true, String.class)),
-                (McpRegistry.IdentityAwareToolHandler) (args, principal) -> {
+                roleGated("run_output", List.of("runId"), (args, principal) -> {
                     var runId = (String) args.get("runId");
                     if (runId == null || runId.isBlank()) {
                         return Map.of("error", "invalid argument: runId is required");
@@ -356,13 +408,13 @@ public final class AdminMcpBridge {
                     admin.auditLog().record(principal, "run_output", runId, true,
                             "events=" + events.size() + (truncated ? ", truncated" : ""));
                     return result;
-                });
+                }));
 
         registry.registerTool("atmosphere_cancel_parked_run",
                 "End a run of this application parked on a human's question as cancelled: its question "
                         + "and the run are recorded failed, its client is sent a cancelled frame",
                 List.of(new ParamEntry("runId", "Parked run ID to cancel", true, String.class)),
-                (McpRegistry.IdentityAwareToolHandler) (args, principal) -> {
+                roleGated("cancel_parked_run", List.of("runId"), (args, principal) -> {
                     var runId = (String) args.get("runId");
                     if (runId == null || runId.isBlank()) {
                         return Map.of("error", "invalid argument: runId is required");
@@ -379,7 +431,7 @@ public final class AdminMcpBridge {
                     var success = outcome == org.atmosphere.ai.resume.ParkWakes.CancelOutcome.CANCELLED;
                     admin.auditLog().record(principal, "cancel_parked_run", runId, success, outcome.name());
                     return Map.of("status", outcome.name());
-                });
+                }));
 
         logger.debug("Atmosphere Admin: registered 3 parked-run MCP tools (authorizer-gated)");
         return true;
@@ -427,7 +479,7 @@ public final class AdminMcpBridge {
                                 + "CANCELLED or ABANDONED", false, String.class),
                         new ParamEntry("limit", "Max runs to list (default 50)",
                                 false, String.class)),
-                (McpRegistry.IdentityAwareToolHandler) (args, principal) -> {
+                roleGated("read_tape", List.of("runId", "tapeId"), (args, principal) -> {
                     var runId = (String) args.get("runId");
                     var tapeId = (String) args.get("tapeId");
                     var target = runId != null ? runId : (tapeId != null ? tapeId : "*");
@@ -498,7 +550,7 @@ public final class AdminMcpBridge {
                         // input, reported as such (Correctness Invariant #4).
                         return Map.of("error", "invalid argument: " + e.getMessage());
                     }
-                });
+                }));
 
         logger.debug("Atmosphere Admin: registered tape read MCP tool (authorizer-gated)");
     }
@@ -529,7 +581,7 @@ public final class AdminMcpBridge {
                                 new ParamEntry("coordinationId", "Filter by coordination ID", false, String.class),
                                 new ParamEntry("agent", "Filter by agent name", false, String.class),
                                 new ParamEntry("limit", "Max results (default 50)", false, String.class)),
-                        (McpRegistry.IdentityAwareToolHandler) (args, principal) -> {
+                        roleGated("query_journal", List.of("coordinationId"), (args, principal) -> {
                             var coordId = (String) args.get("coordinationId");
                             return readContent("query_journal", coordId != null ? coordId : "*", principal, () -> {
                                 try {
@@ -542,7 +594,7 @@ public final class AdminMcpBridge {
                                     return List.of();
                                 }
                             });
-                        });
+                        }));
             } catch (NoSuchMethodException e) {
                 logger.trace("Could not register coordinator MCP tools", e);
             }
@@ -556,7 +608,7 @@ public final class AdminMcpBridge {
                 registry.registerTool("atmosphere_list_tasks",
                         "List A2A tasks, optionally filtered by context ID",
                         List.of(new ParamEntry("contextId", "Filter by context ID", false, String.class)),
-                        (McpRegistry.IdentityAwareToolHandler) (args, principal) -> {
+                        roleGated("list_tasks", List.of("contextId"), (args, principal) -> {
                             var contextId = (String) args.get("contextId");
                             return readContent("list_tasks", contextId != null ? contextId : "*", principal, () -> {
                                 try {
@@ -566,7 +618,7 @@ public final class AdminMcpBridge {
                                     return List.of();
                                 }
                             });
-                        });
+                        }));
             } catch (NoSuchMethodException e) {
                 logger.trace("Could not register task MCP tools", e);
             }

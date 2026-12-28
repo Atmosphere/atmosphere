@@ -165,7 +165,8 @@ identically on Spring (`AdminApiAuthFilter`) and Quarkus
 
 For JWT-based identity, set `atmosphere.admin.required-role=<role>` to
 require that callers authenticated by the container security layer carry
-that role, for a **write** and for a **read behind one of the gates above**.
+that role, for a **write** and for a **read behind one of the gates above**,
+over HTTP and through the [MCP tools](#mcp-tools-ai-manages-ai).
 Without it, any caller the container authenticated passes those read gates:
 in an application whose ordinary users sign in too, set the role, or restrict
 `/api/admin/**` in the container's own rules. The role is matched through the standard servlet
@@ -532,7 +533,7 @@ Both Spring Boot starters register the admin operations as MCP tools in the appl
 
 **Read tools** (always registered): `atmosphere_overview`, `atmosphere_list_broadcasters`, `atmosphere_list_resources`, `atmosphere_list_agents`, `atmosphere_agent_sessions`, `atmosphere_list_handlers`, `atmosphere_list_interceptors`, `atmosphere_audit_log`, plus optional subsystem tools.
 
-Three of them return recorded content and are gated as the [HTTP reads of the same content](#default-deny-content-reads) are: a caller with no authenticated principal gets `{"error": "unauthorized"}`. An application's own `ControlAuthorizer` bean decides instead when there is one, and `atmosphere.admin.content-read-auth-required=false` opens them to everyone. A read, or a refusal, of an authenticated caller is recorded in the audit log.
+Three of them return recorded content and are gated as the [HTTP reads of the same content](#default-deny-content-reads) are: a caller with no authenticated principal gets `{"error": "unauthorized"}`. An application's own `ControlAuthorizer` bean decides instead when there is one, and `atmosphere.admin.content-read-auth-required=false` opens them to everyone. A read, or a refusal, of an authenticated caller is recorded in the audit log. With `atmosphere.admin.required-role` set they ask for it as the HTTP reads do: a caller the container authenticated without it gets `{"error": "Forbidden: caller lacks required role"}`, whatever the `ControlAuthorizer`; a caller an Atmosphere token authenticated carries no role and is not asked for one. The role is read from the request that carries the call, so with the flag set such a caller uses MCP over HTTP: a WebSocket frame has no container request to ask, and is refused.
 
 | Tool | Authorizer action |
 |------|-------------------|
@@ -542,9 +543,9 @@ Three of them return recorded content and are gated as the [HTTP reads of the sa
 
 When `atmosphere-verifier` is on the classpath, the static plan-and-verify ("Guardians") stack is also exposed read-only: `atmosphere_verifier_summary` (active chain, SMT solver, policy), `atmosphere_verifier_examples`, and `atmosphere_verifier_check` (plan a goal and run every verifier over the resulting plan *without executing it* — status `verified`/`refused` with the per-verifier violations). The mutating verify-then-execute path stays behind the admin write gate.
 
-**Write tools** (opt-in via `atmosphere.admin-mcp-write-tools=true`): `atmosphere_broadcast`, `atmosphere_disconnect_resource`, `atmosphere_destroy_broadcaster`, `atmosphere_cancel_task`. Gated by `ControlAuthorizer` SPI.
+**Write tools** (opt-in via `atmosphere.admin-mcp-write-tools=true`): `atmosphere_broadcast`, `atmosphere_disconnect_resource`, `atmosphere_destroy_broadcaster`, `atmosphere_cancel_task`, `atmosphere_resume_run`, and `atmosphere_read_tape` when `atmosphere-ai` is on the classpath. Gated by `atmosphere.admin.required-role`, as above, then by the `ControlAuthorizer` SPI.
 
-**Parked-run tools** (registered with the write tools when `atmosphere-ai` is on the classpath, each gated by `ControlAuthorizer` and audit-logged, a denied call included). They act on the application the admin serves. The list shows the runs this node holds; `atmosphere_run_output` reads the replay buffer of a run registered on this node; `atmosphere_cancel_parked_run` also ends a run its journal records parked that no node here holds (one whose node restarted, say), and on a journal shared by several nodes that includes a run another node holds: the cancel records the run ended in the journal, but does not end that node's parked question, its hold of the run or its replay buffer. See *Parked runs* in the AI module's README:
+**Parked-run tools** (registered with the write tools when `atmosphere-ai` is on the classpath, each gated in the same way and audit-logged, a denied call included). They act on the application the admin serves. The list shows the runs this node holds; `atmosphere_run_output` reads the replay buffer of a run registered on this node; `atmosphere_cancel_parked_run` also ends a run its journal records parked that no node here holds (one whose node restarted, say), and on a journal shared by several nodes that includes a run another node holds: the cancel records the run ended in the journal, but does not end that node's parked question, its hold of the run or its replay buffer. See *Parked runs* in the AI module's README:
 
 | Tool | Authorizer action | What it does |
 |------|-------------------|--------------|

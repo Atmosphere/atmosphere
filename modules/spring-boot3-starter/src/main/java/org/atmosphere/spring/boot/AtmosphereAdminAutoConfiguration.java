@@ -248,6 +248,16 @@ public class AtmosphereAdminAutoConfiguration {
     }
 
     /**
+     * The role {@code atmosphere.admin.required-role} asks of a caller the
+     * container or Spring Security authenticated, over HTTP and through the
+     * admin MCP tools; {@code null} when it is unset or blank.
+     */
+    static String requiredRole(org.springframework.core.env.Environment env) {
+        var role = env.getProperty("atmosphere.admin.required-role", "");
+        return role != null && !role.isBlank() ? role.trim() : null;
+    }
+
+    /**
      * Registers admin operations as MCP tools when an McpRegistry bean is available.
      */
     @Configuration(proxyBeanMethods = false)
@@ -275,16 +285,19 @@ public class AtmosphereAdminAutoConfiguration {
             ControlAuthorizer writeAuthorizer = customAuthorizer != null
                     ? customAuthorizer
                     : ControlAuthorizer.REQUIRE_PRINCIPAL;
+            var contentGated = contentReadAuthRequired(env);
             var bridge = new AdminMcpBridge(admin, mcpRegistry,
                     customAuthorizer != null ? customAuthorizer : ControlAuthorizer.ALLOW_ALL,
-                    contentReadAuthRequired(env) ? writeAuthorizer : ControlAuthorizer.ALLOW_ALL);
+                    contentGated ? writeAuthorizer : ControlAuthorizer.ALLOW_ALL,
+                    () -> contentGated ? requiredRole(env) : null);
             bridge.registerReadTools();
             if (Boolean.TRUE.toString().equalsIgnoreCase(
                     properties.getAdminMcpWriteTools())) {
                 // Rebuild the bridge with the stricter authorizer before
                 // mounting write tools so ALLOW_ALL never reaches a mutation
                 // surface (or the pre-redaction read_tape tool).
-                var writeBridge = new AdminMcpBridge(admin, mcpRegistry, writeAuthorizer);
+                var writeBridge = new AdminMcpBridge(admin, mcpRegistry, writeAuthorizer,
+                        writeAuthorizer, () -> requiredRole(env));
                 writeBridge.registerWriteTools();
             }
             return bridge;
@@ -572,8 +585,8 @@ public class AtmosphereAdminAutoConfiguration {
                 refuse(res, gate);
                 return false;
             }
-            var role = env.getProperty("atmosphere.admin.required-role", "");
-            if (role == null || role.isBlank() || req.isUserInRole(role.trim())) {
+            var role = requiredRole(env);
+            if (role == null || req.isUserInRole(role)) {
                 return true;
             }
             res.setStatus(HttpServletResponse.SC_FORBIDDEN);

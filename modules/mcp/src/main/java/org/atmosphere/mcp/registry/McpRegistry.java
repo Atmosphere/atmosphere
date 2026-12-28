@@ -84,6 +84,24 @@ public final class McpRegistry {
     }
 
     /**
+     * An identity-aware handler of a tool that a caller the container
+     * authenticated may run only with a role. {@code McpProtocolHandler} asks
+     * the container for the role ({@code isUserInRole}) while it has the
+     * request, and calls {@link #refuse} in place of {@link #execute} when such
+     * a caller lacks it. A caller with no container principal, or one an
+     * Atmosphere token authenticated ({@code FrameworkConfig.AUTH_PRINCIPAL}),
+     * carries no container role and is not asked for one: the handler decides
+     * on it as before.
+     */
+    public interface RoleGatedToolHandler extends IdentityAwareToolHandler {
+        /** The role to ask for, read on each call; {@code null} or blank for none. */
+        String requiredRole();
+
+        /** What the call answers for {@code principal}, which lacks {@code role}. */
+        Object refuse(Map<String, Object> arguments, String principal, String role) throws Exception;
+    }
+
+    /**
      * Who sent a {@code tools/call}, as its request carried it.
      *
      * @param principal   the caller's principal name, {@code null} when anonymous

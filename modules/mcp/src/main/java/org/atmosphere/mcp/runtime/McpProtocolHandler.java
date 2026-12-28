@@ -529,6 +529,7 @@ public final class McpProtocolHandler {
         }
 
         int argCount = arguments != null ? arguments.size() : 0;
+        var admitted = roleChecked(tool, resource);
         var caller = resolveCaller(resource);
 
         // Bind the server→client request surface for the duration of this
@@ -538,9 +539,9 @@ public final class McpProtocolHandler {
         try {
             if (tracing != null) {
                 return tracing.traced("tool", toolName, argCount,
-                        () -> executeToolCall(id, tool, arguments, caller));
+                        () -> executeToolCall(id, admitted, arguments, caller));
             }
-            return executeToolCall(id, tool, arguments, caller);
+            return executeToolCall(id, admitted, arguments, caller);
         } catch (IllegalArgumentException e) {
             return JsonRpc.Response.error(id, JsonRpc.INVALID_PARAMS, e.getMessage());
         } catch (InvocationTargetException e) {
@@ -619,8 +620,9 @@ public final class McpProtocolHandler {
                           McpTaskManager.Owner owner) {
         var arguments = params != null && params.has("arguments") ? params.get("arguments") : null;
         var caller = resolveCaller(resource);
+        var admitted = roleChecked(tool, resource);
         var task = taskManager.create(McpTaskManager.DEFAULT_TTL_MS, owner);
-        Thread.startVirtualThread(() -> runToolIntoTask(task, tool, arguments, caller));
+        Thread.startVirtualThread(() -> runToolIntoTask(task, admitted, arguments, caller));
         return task;
     }
 
@@ -704,7 +706,7 @@ public final class McpProtocolHandler {
      */
     ToolRun runToolCall(AtmosphereResource resource, McpRegistry.ToolEntry tool,
                         JsonNode arguments, McpInputContext input) {
-        return runToolWithPrincipal(tool, arguments, resolveCaller(resource), input);
+        return runToolWithPrincipal(roleChecked(tool, resource), arguments, resolveCaller(resource), input);
     }
 
     /**
@@ -875,6 +877,45 @@ public final class McpProtocolHandler {
     }
 
     /**
+     * {@code tool} as this request may run it: itself, or, when it asks for a
+     * role its container-authenticated caller lacks, a stand-in that answers
+     * its refusal. Decided while the request is live, like
+     * {@link #resolveCaller}: the tool may run after it was recycled.
+     */
+    private static McpRegistry.ToolEntry roleChecked(McpRegistry.ToolEntry tool, AtmosphereResource resource) {
+        if (!(tool.handler() instanceof McpRegistry.RoleGatedToolHandler gated)) {
+            return tool;
+        }
+        var role = gated.requiredRole();
+        if (role == null || role.isBlank() || resource == null || resource.getRequest() == null
+                || !lacksContainerRole(resource.getRequest(), role)) {
+            return tool;
+        }
+        return new McpRegistry.ToolEntry(tool.name(), tool.description(), tool.params(),
+                (McpRegistry.IdentityAwareToolHandler) (args, principal) -> gated.refuse(args, principal, role));
+    }
+
+    /**
+     * Whether the container authenticated the caller of {@code request} and does
+     * not give it {@code role}. A caller an Atmosphere token authenticated has
+     * no container role to ask for. A WebSocket frame has no container request
+     * behind it, so the role of its caller cannot be confirmed: it lacks it.
+     */
+    private static boolean lacksContainerRole(org.atmosphere.cpr.AtmosphereRequest request, String role) {
+        var principal = request.getUserPrincipal();
+        if (principal == null || principal.getName() == null || principal.getName().isBlank()
+                || request.getAttribute(FrameworkConfig.AUTH_PRINCIPAL) != null) {
+            return false;
+        }
+        try {
+            return !request.isUserInRole(role);
+        } catch (RuntimeException e) {
+            logger.debug("Could not ask the container for the role of an MCP caller; refusing it", e);
+            return true;
+        }
+    }
+
+    /**
      * The principal a tool call is made by, as {@link #principalName} reads it
      * from the request; {@code null} for an anonymous request, which the
      * downstream authorizer decides whether to admit.
@@ -978,6 +1019,7 @@ public final class McpProtocolHandler {
         var task = taskManager.create(requestedTtl, owner);
         var arguments = params.has("arguments") ? params.get("arguments") : null;
         var caller = resolveCaller(resource);
+        var admitted = roleChecked(tool, resource);
 
         // Snapshot the initial (working) envelope before dispatching the worker
         // so a fast-completing synchronous tool can't flip the status to
@@ -992,7 +1034,7 @@ public final class McpProtocolHandler {
             // the worker thread that actually runs it and cleared in finally.
             bindServerContext(resource);
             try {
-                var underlying = executeToolCall(id, tool, arguments, caller);
+                var underlying = executeToolCall(id, admitted, arguments, caller);
                 if (underlying.error() == null && underlying.result() instanceof Map<?, ?> rawMap) {
                     @SuppressWarnings("unchecked")
                     var resMap = (Map<String, Object>) rawMap;

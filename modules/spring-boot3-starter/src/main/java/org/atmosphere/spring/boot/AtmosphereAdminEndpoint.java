@@ -189,8 +189,7 @@ public class AtmosphereAdminEndpoint {
      * can tighten the gate at runtime without a restart.
      */
     String requiredRole() {
-        var role = env.getProperty("atmosphere.admin.required-role", "");
-        return role != null && !role.isBlank() ? role.trim() : null;
+        return AtmosphereAdminAutoConfiguration.requiredRole(env);
     }
 
     /**
