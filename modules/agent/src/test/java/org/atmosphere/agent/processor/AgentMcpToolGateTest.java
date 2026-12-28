@@ -26,6 +26,8 @@ import org.atmosphere.cpr.AtmosphereFramework;
 import org.atmosphere.cpr.AtmosphereRequest;
 import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.mcp.runtime.McpHandler;
+import org.atmosphere.ai.tool.PropertiesToolPermissionPolicy;
+import org.atmosphere.ai.tool.ToolPermissionPolicy;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -71,6 +73,13 @@ class AgentMcpToolGateTest {
         public String refund(@Param(value = "order", description = "order id") String order) {
             RAN.add("issue_refund");
             return "refunded " + order;
+        }
+
+        @AiTool(name = "wipe", description = "Wipe the store")
+        @org.atmosphere.mcp.annotation.McpTool(name = "wipe", description = "Wipe the store")
+        public String wipe() {
+            RAN.add("wipe");
+            return "wiped";
         }
 
         @AiTool(name = "delete_user", description = "Delete a user")
@@ -167,5 +176,23 @@ class AgentMcpToolGateTest {
 
         assertTrue(result.get("isError").asBoolean(), result.toString());
         assertEquals(List.of(), RAN);
+    }
+
+    /** Declared as both, a tool keeps the gates of its {@code @AiTool} side: the operator's policy applies. */
+    @Test
+    void aToolThatIsAnMcpToolTooKeepsThePermissionPolicy() {
+        var permissions = new java.util.Properties();
+        permissions.setProperty("atmosphere.tools.permissions.wipe", "deny");
+        var before = ToolPermissionPolicy.setGlobal(PropertiesToolPermissionPolicy.from(permissions));
+        try {
+            var result = call("wipe", "{}");
+
+            assertTrue(result.get("isError").asBoolean(), result.toString());
+            assertEquals(List.of(), RAN, "a denied tool must not run");
+        } finally {
+            ToolPermissionPolicy.setGlobal(before);
+        }
+        assertFalse(call("wipe", "{}").get("isError").asBoolean());
+        assertEquals(List.of("wipe"), RAN);
     }
 }

@@ -393,17 +393,23 @@ MCP `tools/call` admission requires `atmosphere-ai` on the classpath. When it is
 
 A tool an `@Agent` declares with `@AiTool` is offered over MCP through the gates a
 model's turn passes: argument validation, `@Authorize` (against the roles and
-permissions the MCP request carried), the `atmosphere.tools.permissions.*` policy,
+permissions the MCP request carried), the application's `ToolPermissionPolicy`,
 the execution time limit, and `@RequiresApproval`, which refuses the call because an
 MCP caller cannot be asked.
 
+The same holds when that method also carries `@McpTool` under the same name.
+
 A method declared with `@McpTool` only is called directly, behind the MCP admission
 above (authorization of the endpoint and `PolicyAdmissionGate`). The
-`atmosphere.tools.permissions.*` policy and the execution time limit do not apply to
+application's `ToolPermissionPolicy` and the execution time limit do not apply to
 it, and neither `@RequiresApproval` nor `@Authorize` can be applied to a direct call:
 an `@McpTool` method that carries one of them is listed and every call to it is
 refused (one `WARN` at startup names it). Declare the method as an `@AiTool` to have
 the gates decide.
+
+The default `ToolPermissionPolicy` allows every tool. The `atmosphere.tools.permissions.<tool>`
+properties are read once the application installs
+`ToolPermissionPolicy.setGlobal(PropertiesToolPermissionPolicy.fromSystemProperties())`.
 
 ## Running on Quarkus
 

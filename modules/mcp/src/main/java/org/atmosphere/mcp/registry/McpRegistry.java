@@ -361,6 +361,16 @@ public final class McpRegistry {
         return null;
     }
 
+    /** Whether {@code method} is an {@code @AiTool} too, by name: atmosphere-ai is optional here. */
+    private static boolean isAiTool(Method method) {
+        for (var annotation : method.getAnnotations()) {
+            if ("org.atmosphere.ai.annotation.AiTool".equals(annotation.annotationType().getName())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * Scan the given instance for @McpTool, @McpResource, @McpPrompt methods.
      *
@@ -369,7 +379,9 @@ public final class McpRegistry {
      * direct call, which would apply neither: it is listed, and every call to
      * it is refused, unless a tool of its name is already registered with a
      * handler (an {@code @AiTool} bridged through the tool gates), which then
-     * stays.</p>
+     * stays. That entry stays for any method that is an {@code @AiTool} too:
+     * a direct call would skip the permission policy, the argument validation
+     * and the time limit it applies.</p>
      */
     public void scan(Object instance) {
         for (var method : instance.getClass().getMethods()) {
@@ -400,7 +412,8 @@ public final class McpRegistry {
                                     + ", which an MCP call cannot provide");
                         }));
                     }
-                } else {
+                } else if (!isAiTool(method) || tools.get(a.name()) == null
+                        || tools.get(a.name()).handler() == null) {
                     tools.put(a.name(), new ToolEntry(a.name(), a.description(), method, instance, params));
                 }
                 // An MCP App tool (SEP-1865) carries _meta.ui.resourceUri so a host
