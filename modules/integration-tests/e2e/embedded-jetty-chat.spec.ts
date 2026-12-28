@@ -14,6 +14,15 @@ test.afterAll(async () => {
 });
 
 test.describe('Embedded Jetty WebSocket Chat', () => {
+  test('the Console page carries its policy as a response header', async () => {
+    for (const path of ['/atmosphere/console/', '/atmosphere/console/index.html']) {
+      const res = await fetch(`${server.baseUrl}${path}`);
+      expect(res.status, path).toBe(200);
+      expect(res.headers.get('content-security-policy'), path).toContain("script-src 'self'");
+      expect(res.headers.get('x-frame-options'), path).toBe('DENY');
+    }
+  });
+
   test('page loads and connects', async ({ page }) => {
     const chat = new ChatPage(page);
     await chat.goto(server.baseUrl);

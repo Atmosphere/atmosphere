@@ -15,7 +15,9 @@
  */
 package org.atmosphere.samples.chat;
 
+import jakarta.servlet.DispatcherType;
 import org.eclipse.jetty.ee10.servlet.DefaultServlet;
+import org.eclipse.jetty.ee10.servlet.FilterHolder;
 import org.eclipse.jetty.ee10.servlet.ServletContextHandler;
 import org.eclipse.jetty.ee10.servlet.ServletHolder;
 import org.eclipse.jetty.ee10.websocket.jakarta.server.config.JakartaWebSocketServletContainerInitializer;
@@ -24,12 +26,14 @@ import org.eclipse.jetty.server.ServerConnector;
 import org.eclipse.jetty.util.resource.ResourceFactory;
 import org.atmosphere.cpr.ApplicationConfig;
 import org.atmosphere.cpr.AtmosphereServlet;
+import org.atmosphere.util.ConsoleHeadersFilter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.EnumSet;
 
 public class EmbeddedJettyWebSocketChat {
     private static final Logger log = LoggerFactory.getLogger(EmbeddedJettyWebSocketChat.class);
@@ -87,6 +91,12 @@ public class EmbeddedJettyWebSocketChat {
         // reads it to pick the broadcast dialect and the /chat endpoint.
         context.addServlet(new ServletHolder("console-info", ConsoleInfoServlet.class),
                 "/api/console/info");
+
+        // The Console page expects its Content-Security-Policy as a response
+        // header, which a static file servlet does not send.
+        var consoleHeaders = new FilterHolder(new ConsoleHeadersFilter());
+        consoleHeaders.setAsyncSupported(true);
+        context.addFilter(consoleHeaders, ConsoleHeadersFilter.URL_PATTERN, EnumSet.of(DispatcherType.REQUEST));
 
         // Add DefaultServlet to serve static content (/ redirects to /atmosphere/console/)
         ServletHolder defaultServlet = new ServletHolder("default", DefaultServlet.class);

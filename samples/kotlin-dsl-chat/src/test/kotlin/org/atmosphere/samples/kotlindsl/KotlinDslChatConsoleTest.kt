@@ -89,6 +89,20 @@ class KotlinDslChatConsoleTest {
     }
 
     @Test
+    fun `the Console page carries its policy as a response header, the sandbox proxy does not`() {
+        for (path in listOf("/atmosphere/console/", "/atmosphere/console/index.html", "/atmosphere/console/%69ndex.html")) {
+            val headers = send("GET", path).headers()
+            assertTrue(headers.firstValue("Content-Security-Policy").orElse("").contains("script-src 'self'"), path)
+            assertEquals("DENY", headers.firstValue("X-Frame-Options").orElse(""), path)
+            assertEquals("nosniff", headers.firstValue("X-Content-Type-Options").orElse(""), path)
+        }
+        val sandbox = send("GET", "/atmosphere/console/sandbox.html")
+        assertEquals(200, sandbox.statusCode())
+        assertTrue(sandbox.headers().firstValue("Content-Security-Policy").isEmpty)
+        assertTrue(sandbox.headers().firstValue("X-Frame-Options").isEmpty)
+    }
+
+    @Test
     fun `the favicon is served`() {
         val icon = send("GET", "/favicon.ico")
         assertEquals(200, icon.statusCode())

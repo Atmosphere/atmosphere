@@ -15,6 +15,7 @@
  */
 package org.atmosphere.samples.kotlindsl
 
+import jakarta.servlet.DispatcherType
 import jakarta.servlet.ServletConfig
 import jakarta.servlet.ServletException
 import kotlinx.coroutines.runBlocking
@@ -30,6 +31,8 @@ import org.atmosphere.kotlin.ai.KotlinAgent
 import org.atmosphere.kotlin.ai.registerAgent
 import org.atmosphere.kotlin.atmosphere
 import org.atmosphere.kotlin.broadcastSuspend
+import org.atmosphere.util.ConsoleHeadersFilter
+import org.eclipse.jetty.ee10.servlet.FilterHolder
 import org.eclipse.jetty.ee10.servlet.ResourceServlet
 import org.eclipse.jetty.ee10.servlet.ServletContextHandler
 import org.eclipse.jetty.ee10.servlet.ServletHolder
@@ -39,6 +42,7 @@ import org.eclipse.jetty.server.ServerConnector
 import org.eclipse.jetty.util.resource.ResourceFactory
 import org.slf4j.LoggerFactory
 import tools.jackson.databind.json.JsonMapper
+import java.util.EnumSet
 
 /**
  * Kotlin-first Atmosphere chat.
@@ -278,6 +282,11 @@ object KotlinDslChat {
         context.addServlet(console, "/atmosphere/console/*")
         // The same servlet serves webapp/favicon.ico, which browsers ask for.
         context.addServlet(console, "/favicon.ico")
+        // The page expects its Content-Security-Policy as a response header,
+        // which a static file servlet does not send.
+        val consoleHeaders = FilterHolder(ConsoleHeadersFilter())
+        consoleHeaders.isAsyncSupported = true
+        context.addFilter(consoleHeaders, ConsoleHeadersFilter.URL_PATTERN, EnumSet.of(DispatcherType.REQUEST))
         // The directory URL itself is the Console's page.
         context.addServlet(ServletHolder("console-index", ConsoleIndexServlet::class.java), "/atmosphere/console/")
         context.addServlet(ServletHolder("console-info", ConsoleInfoServlet::class.java), "/api/console/info")

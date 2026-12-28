@@ -15,9 +15,12 @@
  */
 package org.atmosphere.samples.grpc;
 
+import jakarta.servlet.DispatcherType;
 import org.atmosphere.cpr.AtmosphereFramework;
 import org.atmosphere.grpc.AtmosphereGrpcServer;
+import org.atmosphere.util.ConsoleHeadersFilter;
 import org.eclipse.jetty.ee10.servlet.DefaultServlet;
+import org.eclipse.jetty.ee10.servlet.FilterHolder;
 import org.eclipse.jetty.ee10.servlet.ServletContextHandler;
 import org.eclipse.jetty.ee10.servlet.ServletHolder;
 import org.eclipse.jetty.server.Server;
@@ -28,6 +31,7 @@ import org.slf4j.LoggerFactory;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.EnumSet;
 
 /**
  * Dual-port chat server: native gRPC on port 9090 and Connect protocol on port 8080.
@@ -101,6 +105,12 @@ public class GrpcChatServer {
         // reads it to pick the grpc transport adapter and the Connect endpoint.
         context.addServlet(new ServletHolder("console-info", ConsoleInfoServlet.class),
                 "/api/console/info");
+
+        // The Console page expects its Content-Security-Policy as a response
+        // header, which a static file servlet does not send.
+        var consoleHeaders = new FilterHolder(new ConsoleHeadersFilter());
+        consoleHeaders.setAsyncSupported(true);
+        context.addFilter(consoleHeaders, ConsoleHeadersFilter.URL_PATTERN, EnumSet.of(DispatcherType.REQUEST));
 
         // Serve static frontend files (/ redirects to /atmosphere/console/)
         var defaultServlet = new ServletHolder("default", DefaultServlet.class);

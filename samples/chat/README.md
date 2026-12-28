@@ -70,6 +70,9 @@ The chat UI is the bundled Atmosphere Console, committed under
 `scripts/sync-console-bundle.sh` (gated in CI). `/` redirects there; the
 tiny `ConsoleInfoServlet` at `/api/console/info` points it at the `/chat`
 broadcast endpoint.
+`web.xml` maps the runtime's `ConsoleHeadersFilter` to `/atmosphere/console/*`:
+the page expects its `Content-Security-Policy` as a response header, which a
+static file servlet does not send.
 
 - The Console subscribes to `/chat` with WebSocket + long-polling fallback via the official `atmosphere.js` client
 - Messages flow as `{ author, message }` JSON frames encoded/decoded by the Jackson encoder/decoder on the server

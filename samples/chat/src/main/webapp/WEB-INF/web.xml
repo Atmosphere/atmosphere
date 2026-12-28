@@ -5,6 +5,17 @@
 
     <description>Atmosphere Chat</description>
     <display-name>Atmosphere Chat</display-name>
+    <!-- The Console page expects its Content-Security-Policy as a response header,
+         which the container's static file servlet does not send. -->
+    <filter>
+        <filter-name>ConsoleHeadersFilter</filter-name>
+        <filter-class>org.atmosphere.util.ConsoleHeadersFilter</filter-class>
+        <async-supported>true</async-supported>
+    </filter>
+    <filter-mapping>
+        <filter-name>ConsoleHeadersFilter</filter-name>
+        <url-pattern>/atmosphere/console/*</url-pattern>
+    </filter-mapping>
     <servlet>
         <description>AtmosphereServlet</description>
         <servlet-name>AtmosphereServlet</servlet-name>
