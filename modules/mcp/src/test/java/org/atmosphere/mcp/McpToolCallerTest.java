@@ -18,6 +18,7 @@ package org.atmosphere.mcp;
 import org.atmosphere.cpr.AtmosphereConfig;
 import org.atmosphere.cpr.AtmosphereRequest;
 import org.atmosphere.cpr.AtmosphereResource;
+import org.atmosphere.cpr.FrameworkConfig;
 import org.atmosphere.mcp.registry.McpRegistry;
 import org.atmosphere.mcp.runtime.McpProtocolHandler;
 import org.atmosphere.mcp.runtime.McpSession;
@@ -132,6 +133,24 @@ class McpToolCallerTest {
             assertEquals(Set.of(), caller.roles(), params);
             assertEquals(Set.of(), caller.permissions(), params);
         }
+    }
+
+    /**
+     * The principal Atmosphere's token authentication publishes is the caller,
+     * behind the container's own and before {@code ai.userId}.
+     */
+    @Test
+    void aCallerAuthenticatedByATokenIsNamed() throws Exception {
+        Principal token = () -> "token-user";
+        when(request.getAttribute(FrameworkConfig.AUTH_PRINCIPAL)).thenReturn(token);
+        when(request.getAttribute("ai.userId")).thenReturn("pipeline-user");
+
+        for (var params : List.of("", ",\"task\":{}", STATELESS_META)) {
+            assertEquals("token-user", callerOf(params).principal(), params);
+        }
+
+        authenticate("alice", null, null);
+        assertEquals("alice", callerOf("").principal());
     }
 
     /** What the call itself says about roles is not where they come from. */

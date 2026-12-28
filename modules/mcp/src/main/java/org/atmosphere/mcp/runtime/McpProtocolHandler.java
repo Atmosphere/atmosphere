@@ -875,25 +875,32 @@ public final class McpProtocolHandler {
     }
 
     /**
-     * Resolve the authenticated caller for the current MCP tool
-     * invocation. Reads the servlet {@link java.security.Principal} first
-     * (Spring Security / Jakarta Security), then falls back to the
-     * {@code ai.userId} request attribute that the AI pipeline sets.
-     * Returns {@code null} for anonymous requests — downstream authorizer
-     * decides whether to admit them.
+     * The principal a tool call is made by, as {@link #principalName} reads it
+     * from the request; {@code null} for an anonymous request, which the
+     * downstream authorizer decides whether to admit.
      */
     private static String resolvePrincipal(AtmosphereResource resource) {
-        if (resource == null || resource.getRequest() == null) {
-            return null;
-        }
-        var req = resource.getRequest();
-        var principal = req.getUserPrincipal();
-        if (principal != null && principal.getName() != null
-                && !principal.getName().isBlank()) {
+        return resource == null || resource.getRequest() == null
+                ? null : principalName(resource.getRequest());
+    }
+
+    /**
+     * The name of the caller of {@code request}: the servlet
+     * {@link java.security.Principal} (Spring Security / Jakarta Security),
+     * else the principal Atmosphere's own token authentication published
+     * ({@link FrameworkConfig#AUTH_PRINCIPAL}), else the {@code ai.userId}
+     * attribute the AI pipeline sets; {@code null} when it has none.
+     */
+    private static String principalName(org.atmosphere.cpr.AtmosphereRequest request) {
+        var principal = request.getUserPrincipal();
+        if (principal != null && principal.getName() != null && !principal.getName().isBlank()) {
             return principal.getName();
         }
-        var attr = req.getAttribute("ai.userId");
-        if (attr instanceof String s && !s.isBlank()) {
+        if (request.getAttribute(FrameworkConfig.AUTH_PRINCIPAL) instanceof java.security.Principal p
+                && p.getName() != null && !p.getName().isBlank()) {
+            return p.getName();
+        }
+        if (request.getAttribute("ai.userId") instanceof String s && !s.isBlank()) {
             return s;
         }
         return null;
@@ -932,7 +939,7 @@ public final class McpProtocolHandler {
         }
         String principal;
         try {
-            principal = taskPrincipal(request);
+            principal = principalName(request);
         } catch (RuntimeException e) {
             logger.warn("Could not resolve the principal of an MCP task request; refusing it: {}",
                     e.toString());
@@ -947,21 +954,6 @@ public final class McpProtocolHandler {
             return McpTaskManager.Owner.session(session.sessionId());
         }
         return allowAnonymous ? McpTaskManager.Owner.anonymous() : null;
-    }
-
-    private static String taskPrincipal(org.atmosphere.cpr.AtmosphereRequest request) {
-        var principal = request.getUserPrincipal();
-        if (principal != null && principal.getName() != null && !principal.getName().isBlank()) {
-            return principal.getName();
-        }
-        if (request.getAttribute(FrameworkConfig.AUTH_PRINCIPAL) instanceof java.security.Principal p
-                && p.getName() != null && !p.getName().isBlank()) {
-            return p.getName();
-        }
-        if (request.getAttribute("ai.userId") instanceof String s && !s.isBlank()) {
-            return s;
-        }
-        return null;
     }
 
     /**
