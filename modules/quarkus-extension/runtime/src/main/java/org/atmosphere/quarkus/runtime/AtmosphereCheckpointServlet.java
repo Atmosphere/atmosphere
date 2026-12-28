@@ -78,6 +78,11 @@ public class AtmosphereCheckpointServlet extends HttpServlet {
 
     @Override
     protected void doGet(HttpServletRequest req, HttpServletResponse resp) throws IOException {
+        // This servlet is outside the admin extension's JAX-RS filter, so it
+        // applies the admin read gate itself. HEAD is served through doGet.
+        if (AdminReadGate.refuse(req, resp)) {
+            return;
+        }
         var store = resolveStore();
         if (store == null) {
             // The producer registers with this servlet under the same classpath
