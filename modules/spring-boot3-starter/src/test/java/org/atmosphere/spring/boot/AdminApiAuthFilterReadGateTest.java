@@ -467,6 +467,35 @@ class AdminApiAuthFilterReadGateTest {
         }
     }
 
+    /** A reader the container or Spring Security authenticated is not anonymous, with no Atmosphere token. */
+    @Test
+    void aReaderTheContainerAuthenticatedPassesEveryReadGate() throws Exception {
+        var env = new MockEnvironment();
+        for (var general : java.util.List.of("false", "true")) {
+            env.setProperty("atmosphere.admin.http-read-auth-required", general);
+            for (var path : java.util.List.of("/api/admin/tasks", "/api/admin/audit",
+                    "/api/admin/agents/coding-agent/plan")) {
+                var req = new MockHttpServletRequest("GET", path);
+                req.setUserPrincipal(() -> "operator");
+                var chain = new org.springframework.mock.web.MockFilterChain();
+                new AtmosphereAdminAutoConfiguration.AdminApiAuthFilter(null, env)
+                        .doFilter(req, new MockHttpServletResponse(), chain);
+                assertTrue(chain.getRequest() != null, path + " reaches its handler");
+
+                req.setAttribute(HANDLER_PATTERN, path);
+                assertTrue(interceptor(env).preHandle(req, new MockHttpServletResponse(),
+                        handlerOf(AtmosphereAdminEndpoint.class)), path);
+                assertEquals(null, req.getAttribute("org.atmosphere.auth.principal"));
+            }
+        }
+        var blank = new MockHttpServletRequest("GET", "/api/admin/tasks");
+        blank.setUserPrincipal(() -> " ");
+        var refused = new MockHttpServletResponse();
+        new AtmosphereAdminAutoConfiguration.AdminApiAuthFilter(null, new MockEnvironment())
+                .doFilter(blank, refused, new org.springframework.mock.web.MockFilterChain());
+        assertEquals(401, refused.getStatus());
+    }
+
     @Test
     void interceptor_gatesASubclassOfAnAdminControllerInAnotherPackage() throws Exception {
         var interceptor = interceptor(new MockEnvironment());

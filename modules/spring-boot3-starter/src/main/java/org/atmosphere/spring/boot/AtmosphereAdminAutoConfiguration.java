@@ -480,7 +480,8 @@ public class AtmosphereAdminAutoConfiguration {
             // atmosphere.admin.workspace-read-auth-required=false.
             String gate;
             try {
-                gate = principal == null && isReadMethod(httpReq) ? deniedBy(httpReq) : null;
+                gate = principal == null && !hasContainerPrincipal(httpReq) && isReadMethod(httpReq)
+                        ? deniedBy(httpReq) : null;
             } catch (IllegalArgumentException e) {
                 // A path that cannot be decoded cannot be routed either.
                 logger.trace("Refusing an admin request whose path cannot be decoded", e);
@@ -520,6 +521,17 @@ public class AtmosphereAdminAutoConfiguration {
                 return valid.principal();
             }
             return null;
+        }
+
+        /**
+         * Whether the container or Spring Security authenticated the caller. A
+         * read by one is not anonymous, as on Quarkus. The principal is not
+         * copied to the {@code org.atmosphere.auth.principal} attribute, which
+         * names the caller of an Atmosphere token only.
+         */
+        static boolean hasContainerPrincipal(HttpServletRequest req) {
+            var caller = req.getUserPrincipal();
+            return caller != null && caller.getName() != null && !caller.getName().isBlank();
         }
 
         /**
@@ -698,7 +710,8 @@ public class AtmosphereAdminAutoConfiguration {
             var matched = pattern instanceof String text ? routedPattern(text) : null;
             var gate = deniedBy(gates, matched, declaredPaths(method));
             // Under a prefix the filter, mapped to /api/admin/*, did not read the token.
-            if (gate == null || NOT_ADMIN_API.equals(gate) || gates.authenticate(request) != null) {
+            if (gate == null || NOT_ADMIN_API.equals(gate) || gates.authenticate(request) != null
+                    || AdminApiAuthFilter.hasContainerPrincipal(request)) {
                 return true;
             }
             AdminApiAuthFilter.refuse(response, gate);

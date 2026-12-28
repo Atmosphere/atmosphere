@@ -19,7 +19,6 @@ import org.atmosphere.auth.TokenValidator;
 import org.atmosphere.checkpoint.CheckpointStore;
 import org.atmosphere.checkpoint.InMemoryCheckpointStore;
 import org.atmosphere.spring.boot.AtmosphereAgentWorkspaceEndpoint;
-import org.atmosphere.spring.boot.AtmosphereCheckpointEndpoint;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -49,16 +48,14 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The admin controllers other than the main one, served under a path prefix
- * from a running server: the workspace controller and the checkpoint
- * controller are admin controllers too, and the gate after routing applies to
- * their reads. Each case first checks which controller the request reaches,
- * so a refusal is the gate's and not a missing route's.
+ * The admin workspace controller, served under a path prefix from a running
+ * server with the default gates: it is an admin controller too, and the gate
+ * after routing applies to its reads. The case first checks which controller
+ * the request reaches, so a refusal is the gate's and not a missing route's.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         classes = AdminControllersUnderAPrefixHttpTest.TestApp.class,
-        properties = {"atmosphere.packages=org.atmosphere.adminreadgateprefix",
-                "atmosphere.admin.http-read-auth-required=true"})
+        properties = "atmosphere.packages=org.atmosphere.adminreadgateprefix")
 class AdminControllersUnderAPrefixHttpTest {
 
     @LocalServerPort
@@ -71,33 +68,23 @@ class AdminControllersUnderAPrefixHttpTest {
     @Test
     void aWorkspaceFileReadUnderThePrefixIsRefusedToAnAnonymousCaller() throws Exception {
         var path = "/v1/api/admin/agents/shop/files/content";
-        assertEquals(AtmosphereAgentWorkspaceEndpoint.class, controllerOf(path));
+        assertEquals(AtmosphereAgentWorkspaceEndpoint.class, controllerOf(handlerMapping, path));
 
-        var anonymous = get(path + "?path=a.txt", null);
+        var anonymous = get(port, path + "?path=a.txt", null);
         assertEquals(401, anonymous.statusCode());
         assertTrue(anonymous.body().contains("atmosphere.admin.workspace-read-auth-required"), anonymous.body());
-        assertEquals(401, get(path + "?path=a.txt", "bad").statusCode());
-        assertNotEquals(401, get(path + "?path=a.txt", "good").statusCode(), "a reader with a valid token passes");
-    }
-
-    @Test
-    void theCheckpointListUnderThePrefixIsRefusedToAnAnonymousCaller() throws Exception {
-        var path = "/v1/api/admin/checkpoints";
-        assertEquals(AtmosphereCheckpointEndpoint.class, controllerOf(path));
-
-        assertEquals(401, get(path, null).statusCode());
-        assertEquals(401, get(path, "bad").statusCode());
-        assertEquals(200, get(path, "good").statusCode());
+        assertEquals(401, get(port, path + "?path=a.txt", "bad").statusCode());
+        assertNotEquals(401, get(port, path + "?path=a.txt", "good").statusCode(), "a reader with a valid token passes");
     }
 
     /** The controller a GET of {@code path} is routed to. */
-    private Class<?> controllerOf(String path) throws Exception {
+    static Class<?> controllerOf(RequestMappingHandlerMapping handlerMapping, String path) throws Exception {
         var chain = handlerMapping.getHandler(new MockHttpServletRequest("GET", path));
         assertNotNull(chain, path + " is routed");
         return assertInstanceOf(HandlerMethod.class, chain.getHandler()).getBeanType();
     }
 
-    private HttpResponse<String> get(String path, String token) throws Exception {
+    static HttpResponse<String> get(int port, String path, String token) throws Exception {
         var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path)).GET();
         if (token != null) {
             request.header("X-Atmosphere-Auth", token);
