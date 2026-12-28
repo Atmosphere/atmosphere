@@ -150,6 +150,12 @@ class AdminReadGateRoutingHttpTest {
             "/api/admin/overview", "/api/admin/resources", "/api/admin/runtimes",
             "/api/admin/runtimes/active");
 
+    /** What the bundled eval page tells a host without the eval routes by. */
+    @org.junit.jupiter.api.Test
+    void theOpenEvalReadHasNoRoute() throws Exception {
+        assertEquals(404, get("/api/admin/evals/baselines", null).statusCode());
+    }
+
     @org.junit.jupiter.api.Test
     void theOpenReadPlaneStaysOpen() throws Exception {
         assertEquals(200, get("/api/admin/overview", null).statusCode());

@@ -79,7 +79,7 @@
   <p class="status" id="status"></p>
 </section>
 
-<section>
+<section id="record-runs">
   <h2>How to record runs</h2>
   <p>Wire your CI pipeline to POST a JSON body to
     <code>/api/admin/evals/runs</code> after each LLM-as-judge run:</p>
@@ -105,12 +105,6 @@
 </section>
 
 <script>
-  async function getJson(path) {
-    const r = await fetch(path);
-    if (!r.ok) throw new Error('GET ' + path + ' returned ' + r.status);
-    return r.json();
-  }
-
   function setStatus(text, kind) {
     const el = document.getElementById('status');
     el.textContent = text || '';
@@ -180,7 +174,13 @@
     // anonymous reader by default, and the baselines still show then.
     let failure = '';
     try {
-      renderBaselines(await getJson('/api/admin/evals/baselines'));
+      const baselines = await fetch('/api/admin/evals/baselines');
+      if (baselines.status === 404) {
+        renderNotServed();
+        return;
+      }
+      if (!baselines.ok) throw new Error('GET /api/admin/evals/baselines returned ' + baselines.status);
+      renderBaselines(await baselines.json());
     } catch (e) {
       failure = 'Failed to load eval baselines: ' + e.message;
     }
@@ -197,6 +197,20 @@
     setStatus(failure, failure ? 'error' : undefined);
   }
 
+  // The host ships this page but has no /api/admin/evals routes (the Spring
+  // Boot 3 starter). The runs read is refused there all the same, before it is
+  // routed, so its 401 would send the operator after a token that opens nothing.
+  function renderNotServed() {
+    clearInterval(timer);
+    document.querySelector('#baseline-table tbody').innerHTML =
+      '<tr><td colspan="5" class="empty">Not available</td></tr>';
+    document.querySelector('#runs-table tbody').innerHTML =
+      '<tr><td colspan="6" class="empty">Not available</td></tr>';
+    document.getElementById('record-runs').hidden = true;
+    setStatus('This application does not serve the eval API (/api/admin/evals): the Spring Boot 3 '
+      + 'starter has none. Use atmosphere-spring-boot-starter on Spring Boot 4.', 'error');
+  }
+
   // What a failed read of the runs renders instead of its empty state.
   function renderRunsUnavailable(status) {
     const tbody = document.querySelector('#runs-table tbody');
@@ -207,8 +221,8 @@
       : `<tr><td colspan="6" class="empty">Could not load (HTTP ${status})</td></tr>`;
   }
 
+  const timer = setInterval(refresh, 30_000); // refresh every 30 seconds
   refresh();
-  setInterval(refresh, 30_000); // refresh every 30 seconds
 </script>
 </body>
 </html>

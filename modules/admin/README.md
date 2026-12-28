@@ -425,7 +425,9 @@ curl -X POST http://localhost:8080/api/admin/evals/runs \       # record (CI)
      -H 'Content-Type: application/json' -d '{…run…}'
 ```
 
-UI lives at `/atmosphere/admin/evals.html`. `EvalRunStore` is the SPI;
+UI lives at `/atmosphere/admin/evals.html`. The eval API is served by the
+Spring Boot 4 starter only: the Spring Boot 3 starter ships the page, which
+says there that the application does not serve it. `EvalRunStore` is the SPI;
 the default `InMemoryEvalRunStore` is a bounded ring buffer (500 runs
 per baseline, oldest evicted) so a long-running deployment does not
 accumulate unbounded history. Setting `atmosphere.admin.evals.db=<file>`

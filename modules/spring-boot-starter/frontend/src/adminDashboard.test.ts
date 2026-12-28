@@ -5,6 +5,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import sb4Dashboard from '../../src/main/resources/META-INF/resources/atmosphere/admin/index.html?raw'
 import sb3Dashboard from '../../../spring-boot3-starter/src/main/resources/META-INF/resources/atmosphere/admin/index.html?raw'
 import quarkusDashboard from '../../../quarkus-admin-extension/runtime/src/main/resources/META-INF/resources/admin/index.html?raw'
+import sb4Evals from '../../src/main/resources/META-INF/resources/atmosphere/admin/evals.html?raw'
+import sb3Evals from '../../../spring-boot3-starter/src/main/resources/META-INF/resources/atmosphere/admin/evals.html?raw'
+
+const EVAL_PAGES: Array<[string, string]> = [
+  ['spring-boot-starter', sb4Evals],
+  ['spring-boot3-starter', sb3Evals],
+]
 
 const DASHBOARDS: Array<[string, string]> = [
   ['spring-boot-starter', sb4Dashboard],
@@ -168,6 +175,40 @@ describe.each(DASHBOARDS)('admin dashboard (%s)', (_host, html) => {
     await settle()
     expect(overviewReads - before).toBe(1)
     expect(connectionsTile(d)).toBe('2')
+  })
+})
+
+describe.each(EVAL_PAGES)('eval dashboard (%s)', (_host, html) => {
+  /**
+   * The Spring Boot 3 starter ships the page without the /evals routes, and
+   * its read gate answers 401 for the runs before the request is routed: the
+   * page asked the operator to authenticate for a route that does not exist.
+   */
+  it('says the eval API is not served when it has no route, not to authenticate', async () => {
+    const d = boot(html, {
+      '/evals/baselines': { status: 404, body: { error: 'Not Found' } },
+      '/evals/runs': { status: 401, body: { error: 'Unauthorized' } },
+    })
+    await settle()
+
+    expect(d.doc.getElementById('status')!.textContent).toContain('does not serve the eval API')
+    expect(d.doc.querySelector('#runs-table')!.textContent).not.toContain('authenticate')
+    expect(d.doc.getElementById('record-runs')!.hidden).toBe(true)
+  })
+
+  it('still reports a refused read of the runs beside the open baselines', async () => {
+    const d = boot(html, {
+      '/evals/baselines': {
+        status: 200,
+        body: [{ baseline: 'smoke', total: 2, passed: 1, passRate: 0.5, lastVerdict: true, lastRunAt: null }],
+      },
+      '/evals/runs': { status: 401, body: { error: 'Unauthorized' } },
+    })
+    await settle()
+
+    expect(d.doc.querySelector('#baseline-table')!.textContent).toContain('smoke')
+    expect(d.doc.querySelector('#runs-table')!.textContent).toContain('Access denied (HTTP 401)')
+    expect(d.doc.getElementById('record-runs')!.hidden).toBe(false)
   })
 })
 
