@@ -18,6 +18,9 @@ package org.atmosphere.ai.anthropic;
 import org.atmosphere.ai.StreamingSession;
 import org.atmosphere.ai.fs.AgentFileSystem;
 import org.atmosphere.ai.fs.AgentFileSystemProvider;
+import org.atmosphere.ai.tool.ToolDefinition;
+import org.atmosphere.ai.tool.ToolFailedException;
+import org.atmosphere.ai.tool.ToolKind;
 import org.atmosphere.ai.tool.ToolScopes;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -64,10 +67,15 @@ import java.util.StringJoiner;
  * segments) plus {@link AgentFileSystem.Limits} bounds then apply to the
  * remainder. Rejections come back to the model as clear
  * {@code Error: ...} tool results — never a stack trace — so it can
- * correct course (Correctness Invariants #3 and #4). Like the built-in
- * file-tool floor, memory commands act only on the bounded
- * conversation-scoped store and are not routed through
- * {@code ToolApprovalPolicy} (there is no {@code ToolDefinition} to gate).
+ * correct course (Correctness Invariants #3 and #4). Memory commands act
+ * only on the bounded conversation-scoped store.
+ *
+ * <h2>Tool gates</h2>
+ * A command runs as a tool call like any other ({@link #definition}), so
+ * governance rules, the permission mode, a {@code ToolPermissionPolicy} entry
+ * for {@code memory}, the approval policy and the execution time limit apply.
+ * A command has the kind of the built-in file tool it stands for: {@code view}
+ * reads, {@code delete} deletes, every other one edits.
  *
  * <p>One documented edge: a directory left empty by {@code delete} is
  * indistinguishable from a missing path, so {@code view} on it reports
@@ -170,6 +178,32 @@ final class AnthropicMemoryTool {
             // tool-result strings so the model can correct course.
             return new Result("Error: " + e.getMessage(), true);
         }
+    }
+
+    /**
+     * The tool definition one memory call is dispatched with: {@code args}'
+     * command decides its kind, and a command that fails is a failed call
+     * whose {@code Error: ...} text the model reads as written.
+     *
+     * @param fs   the conversation-scoped store (never {@code null})
+     * @param args the parsed {@code tool_use} input
+     */
+    static ToolDefinition definition(AgentFileSystem fs, Map<String, Object> args) {
+        var kind = switch (str(args.get("command"))) {
+            case "view" -> ToolKind.READ;
+            case "delete" -> ToolKind.DELETE;
+            default -> ToolKind.EDIT;
+        };
+        return ToolDefinition.builder(TOOL_NAME, "The model's memory directory")
+                .kind(kind)
+                .executor(input -> {
+                    var result = run(fs, input);
+                    if (result.failed()) {
+                        throw new ToolFailedException(result.text());
+                    }
+                    return result.text();
+                })
+                .build();
     }
 
     // ---------- Commands ----------

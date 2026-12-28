@@ -23,7 +23,10 @@ import org.atmosphere.ai.StreamingSession;
 import org.atmosphere.ai.fs.AgentFileSystem;
 import org.atmosphere.ai.fs.AgentFileSystemProvider;
 import org.atmosphere.ai.fs.WorkspaceAgentFileSystem;
+import org.atmosphere.ai.identity.PermissionMode;
 import org.atmosphere.ai.tool.ToolDefinition;
+import org.atmosphere.ai.tool.ToolFailedException;
+import org.atmosphere.ai.tool.ToolKind;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
@@ -426,6 +429,36 @@ class AnthropicMemoryToolTest {
         assertTrue(secondBody.contains("\"tool_use_id\":\"toolu_m1\""), secondBody);
         assertTrue(secondBody.contains("File created successfully at /memories/notes.md"),
                 secondBody);
+    }
+
+    @Test
+    void aMemoryCommandIsRefusedByTheAgentsPermissionMode() throws Exception {
+        var httpClient = mockResponses(MEMORY_CREATE_ROUND, TEXT_RESPONSE);
+        var fs = fs();
+        var session = new InjectableSession(Map.of(AgentFileSystem.class, fs,
+                PermissionMode.class, PermissionMode.DENY_ALL));
+
+        client(httpClient).stream("claude-sonnet-4-6", List.of(), null,
+                "Remember this", textContext(), session, null);
+        session.await(Duration.ofSeconds(5));
+
+        assertThrows(IllegalArgumentException.class, () -> fs.read("notes.md"),
+                "a refused memory command must not write the store");
+        assertFalse(requestBodies(httpClient).get(1).contains("File created successfully"));
+    }
+
+    @Test
+    void aMemoryCommandHasTheKindOfTheFileToolItStandsFor() {
+        assertEquals(ToolKind.READ, AnthropicMemoryTool.definition(fs(), Map.of("command", "view")).kind());
+        assertEquals(ToolKind.DELETE, AnthropicMemoryTool.definition(fs(), Map.of("command", "delete")).kind());
+        assertEquals(ToolKind.EDIT, AnthropicMemoryTool.definition(fs(), Map.of("command", "create")).kind());
+    }
+
+    @Test
+    void aFailedMemoryCommandIsReadByTheModelAsWritten() {
+        var failure = assertThrows(ToolFailedException.class,
+                () -> AnthropicMemoryTool.definition(fs(), Map.of()).executor().execute(Map.of()));
+        assertTrue(failure.getMessage().startsWith("Error: unsupported memory command"), failure.getMessage());
     }
 
     // ---- scaffolding ----
