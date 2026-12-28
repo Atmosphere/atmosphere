@@ -144,6 +144,36 @@ class AnthropicMessagesClientTest {
     }
 
     @Test
+    void aToolCallIsDecidedWithWhatTheSessionCarries() throws Exception {
+        var httpClient = mockTwoRoundResponse(TOOL_USE_ROUND, FINAL_TEXT_ROUND);
+        var client = AnthropicMessagesClient.builder()
+                .apiKey("test-key")
+                .httpClient(httpClient)
+                .build();
+        var calls = new AtomicInteger();
+        var calculator = ToolDefinition.builder("calculator", "Evaluate an expression")
+                .parameter("expression", "math expression", "string")
+                .executor(args -> {
+                    calls.incrementAndGet();
+                    return "4";
+                })
+                .build();
+        var context = toolContext(calculator);
+        // An agent whose permission mode denies every tool call.
+        var collecting = new CollectingSession();
+        var carried = Map.<Class<?>, Object>of(org.atmosphere.ai.identity.PermissionMode.class,
+                org.atmosphere.ai.identity.PermissionMode.DENY_ALL);
+        var session = (org.atmosphere.ai.StreamingSession) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {org.atmosphere.ai.StreamingSession.class},
+                (proxy, method, args) -> method.getName().equals("injectables") && method.getParameterCount() == 0
+                        ? carried : method.invoke(collecting, args));
+        client.stream("claude-sonnet-4-6", List.of(), context.systemPrompt(),
+                context.message(), context, session, null);
+        collecting.await(java.time.Duration.ofSeconds(5));
+        assertEquals(0, calls.get(), "a tool the session's permission mode denies must not run");
+    }
+
+    @Test
     void streamReportsSessionErrorOnNon2xx() {
         var httpClient = mockSingleResponse(500, "{\"error\":\"server boom\"}");
         var client = AnthropicMessagesClient.builder()

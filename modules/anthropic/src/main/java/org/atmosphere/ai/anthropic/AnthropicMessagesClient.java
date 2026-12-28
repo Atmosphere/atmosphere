@@ -545,7 +545,10 @@ public final class AnthropicMessagesClient extends AbstractSseLlmClient {
         }
         // ToolExecutionHelper emits the call's tool-start and the frame that
         // ends it (tool-result, or tool-error for a failed call).
-        var injectables = Map.<Class<?>, Object>of(StreamingSession.class, session);
+        // What the session carries for a tool call (governance, the agent's
+        // permission mode, the caller's connection), and the session itself.
+        var injectables = new java.util.LinkedHashMap<Class<?>, Object>(session.injectables());
+        injectables.putIfAbsent(StreamingSession.class, session);
         var approvalPolicy = context.approvalPolicy() != null
                 ? context.approvalPolicy() : ToolApprovalPolicy.annotated();
         return ToolExecutionHelper.executeWithApproval(
