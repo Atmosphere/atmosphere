@@ -204,6 +204,14 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
         if (isSuspended()) {
             throw new IllegalStateException("A suspended resource keeps its uuid");
         }
+        // A handler may have subscribed it without suspending it: a broadcaster
+        // finds its members by uuid, and would not find this one again.
+        for (Broadcaster b : broadcasters) {
+            var members = b.getAtmosphereResources();
+            if (members.contains(this) && members.stream().anyMatch(member -> member == this)) {
+                b.removeAtmosphereResource(this);
+            }
+        }
         var renewed = config.uuidProvider().generateUuid();
         setUUID(renewed);
         if (req != null) {

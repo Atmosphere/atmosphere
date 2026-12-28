@@ -87,6 +87,21 @@ class RefusedRequestUuidTest {
     }
 
     @Test
+    void aResourceSubscribedButNotSuspendedLeavesItsBroadcasterWithTheUuidItGivesUp() {
+        var config = server.framework.getAtmosphereConfig();
+        var broadcaster = config.getBroadcasterFactory().lookup("/renewed", true);
+        var refused = (AtmosphereResourceImpl) config.resourcesFactory()
+                .create(config, "named-by-client", AtmosphereRequestImpl.newInstance());
+        broadcaster.addAtmosphereResource(refused);
+        assertEquals(1, broadcaster.getAtmosphereResources().size());
+
+        refused.renewUuid();
+
+        assertEquals(0, broadcaster.getAtmosphereResources().size());
+        assertTrue(broadcaster.getAtmosphereResources().isEmpty());
+    }
+
+    @Test
     void anAcceptedConnectionKeepsTheUuidItNamed() throws Exception {
         assertEquals(ID, server.open(PATH, ALICE).resource().uuid());
     }
