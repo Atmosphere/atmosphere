@@ -249,7 +249,7 @@ Operator checks:
 ```bash
 curl http://localhost:8080/api/admin/flow?lookbackMinutes=30
 curl http://localhost:8080/api/admin/flow/<coordination-id>
-curl http://localhost:8080/api/admin/journal/<coordination-id>/log
+curl -H 'X-Atmosphere-Auth: <token>' http://localhost:8080/api/admin/journal/<coordination-id>/log
 ```
 
 Payload shape:
@@ -284,7 +284,7 @@ read-side decision inspection and health checks:
 ```bash
 curl http://localhost:8080/api/admin/governance/policies
 curl http://localhost:8080/api/admin/governance/health
-curl http://localhost:8080/api/admin/governance/decisions
+curl -H 'X-Atmosphere-Auth: <token>' http://localhost:8080/api/admin/governance/decisions
 curl http://localhost:8080/api/admin/governance/agt-verify
 ```
 
@@ -309,7 +309,7 @@ curl -X POST http://localhost:8080/api/admin/workflow \         # save
 curl -X DELETE http://localhost:8080/api/admin/workflow/{id}    # delete
 curl -X POST 'http://localhost:8080/api/admin/workflow/{id}/run?coordinator=ops' \
      -H 'Content-Type: application/json' -d '{"input":"…"}'     # run
-curl http://localhost:8080/api/admin/workflow/approvals         # waiting approval gates
+curl -H 'X-Atmosphere-Auth: <token>' http://localhost:8080/api/admin/workflow/approvals         # waiting approval gates
 curl -X POST http://localhost:8080/api/admin/workflow/approvals/{approvalId} \
      -H 'Content-Type: application/json' -d '{"approve":true}'  # answer one
 ```
@@ -417,8 +417,8 @@ the control plane. CI pipelines `POST` an `EvalRun` JSON after every
 golden-eval run:
 
 ```bash
-curl http://localhost:8080/api/admin/evals/runs                # most-recent runs
-curl 'http://localhost:8080/api/admin/evals/runs?baseline=intent-support'
+curl -H 'X-Atmosphere-Auth: <token>' http://localhost:8080/api/admin/evals/runs                # most-recent runs
+curl -H 'X-Atmosphere-Auth: <token>' 'http://localhost:8080/api/admin/evals/runs?baseline=intent-support'
 curl http://localhost:8080/api/admin/evals/baselines           # pass-rate per baseline
 curl -X POST http://localhost:8080/api/admin/evals/runs \       # record (CI)
      -H 'Content-Type: application/json' -d '{…run…}'

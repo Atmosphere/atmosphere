@@ -184,11 +184,15 @@
     } catch (e) {
       failure = 'Failed to load eval baselines: ' + e.message;
     }
-    const runs = await fetch('/api/admin/evals/runs');
-    if (runs.ok) {
-      renderRuns(await runs.json());
-    } else {
-      renderRunsUnavailable(runs.status);
+    try {
+      const runs = await fetch('/api/admin/evals/runs');
+      if (runs.ok) {
+        renderRuns(await runs.json());
+      } else {
+        renderRunsUnavailable(runs.status);
+      }
+    } catch (e) {
+      failure = (failure ? failure + '; ' : '') + 'Failed to load eval runs: ' + e.message;
     }
     setStatus(failure, failure ? 'error' : undefined);
   }

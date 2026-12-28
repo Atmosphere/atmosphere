@@ -92,13 +92,15 @@ public class AdminReadAuthFilter implements ContainerRequestFilter {
         if (hasPrincipal(requestContext)) {
             return;
         }
+        // The gate that refused: turning another one off would change nothing.
+        var gate = isReadAuthRequired() ? "atmosphere.admin.http-read-auth-required"
+                : "atmosphere.admin.content-read-auth-required";
         logger.debug("Rejected anonymous admin read: {} {}", method, path);
         requestContext.abortWith(Response.status(401)
                 .type("application/json")
                 .entity(Map.of(
                         "error", "Admin read operations require authentication",
-                        "hint", "Send X-Atmosphere-Auth header or disable "
-                                + "atmosphere.admin.http-read-auth-required"))
+                        "hint", "Send X-Atmosphere-Auth header or disable " + gate))
                 .build());
     }
 

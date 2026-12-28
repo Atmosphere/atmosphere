@@ -28,6 +28,7 @@ import java.net.URI;
 import java.security.Principal;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -68,6 +69,23 @@ class AdminReadAuthFilterTest {
         verify(ctx).abortWith(captor.capture());
         assertEquals(401, captor.getValue().getStatus(),
                 "anonymous read must be rejected with 401 when the gate is on");
+    }
+
+    @Test
+    void theRefusalHintNamesTheGateThatRefused() throws Exception {
+        assertTrue(hintOfARefusedRead("/api/admin/tasks")
+                .endsWith("atmosphere.admin.content-read-auth-required"));
+        System.setProperty("atmosphere.admin.http-read-auth-required", "true");
+        assertTrue(hintOfARefusedRead("/api/admin/overview")
+                .endsWith("atmosphere.admin.http-read-auth-required"));
+    }
+
+    private static String hintOfARefusedRead(String path) throws Exception {
+        var ctx = mockReadRequest(path, null, null);
+        new AdminReadAuthFilter().filter(ctx);
+        var refusal = ArgumentCaptor.forClass(Response.class);
+        verify(ctx).abortWith(refusal.capture());
+        return String.valueOf(((java.util.Map<?, ?>) refusal.getValue().getEntity()).get("hint"));
     }
 
     @Test
