@@ -301,7 +301,8 @@ public class ChannelAiBridge {
                     continue;
                 }
                 if (binding.aiPipeline() != null) {
-                    var result = binding.aiPipeline().approvalRegistry().resolve(text);
+                    var result = binding.aiPipeline().approvalRegistry()
+                            .resolve(text, approvalOwner(incoming));
                     if (result == org.atmosphere.ai.approval.ApprovalRegistry.ResolveResult.RESOLVED) {
                         logger.debug("Approval response routed through agent '{}' on channel '{}'",
                                 binding.name(), channelId);
@@ -349,7 +350,9 @@ public class ChannelAiBridge {
 
         var collector = new CollectingSession();
         try {
-            route.binding().aiPipeline().execute(clientId, route.text(), collector);
+            route.binding().aiPipeline().execute(
+                    new org.atmosphere.ai.PipelineCaller(clientId, null, approvalOwner(incoming)),
+                    route.text(), collector, java.util.Map.of());
             return collector.getResponse();
         } catch (Exception e) {
             logger.error("AI pipeline for agent '{}' failed: {}",
@@ -358,6 +361,18 @@ public class ChannelAiBridge {
 
         // Fallback: raw LLM call when the chosen agent pipeline failed
         return callAiRaw(text);
+    }
+
+    /**
+     * Who may answer an approval a channel turn parks: any member of the
+     * platform conversation it was asked in, so a second person can approve;
+     * the sender alone when the platform names no conversation.
+     */
+    private static String approvalOwner(IncomingMessage incoming) {
+        var conversation = incoming.conversationId();
+        return conversation != null && !conversation.isBlank()
+                ? incoming.channelType().id() + ":conversation:" + conversation
+                : incoming.channelType().id() + ":sender:" + incoming.senderId();
     }
 
     /**

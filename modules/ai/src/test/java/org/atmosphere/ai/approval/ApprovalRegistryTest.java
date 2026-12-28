@@ -202,4 +202,33 @@ class ApprovalRegistryTest {
         assertFalse(done.get(2, java.util.concurrent.TimeUnit.SECONDS),
                 "awaitApproval must unblock with denial outcome on disconnect");
     }
+
+    @Test
+    void anOwnedApprovalIsResolvedByItsOwnerOnlyAndStaysPendingOtherwise() {
+        var registry = new ApprovalRegistry();
+        var future = registry.registerForResolution(pending("apr_o", 60), "alice");
+
+        assertEquals(ApprovalRegistry.ResolveResult.UNKNOWN_ID,
+                registry.resolve("/__approval/apr_o/approve", "bob"));
+        assertEquals(ApprovalRegistry.ResolveResult.UNKNOWN_ID,
+                registry.resolve("/__approval/apr_o/approve", null));
+        assertTrue(registry.isPending("apr_o"), "a refused answer must leave the approval to its owner");
+        assertFalse(future.isDone());
+
+        assertEquals(ApprovalRegistry.ResolveResult.RESOLVED,
+                registry.resolve("/__approval/apr_o/approve", "alice"));
+        assertTrue(future.join().approved());
+    }
+
+    @Test
+    void anApprovalWithNoOwnerIsResolvedOnlyByCodeThatNamesNone() {
+        var registry = new ApprovalRegistry();
+        registry.registerForResolution(pending("apr_n", 60));
+
+        assertEquals(ApprovalRegistry.ResolveResult.UNKNOWN_ID,
+                registry.resolve("/__approval/apr_n/approve", "alice"));
+        assertEquals(ApprovalRegistry.ResolveResult.UNKNOWN_ID,
+                registry.resolve("/__approval/apr_n/approve", null));
+        assertEquals(ApprovalRegistry.ResolveResult.RESOLVED, registry.resolve("/__approval/apr_n/approve"));
+    }
 }

@@ -21,6 +21,7 @@ import org.atmosphere.a2a.types.TaskState;
 import org.atmosphere.ai.AiEvent;
 import org.atmosphere.ai.AiPipeline;
 import org.atmosphere.ai.AiRequest;
+import org.atmosphere.ai.PipelineCaller;
 import org.atmosphere.ai.RunCancelledException;
 import org.atmosphere.ai.StreamingSession;
 import tools.jackson.databind.ObjectMapper;
@@ -78,6 +79,14 @@ public class A2aStreamCollector implements StreamingSession {
         this.responseType = responseType;
     }
 
+    /**
+     * Who a task's turn is for: the task is the conversation, and the answer to
+     * an approval it parks, itself a new task, comes from the same A2A context.
+     */
+    public static PipelineCaller caller(TaskContext taskCtx) {
+        return new PipelineCaller(taskCtx.taskId(), null, taskCtx.contextId());
+    }
+
     @Override
     public String sessionId() {
         return taskCtx.taskId();
@@ -115,11 +124,7 @@ public class A2aStreamCollector implements StreamingSession {
             if (responseType != null) {
                 metadata.put(AiRequest.RESPONSE_TYPE_METADATA_KEY, responseType);
             }
-            if (metadata.isEmpty()) {
-                pipeline.execute(taskCtx.taskId(), message, this);
-            } else {
-                pipeline.execute(taskCtx.taskId(), message, this, Map.copyOf(metadata));
-            }
+            pipeline.execute(caller(taskCtx), message, this, Map.copyOf(metadata));
         } else {
             // Fallback: buffer the message as the response text when no
             // pipeline is available.

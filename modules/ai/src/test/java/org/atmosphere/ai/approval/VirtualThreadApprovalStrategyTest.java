@@ -52,13 +52,13 @@ class VirtualThreadApprovalStrategyTest {
     void approvedPathReturnsApproved() {
         var approval = createApproval();
         var future = new CompletableFuture<ApprovalResolution>();
-        when(registry.registerForResolution(approval)).thenReturn(future);
+        when(registry.registerForResolution(approval, null)).thenReturn(future);
         when(registry.awaitResolution(eq(approval), eq(future))).thenReturn(ApprovalResolution.approve());
 
         var outcome = strategy.awaitApproval(approval, session);
 
         assertEquals(ApprovalOutcome.APPROVED, outcome);
-        verify(registry).registerForResolution(approval);
+        verify(registry).registerForResolution(approval, null);
         verify(registry).awaitResolution(eq(approval), eq(future));
         verify(session).emit(any(AiEvent.ApprovalRequired.class));
     }
@@ -67,7 +67,7 @@ class VirtualThreadApprovalStrategyTest {
     void deniedPathReturnsDenied() {
         var approval = createApproval();
         var future = new CompletableFuture<ApprovalResolution>();
-        when(registry.registerForResolution(approval)).thenReturn(future);
+        when(registry.registerForResolution(approval, null)).thenReturn(future);
         when(registry.awaitResolution(eq(approval), eq(future))).thenReturn(ApprovalResolution.deny());
 
         var outcome = strategy.awaitApproval(approval, session);
@@ -79,7 +79,7 @@ class VirtualThreadApprovalStrategyTest {
     void timeoutPathReturnsTimedOut() {
         var approval = createApproval();
         var future = new CompletableFuture<ApprovalResolution>();
-        when(registry.registerForResolution(approval)).thenReturn(future);
+        when(registry.registerForResolution(approval, null)).thenReturn(future);
         when(registry.awaitResolution(eq(approval), eq(future)))
                 .thenThrow(new ApprovalRegistry.ApprovalTimeoutException(approval));
 
@@ -92,7 +92,7 @@ class VirtualThreadApprovalStrategyTest {
     void detailedPathSurfacesEditedArgumentsAndResponse() {
         var approval = createApproval();
         var future = new CompletableFuture<ApprovalResolution>();
-        when(registry.registerForResolution(approval)).thenReturn(future);
+        when(registry.registerForResolution(approval, null)).thenReturn(future);
         when(registry.awaitResolution(eq(approval), eq(future)))
                 .thenReturn(ApprovalResolution.approveWithArguments(Map.of("path", "/safe.txt")));
 
@@ -106,7 +106,7 @@ class VirtualThreadApprovalStrategyTest {
     void emitsApprovalRequiredEventWithCorrectFields() {
         var approval = createApproval();
         var future = new CompletableFuture<ApprovalResolution>();
-        when(registry.registerForResolution(approval)).thenReturn(future);
+        when(registry.registerForResolution(approval, null)).thenReturn(future);
         when(registry.awaitResolution(eq(approval), eq(future))).thenReturn(ApprovalResolution.approve());
 
         strategy.awaitApproval(approval, session);
@@ -124,13 +124,13 @@ class VirtualThreadApprovalStrategyTest {
     void registersBeforeEmitting() {
         var approval = createApproval();
         var future = new CompletableFuture<ApprovalResolution>();
-        when(registry.registerForResolution(approval)).thenReturn(future);
+        when(registry.registerForResolution(approval, null)).thenReturn(future);
         when(registry.awaitResolution(eq(approval), eq(future))).thenReturn(ApprovalResolution.approve());
 
         strategy.awaitApproval(approval, session);
 
         var inOrder = org.mockito.Mockito.inOrder(registry, session);
-        inOrder.verify(registry).registerForResolution(approval);
+        inOrder.verify(registry).registerForResolution(approval, null);
         inOrder.verify(session).emit(any(AiEvent.ApprovalRequired.class));
         inOrder.verify(registry).awaitResolution(eq(approval), eq(future));
     }

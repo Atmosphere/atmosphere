@@ -302,4 +302,28 @@ class AgUiHandlerTest {
         var output = mocked.outputCapture().toString();
         assertTrue(output.contains("Method not allowed"), "Should write 'Method not allowed' error");
     }
+
+    @Test
+    void aRunWithNoThreadGetsOneTheClientIsTold() throws Exception {
+        var handler = createHandler(ThreadEndpoint.class);
+        var mocked = mockResource("POST",
+                "{\"runId\":\"r1\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}");
+
+        handler.onRequest(mocked.resource());
+
+        var sse = mocked.outputCapture().toString();
+        var thread = java.util.regex.Pattern.compile("thread=([0-9a-f-]{36})").matcher(sse);
+        assertTrue(thread.find(), sse);
+        assertTrue(sse.contains("\"threadId\":\"" + thread.group(1) + "\""),
+                "RUN_STARTED names the thread the run executes under: " + sse);
+        assertTrue(sse.contains("\"runId\":\"r1\""), "the client's run id is kept: " + sse);
+    }
+
+    public static class ThreadEndpoint {
+        @AgUiAction
+        public void onRun(RunContext run, StreamingSession session) {
+            session.send("thread=" + run.threadId());
+            session.complete();
+        }
+    }
 }

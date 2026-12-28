@@ -1790,7 +1790,8 @@ public class CoordinatorProcessor implements Processor<Object> {
             // A human-input answer (/__approval/hin_...) is never a prompt,
             // whatever becomes of it.
             if (org.atmosphere.ai.approval.ApprovalRegistry.isApprovalMessage(message)
-                    && ((pipeline != null && pipeline.tryResolveApproval(message))
+                    && ((pipeline != null && pipeline.tryResolveApproval(message,
+                                    org.atmosphere.a2a.runtime.A2aStreamCollector.caller(taskCtx)))
                             || org.atmosphere.ai.human.HumanInputs.isHumanInputMessage(message))) {
                 taskCtx.complete("");
                 return;

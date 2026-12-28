@@ -35,9 +35,15 @@ final class VirtualThreadApprovalStrategy implements ApprovalStrategy {
     private static final Logger logger = LoggerFactory.getLogger(VirtualThreadApprovalStrategy.class);
 
     private final ApprovalRegistry registry;
+    private final String owner;
 
     VirtualThreadApprovalStrategy(ApprovalRegistry registry) {
+        this(registry, null);
+    }
+
+    VirtualThreadApprovalStrategy(ApprovalRegistry registry, String owner) {
         this.registry = registry;
+        this.owner = owner;
     }
 
     @Override
@@ -48,7 +54,7 @@ final class VirtualThreadApprovalStrategy implements ApprovalStrategy {
     @Override
     public ApprovalResolution awaitApprovalDetailed(PendingApproval approval, StreamingSession session) {
         // Register the future before emitting the event to avoid race conditions
-        var future = registry.registerForResolution(approval);
+        var future = registry.registerForResolution(approval, owner);
 
         // Emit approval request to client
         var expiresIn = Duration.between(Instant.now(), approval.expiresAt()).toSeconds();

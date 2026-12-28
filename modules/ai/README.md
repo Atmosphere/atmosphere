@@ -2104,6 +2104,8 @@ how it ended (`TurnStatus`: `COMPLETED`, `UNPARSED`, `DENIED`, `CANCELLED`,
 - **Approvals.** A `@RequiresApproval` tool shows up as
   `AiEvent.ApprovalRequired`; `cursor.approve(id)` / `deny(id)` answer it
   through the pipeline's approval registry.
+  Code that holds the cursor is the approver, so no owner is checked; an
+  answer sent as a message is checked against the turn's `PipelineCaller`.
 - **Who and what.** `principal(...)` reaches `AiRequest.userId()` through
   `PipelineCaller`, so lineage rows name a subject; the pipeline records it as
   given and does not authenticate it. `metadata(key, value)` refuses the keys
@@ -2170,8 +2172,8 @@ public void onPrompt(String message, StreamingSession session, HumanDesk desk) {
   error frame of `code` `UNKNOWN`. An `AiPipeline` resolves it
   through `tryResolveApproval(message, caller)`, the registry being the one of the
   `HumanDesk` among its tool injectables, or `setHumanInputs(...)`. The A2A
-  (`@Agent`, `@Coordinator`) and AG-UI bridges hand it to their pipeline with no
-  caller, so it can answer an anonymous pipeline question only, and never run it as
+  (`@Agent`, `@Coordinator`) and AG-UI bridges name the
+  conversation but no user, so it can answer an anonymous pipeline question only, and never run it as
   a prompt; an `InProcessAgent` turn answers as its `principal(...)`. The channel
   bridge (Slack, Telegram, ...) resolves tool approvals only: a `hin_` answer sent
   on a channel is dropped, never prompted. On `@AiEndpoint`, an answer that arrives

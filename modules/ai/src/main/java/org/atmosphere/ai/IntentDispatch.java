@@ -103,7 +103,16 @@ final class IntentDispatch {
     record Step(IntentRouting routing, String message, String rawMessage, AiRequest request,
                 StreamingSession base, AiConversationMemory memory, String memoryKey,
                 ApprovalRegistry approvals, BooleanSupplier cancelled, Instant deadline,
-                AiEnvironment environment) {
+                AiEnvironment environment, String approvalOwner) {
+
+        /** A step whose confirmation is answered by code that names no owner. */
+        Step(IntentRouting routing, String message, String rawMessage, AiRequest request,
+             StreamingSession base, AiConversationMemory memory, String memoryKey,
+             ApprovalRegistry approvals, BooleanSupplier cancelled, Instant deadline,
+             AiEnvironment environment) {
+            this(routing, message, rawMessage, request, base, memory, memoryKey, approvals, cancelled,
+                    deadline, environment, null);
+        }
 
         /** A step with no application: the routing resolves for {@link AiEnvironment#current()}. */
         Step(IntentRouting routing, String message, String rawMessage, AiRequest request,
@@ -339,7 +348,7 @@ final class IntentDispatch {
                 step.base().sessionId(),
                 expiry.get());
         // Register before emitting, so an answer that races the event resolves.
-        var future = registry.registerForResolution(approval);
+        var future = registry.registerForResolution(approval, step.approvalOwner());
         if (cancelled(step)) {
             // Closes the race with a concurrent cancelAllPending() that ran
             // between the check above and the registration: withdraw our own

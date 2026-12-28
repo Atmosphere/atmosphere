@@ -144,10 +144,14 @@ public final class AgUiHandler implements AtmosphereHandler {
             return;
         }
 
-        if (runContext.runId() == null || runContext.runId().isBlank()) {
+        // A run with no thread gets one of its own: the client learns it from
+        // RUN_STARTED and presents it to answer an approval the run parks.
+        var threadless = runContext.threadId() == null || runContext.threadId().isBlank();
+        var runless = runContext.runId() == null || runContext.runId().isBlank();
+        if (threadless || runless) {
             runContext = new RunContext(
-                    runContext.threadId() != null ? runContext.threadId() : UUID.randomUUID().toString(),
-                    UUID.randomUUID().toString(),
+                    threadless ? UUID.randomUUID().toString() : runContext.threadId(),
+                    runless ? UUID.randomUUID().toString() : runContext.runId(),
                     runContext.messages(), runContext.state(),
                     runContext.forwardedProps(), runContext.tools());
         }
@@ -532,7 +536,8 @@ public final class AgUiHandler implements AtmosphereHandler {
         // message that must land on the parked VT rather than being
         // dispatched to the LLM as a literal user prompt.
         if (org.atmosphere.ai.approval.ApprovalRegistry.isApprovalMessage(message)
-                && (pipeline.tryResolveApproval(message)
+                && (pipeline.tryResolveApproval(message,
+                                new org.atmosphere.ai.PipelineCaller(runContext.threadId(), null))
                         || org.atmosphere.ai.human.HumanInputs.isHumanInputMessage(message))) {
             return;
         }

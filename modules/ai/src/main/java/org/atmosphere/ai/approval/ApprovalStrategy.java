@@ -53,7 +53,18 @@ public interface ApprovalStrategy {
      * The default strategy: park the virtual thread.
      */
     static ApprovalStrategy virtualThread(ApprovalRegistry registry) {
-        return new VirtualThreadApprovalStrategy(registry);
+        return new VirtualThreadApprovalStrategy(registry, null);
+    }
+
+    /**
+     * {@link #virtualThread(ApprovalRegistry)} whose approvals belong to
+     * {@code owner}: {@link ApprovalRegistry#resolve(String, String)} answers
+     * them only for the same owner.
+     *
+     * @param owner who may answer, or {@code null} for none
+     */
+    static ApprovalStrategy virtualThread(ApprovalRegistry registry, String owner) {
+        return new VirtualThreadApprovalStrategy(registry, owner);
     }
 
     /**

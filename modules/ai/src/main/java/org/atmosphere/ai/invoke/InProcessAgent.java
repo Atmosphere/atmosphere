@@ -197,7 +197,7 @@ public final class InProcessAgent {
         if (answeredHumanInput(caller, message, session)) {
             return;
         }
-        if (ApprovalRegistry.isApprovalMessage(message) && pipeline.tryResolveApproval(message)) {
+        if (ApprovalRegistry.isApprovalMessage(message) && pipeline.tryResolveApproval(message, caller)) {
             session.complete();
             return;
         }

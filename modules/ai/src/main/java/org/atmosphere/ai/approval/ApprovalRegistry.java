@@ -67,8 +67,22 @@ public final class ApprovalRegistry {
      * @return a future completed when the client responds (or the approval is cancelled)
      */
     public CompletableFuture<ApprovalResolution> registerForResolution(PendingApproval approval) {
+        return registerForResolution(approval, null);
+    }
+
+    /**
+     * {@link #registerForResolution(PendingApproval)} for an approval that
+     * belongs to {@code owner}: {@link #resolve(String, String)} answers it
+     * only for the same owner.
+     *
+     * @param approval the pending approval details
+     * @param owner    who may answer it, or {@code null} to leave it to
+     *                 {@link #resolve(String)}
+     * @return a future completed when the client responds (or the approval is cancelled)
+     */
+    public CompletableFuture<ApprovalResolution> registerForResolution(PendingApproval approval, String owner) {
         var future = new CompletableFuture<ApprovalResolution>();
-        pending.put(approval.approvalId(), new PendingEntry(approval, future));
+        pending.put(approval.approvalId(), new PendingEntry(approval, future, owner));
         logger.debug("Registered pending approval: {} for tool {}",
                 approval.approvalId(), approval.toolName());
         return future;
@@ -104,11 +118,34 @@ public final class ApprovalRegistry {
      * Try to resolve an incoming message as an approval response.
      * Messages must match the format: {@code /__approval/<id>/approve} or {@code /__approval/<id>/deny}.
      *
+     * <p>Resolves the approval whoever owns it: for code that has itself
+     * decided the sender may answer. A surface that receives answers from
+     * clients uses {@link #resolve(String, String)}.</p>
+     *
      * @param message the incoming message
      * @return a {@link ResolveResult} describing what happened; callers iterating
      *     over multiple registries must short-circuit only on {@link ResolveResult#RESOLVED}
      */
     public ResolveResult resolve(String message) {
+        return resolve(message, null, false);
+    }
+
+    /**
+     * {@link #resolve(String)} for an answer that comes from {@code owner}: an
+     * approval registered for another owner, or for none, is left pending and
+     * reported as {@link ResolveResult#UNKNOWN_ID}, as an id this registry
+     * does not hold.
+     *
+     * @param message the incoming message
+     * @param owner   who sent it, as the surface knows them; {@code null}
+     *                resolves nothing
+     * @return a {@link ResolveResult} describing what happened
+     */
+    public ResolveResult resolve(String message, String owner) {
+        return resolve(message, owner, true);
+    }
+
+    private ResolveResult resolve(String message, String owner, boolean ownerOnly) {
         if (message == null || !message.startsWith(APPROVAL_PREFIX)) {
             return ResolveResult.NOT_APPROVAL_MESSAGE;
         }
@@ -129,8 +166,14 @@ public final class ApprovalRegistry {
         var action = (ws < 0 ? rest : rest.substring(0, ws)).trim().toLowerCase();
         var payload = ws < 0 ? "" : rest.substring(ws + 1).trim();
 
-        var entry = pending.remove(approvalId);
-        if (entry == null) {
+        var entry = pending.get(approvalId);
+        // The owner is checked before the entry is taken: a refused answer
+        // leaves the approval pending for its owner.
+        if (entry != null && ownerOnly && (entry.owner == null || !entry.owner.equals(owner))) {
+            logger.debug("Approval {} answered by a caller it does not belong to; left pending", approvalId);
+            return ResolveResult.UNKNOWN_ID;
+        }
+        if (entry == null || !pending.remove(approvalId, entry)) {
             logger.debug("Approval {} not found in this registry (expired, already resolved, or owned by another session)", approvalId);
             return ResolveResult.UNKNOWN_ID;
         }
@@ -318,7 +361,7 @@ public final class ApprovalRegistry {
      * Generate a unique approval ID.
      */
     public static String generateId() {
-        return "apr_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        return "apr_" + UUID.randomUUID().toString().replace("-", "");
     }
 
     /**
@@ -329,7 +372,7 @@ public final class ApprovalRegistry {
     }
 
     private record PendingEntry(PendingApproval approval,
-                                CompletableFuture<ApprovalResolution> future) {}
+                                CompletableFuture<ApprovalResolution> future, String owner) {}
 
     /**
      * Thrown when an approval request times out.

@@ -386,7 +386,7 @@ class AiEndpointIntentRoutingTest {
         ExecutorsFactory.reset(config);
     }
 
-    private static final Pattern APPROVAL_ID = Pattern.compile("apr_[0-9a-f]{12}");
+    private static final Pattern APPROVAL_ID = Pattern.compile("apr_[0-9a-f]{32}");
 
     @Test
     void confirmTierApprovedThroughTheHandlersApprovalFastPath() throws Exception {

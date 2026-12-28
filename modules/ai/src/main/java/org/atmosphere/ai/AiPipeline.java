@@ -230,6 +230,11 @@ public class AiPipeline {
      * {@link ApprovalRegistry.ResolveResult#NOT_APPROVAL_MESSAGE} both fall through so
      * the message propagates to the rest of the pipeline as normal input.
      *
+     * <p>Resolves an approval whichever conversation parked it: for code that
+     * has itself decided the sender may answer. A surface that receives answers
+     * from clients passes who sent it
+     * ({@link #tryResolveApproval(String, PipelineCaller)}).
+     *
      * @param message the incoming approval-protocol message
      * @return {@code true} if the message resolved a pending approval in this pipeline
      */
@@ -239,7 +244,10 @@ public class AiPipeline {
 
     /**
      * {@link #tryResolveApproval(String)} for an answer whose sender the
-     * dispatching code knows. A human-input answer
+     * dispatching code knows. A tool approval or an intent confirmation is
+     * resolved only when the caller's {@link PipelineCaller#approvalOwner()} is
+     * the one of the turn that parked it; otherwise it stays pending. A
+     * human-input answer
      * ({@code /__approval/hin_…}, {@link org.atmosphere.ai.human.HumanInputs})
      * goes to the questions of this pipeline's application
      * ({@link #setHumanInputs}), answered by {@code caller}'s user as the code
@@ -265,7 +273,10 @@ public class AiPipeline {
             return inputs.answer(message, answerer)
                     == org.atmosphere.ai.human.HumanInputs.AnswerOutcome.ACCEPTED;
         }
-        return approvalRegistry.resolve(message) == ApprovalRegistry.ResolveResult.RESOLVED;
+        var result = caller != null
+                ? approvalRegistry.resolve(message, caller.approvalOwner())
+                : approvalRegistry.resolve(message);
+        return result == ApprovalRegistry.ResolveResult.RESOLVED;
     }
 
     /**
@@ -947,7 +958,7 @@ public class AiPipeline {
             var outcome = IntentDispatch.route(new IntentDispatch.Step(intentRouting,
                     request.message(), message, request, session, memory, clientId,
                     intentConfirmationAvailable ? approvalRegistry : null, () -> false, null,
-                    environment));
+                    environment, caller.approvalOwner()));
             if (outcome == IntentDispatch.Outcome.HANDLED) {
                 return;
             }
@@ -1023,7 +1034,7 @@ public class AiPipeline {
         var tools = request.tools() != null
                 ? request.tools()
                 : List.<org.atmosphere.ai.tool.ToolDefinition>of();
-        var strategy = ApprovalStrategy.virtualThread(approvalRegistry);
+        var strategy = ApprovalStrategy.virtualThread(approvalRegistry, caller.approvalOwner());
         var context = new AgentExecutionContext(
                 request.message(), request.systemPrompt(), request.model(),
                 null, clientId, null, clientId,

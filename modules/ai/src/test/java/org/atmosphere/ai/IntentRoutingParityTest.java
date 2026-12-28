@@ -30,6 +30,7 @@ import org.atmosphere.ai.intent.IntentRoute;
 import org.atmosphere.ai.intent.IntentRouting;
 import org.atmosphere.cpr.AtmosphereRequest;
 import org.atmosphere.cpr.AtmosphereResource;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
@@ -198,6 +199,26 @@ class IntentRoutingParityTest {
         assertEquals("CONFIRM", wire.metadata(IntentRouting.TIER_METADATA_KEY));
         assertEquals(0, fixture.humanHandoffs.get());
         assertTrue(fixture.decisions.getFirst().reason().contains("confirmed by the requester"));
+    }
+
+    @Test
+    void anotherConversationDoesNotAnswerAPipelineConfirmation() throws Exception {
+        var fixture = new Fixture(choiceFor(Map.of("order", "track")), 0.7);
+        var pipeline = new AiPipeline(fixture.runtime, "system", "m", fixture.memory, null,
+                fixture.guardrails, List.of(), fixture.contextProviders, fixture.metrics, null);
+        pipeline.setDefaultIntentRouting(fixture.defaultRouting);
+        var wire = fixture.takeWire();
+        var thread = Thread.startVirtualThread(
+                () -> pipeline.execute(CONVERSATION, "where is order 7?", wire, Map.of()));
+        var turn = new Turn(wire, thread, pipeline::tryResolveApproval,
+                () -> pipeline.approvalRegistry().cancelAllPending());
+        var id = wire.awaitApproval().approvalId();
+        var answer = ApprovalRegistry.APPROVAL_PREFIX + id + "/approve";
+
+        assertFalse(pipeline.tryResolveApproval(answer, new PipelineCaller("conversation-2", null)));
+        assertTrue(pipeline.approvalRegistry().isPending(id));
+        assertTrue(pipeline.tryResolveApproval(answer, new PipelineCaller(CONVERSATION, null)));
+        assertEquals("parcel order 7 is out for delivery", turn.finish().text());
     }
 
     @ParameterizedTest
