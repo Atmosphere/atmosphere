@@ -432,6 +432,24 @@ class AnthropicMemoryToolTest {
     }
 
     @Test
+    void aViewOfALargeFileReachesTheModelWholeAndWritesNothing() throws Exception {
+        var view = MEMORY_CREATE_ROUND.replace("\\\"create\\\"", "\\\"view\\\"")
+                .replace(",\\\"file_text\\\":\\\"hello memory\\\"", "");
+        var httpClient = mockResponses(view, TEXT_RESPONSE);
+        var fs = fs();
+        fs.write("notes.md", "x".repeat(10_000) + "THE-END");
+        var session = new InjectableSession(Map.of(AgentFileSystem.class, fs));
+
+        client(httpClient).stream("claude-sonnet-4-6", List.of(), null,
+                "Read your notes", textContext(), session, null);
+        session.await(Duration.ofSeconds(5));
+
+        var secondBody = requestBodies(httpClient).get(1);
+        assertTrue(secondBody.contains("THE-END"), "the end of the file must reach the model");
+        assertEquals(1, fs.ls(null).size(), "a view must not write to the memory directory");
+    }
+
+    @Test
     void aMemoryCommandIsRefusedByTheAgentsPermissionMode() throws Exception {
         var httpClient = mockResponses(MEMORY_CREATE_ROUND, TEXT_RESPONSE);
         var fs = fs();

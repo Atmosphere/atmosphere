@@ -367,12 +367,13 @@ public final class AnthropicMessagesClient extends AbstractSseLlmClient {
             // The native memory_20250818 surface owns a call named "memory"
             // when a store is resolved: resolveMemoryFileSystem() already
             // yielded to any caller-registered tool of that name.
-            var definition = memoryFs != null && AnthropicMemoryTool.TOOL_NAME.equals(acc.functionName())
+            var nativeMemory = memoryFs != null && AnthropicMemoryTool.TOOL_NAME.equals(acc.functionName());
+            var definition = nativeMemory
                     ? AnthropicMemoryTool.definition(memoryFs, args)
                     : findToolDefinition(context.tools(), acc.functionName());
             // The tool's frames (tool-start, then tool-result or tool-error)
             // are emitted by dispatchTool's path, once per call.
-            var resultText = dispatchTool(context, session, acc.functionName(), args, definition);
+            var resultText = dispatchTool(context, session, acc.functionName(), args, definition, nativeMemory);
             toolResults.add(toolResultBlock(acc.id(), resultText));
         }
 
@@ -526,7 +527,8 @@ public final class AnthropicMessagesClient extends AbstractSseLlmClient {
     }
 
     private String dispatchTool(AgentExecutionContext context, StreamingSession session,
-                                String toolName, Map<String, Object> args, ToolDefinition definition) {
+                                String toolName, Map<String, Object> args, ToolDefinition definition,
+                                boolean nativeMemory) {
         if (definition == null) {
             // No ToolExecutionHelper call to report it: the call fails here.
             session.emit(new AiEvent.ToolStart(toolName, args));
@@ -539,6 +541,14 @@ public final class AnthropicMessagesClient extends AbstractSseLlmClient {
         // permission mode, the caller's connection), and the session itself.
         var injectables = new java.util.LinkedHashMap<Class<?>, Object>(session.injectables());
         injectables.putIfAbsent(StreamingSession.class, session);
+        if (nativeMemory) {
+            // A large result is saved to the file system in scope and replaced by
+            // a preview. That store is the memory directory itself: a view of a
+            // large file would write a copy of it there, at a path the memory
+            // tool cannot name, and the model would never read the file.
+            injectables.remove(org.atmosphere.ai.fs.AgentFileSystem.class);
+            injectables.remove(org.atmosphere.ai.fs.AgentFileSystemProvider.class);
+        }
         var approvalPolicy = context.approvalPolicy() != null
                 ? context.approvalPolicy() : ToolApprovalPolicy.annotated();
         return ToolExecutionHelper.executeWithApproval(
