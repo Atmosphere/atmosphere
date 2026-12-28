@@ -161,8 +161,11 @@ identically on Spring (`AdminApiAuthFilter`) and Quarkus
 #### Opt-in role authorization (JWT)
 
 For JWT-based identity, set `atmosphere.admin.required-role=<role>` to
-require that **write** callers authenticated by the container security
-layer carry that role. The role is matched through the standard servlet
+require that callers authenticated by the container security layer carry
+that role, for a **write** and for a **read behind one of the gates above**.
+Without it, any caller the container authenticated passes those read gates:
+in an application whose ordinary users sign in too, set the role, or restrict
+`/api/admin/**` in the container's own rules. The role is matched through the standard servlet
 `isUserInRole` contract, so it works with whatever maps onto it on each
 runtime — no Atmosphere-specific wiring:
 
@@ -181,7 +184,7 @@ the container-security (JWT) principal. The `X-Atmosphere-Auth` operator
 token and the framework-attribute identities carry no roles and remain
 governed by `ControlAuthorizer`, so enabling the flag never breaks
 existing token-based tooling. A caller that is authenticated but lacks
-the role is denied `403` and the decision is recorded in the audit log
+the role is denied `403`; for a write the decision is recorded in the audit log
 as `<action>.denied.role`. For finer-grained checks (scopes, tenants,
 per-action rules), install a `ControlAuthorizer` instead of — or in
 addition to — this flag.

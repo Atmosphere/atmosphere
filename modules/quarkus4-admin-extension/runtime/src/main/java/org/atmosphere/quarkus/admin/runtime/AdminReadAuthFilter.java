@@ -89,7 +89,18 @@ public class AdminReadAuthFilter implements ContainerRequestFilter {
                 && !isSensitiveContentRead(matchedTemplate())) {
             return;
         }
-        if (hasPrincipal(requestContext)) {
+        if (hasToken(requestContext)) {
+            return;
+        }
+        if (hasContainerPrincipal(requestContext)) {
+            // The role an admin write asks of such a caller, when one is configured.
+            var role = AdminResource.resolveRequiredRole();
+            if (role != null && !requestContext.getSecurityContext().isUserInRole(role)) {
+                requestContext.abortWith(Response.status(403)
+                        .type("application/json")
+                        .entity(Map.of("error", "Forbidden: caller lacks required role"))
+                        .build());
+            }
             return;
         }
         // The gate that refused: turning another one off would change nothing.
@@ -198,20 +209,18 @@ public class AdminReadAuthFilter implements ContainerRequestFilter {
     }
 
     /**
-     * Reuse the same four sources {@link AdminResource#resolvePrincipalName}
-     * evaluates on writes: JAX-RS SecurityContext, Atmosphere
-     * AuthInterceptor attribute, {@code ai.userId} attribute, and the
-     * admin-token-header path. Anything the write side accepts, the read
-     * side accepts — so operators configure auth once and it applies
-     * uniformly.
+     * With {@link #hasToken}, the sources {@link AdminResource#resolvePrincipalName}
+     * evaluates on writes that this filter can see: the JAX-RS SecurityContext
+     * and the admin token header.
      */
-    private static boolean hasPrincipal(ContainerRequestContext ctx) {
+    private static boolean hasContainerPrincipal(ContainerRequestContext ctx) {
         var sec = ctx.getSecurityContext();
-        if (sec != null && sec.getUserPrincipal() != null
+        return sec != null && sec.getUserPrincipal() != null
                 && sec.getUserPrincipal().getName() != null
-                && !sec.getUserPrincipal().getName().isBlank()) {
-            return true;
-        }
+                && !sec.getUserPrincipal().getName().isBlank();
+    }
+
+    private static boolean hasToken(ContainerRequestContext ctx) {
         // Token-header path — works on Vert.x without servlet context.
         String header = ctx.getHeaderString("X-Atmosphere-Auth");
         if (header != null && !header.isBlank()) {

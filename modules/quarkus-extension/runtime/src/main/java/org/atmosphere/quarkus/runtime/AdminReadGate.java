@@ -31,7 +31,7 @@ import org.eclipse.microprofile.config.ConfigProvider;
  * {@code atmosphere.admin.http-read-auth-required=true} a read needs a
  * principal, from the container or from an {@code X-Atmosphere-Auth} header
  * equal to {@code atmosphere.admin.auth.token}. These are the sources the
- * admin extension's {@code AdminReadAuthFilter.hasPrincipal} accepts: the two
+ * admin extension's {@code AdminReadAuthFilter} accepts: the two
  * change together.
  */
 final class AdminReadGate {
@@ -40,14 +40,27 @@ final class AdminReadGate {
     }
 
     /**
-     * Refuse an anonymous read when the read gate is on.
+     * Refuse an anonymous read when the read gate is on, and one by a caller
+     * the container authenticated without the configured
+     * {@code atmosphere.admin.required-role}.
      *
-     * @return {@code true} when the response was written (401) and the caller
+     * @return {@code true} when the response was written (401 or 403) and the caller
      *         must not serve the read
      */
     static boolean refuse(HttpServletRequest req, HttpServletResponse resp) throws IOException {
-        if (!readAuthRequired() || hasPrincipal(req)) {
+        if (!readAuthRequired() || hasToken(req)) {
             return false;
+        }
+        if (hasContainerPrincipal(req)) {
+            var role = requiredRole();
+            if (role == null || req.isUserInRole(role)) {
+                return false;
+            }
+            resp.setStatus(HttpServletResponse.SC_FORBIDDEN);
+            resp.setContentType("application/json");
+            resp.setCharacterEncoding("UTF-8");
+            resp.getWriter().write("{\"error\":\"Forbidden: caller lacks required role\"}");
+            return true;
         }
         resp.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
         resp.setContentType("application/json");
@@ -70,11 +83,22 @@ final class AdminReadGate {
         }
     }
 
-    private static boolean hasPrincipal(HttpServletRequest req) {
-        var principal = req.getUserPrincipal();
-        if (principal != null && principal.getName() != null && !principal.getName().isBlank()) {
-            return true;
+    private static String requiredRole() {
+        try {
+            return ConfigProvider.getConfig()
+                    .getOptionalValue("atmosphere.admin.required-role", String.class)
+                    .map(String::trim).filter(role -> !role.isEmpty()).orElse(null);
+        } catch (RuntimeException e) {
+            return null;
         }
+    }
+
+    private static boolean hasContainerPrincipal(HttpServletRequest req) {
+        var principal = req.getUserPrincipal();
+        return principal != null && principal.getName() != null && !principal.getName().isBlank();
+    }
+
+    private static boolean hasToken(HttpServletRequest req) {
         var header = req.getHeader("X-Atmosphere-Auth");
         if (header == null || header.isBlank()) {
             return false;

@@ -47,6 +47,31 @@ class AdminReadAuthFilterTest {
         System.clearProperty("atmosphere.admin.http-read-auth-required");
         System.clearProperty("atmosphere.admin.content-read-auth-required");
         System.clearProperty("atmosphere.admin.auth.token");
+        System.clearProperty("atmosphere.admin.required-role");
+    }
+
+    @Test
+    void aGatedReadNeedsTheRequiredRoleOfAContainerPrincipal() throws Exception {
+        System.setProperty("atmosphere.admin.required-role", "ops");
+        System.setProperty("atmosphere.admin.auth.token", "good");
+        Principal p = () -> "alice";
+
+        var customer = mockReadRequest("/api/admin/audit", p, null);
+        new AdminReadAuthFilter().filter(customer);
+        verify(customer).abortWith(Mockito.argThat(response -> response.getStatus() == 403));
+
+        var operator = mockReadRequest("/api/admin/audit", p, null);
+        when(operator.getSecurityContext().isUserInRole("ops")).thenReturn(true);
+        new AdminReadAuthFilter().filter(operator);
+        verify(operator, never()).abortWith(Mockito.any());
+
+        // The operator token carries no role and needs none; an open read asks for none.
+        var token = mockReadRequest("/api/admin/audit", p, "good");
+        new AdminReadAuthFilter().filter(token);
+        verify(token, never()).abortWith(Mockito.any());
+        var open = mockReadRequest("/api/admin/overview", p, null);
+        new AdminReadAuthFilter().filter(open);
+        verify(open, never()).abortWith(Mockito.any());
     }
 
     @Test

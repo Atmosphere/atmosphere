@@ -275,7 +275,7 @@ public class AtmosphereAdminAutoConfiguration {
             // atmosphere.admin.workspace-read-auth-required=false.
             String gate;
             try {
-                gate = principal == null && !hasContainerPrincipal(httpReq) && isReadMethod(httpReq)
+                gate = principal == null && isReadMethod(httpReq)
                         ? deniedBy(httpReq) : null;
             } catch (IllegalArgumentException e) {
                 // A path that cannot be decoded cannot be routed either.
@@ -283,8 +283,7 @@ public class AtmosphereAdminAutoConfiguration {
                 ((HttpServletResponse) response).sendError(HttpServletResponse.SC_BAD_REQUEST);
                 return;
             }
-            if (gate != null) {
-                refuse((HttpServletResponse) response, gate);
+            if (gate != null && !admitsContainerCaller(httpReq, (HttpServletResponse) response, gate)) {
                 return;
             }
             if (principal != null) {
@@ -316,6 +315,28 @@ public class AtmosphereAdminAutoConfiguration {
                 return valid.principal();
             }
             return null;
+        }
+
+        /**
+         * Whether a gated read is admitted for the caller the container or Spring
+         * Security authenticated. With {@code atmosphere.admin.required-role} set
+         * that caller needs the role, as for a write; otherwise any will do.
+         * Writes the refusal when it is not: 401 for nobody, 403 without the role.
+         */
+        boolean admitsContainerCaller(HttpServletRequest req, HttpServletResponse res, String gate)
+                throws IOException {
+            if (!hasContainerPrincipal(req)) {
+                refuse(res, gate);
+                return false;
+            }
+            var role = env.getProperty("atmosphere.admin.required-role", "");
+            if (role == null || role.isBlank() || req.isUserInRole(role.trim())) {
+                return true;
+            }
+            res.setStatus(HttpServletResponse.SC_FORBIDDEN);
+            res.setContentType("application/json");
+            res.getWriter().write("{\"error\":\"Forbidden: caller lacks required role\"}");
+            return false;
         }
 
         /**
@@ -514,16 +535,14 @@ public class AtmosphereAdminAutoConfiguration {
             // token. Read it for a write too: the controller's own write gate
             // takes the caller from the attribute this sets.
             var authenticated = request.getAttribute("org.atmosphere.auth.principal") != null
-                    || gates.authenticate(request) != null
-                    || AdminApiAuthFilter.hasContainerPrincipal(request);
+                    || gates.authenticate(request) != null;
             if (authenticated || !AdminApiAuthFilter.isReadMethod(request)) {
                 return true;
             }
             if (gate == null) {
                 return true;
             }
-            AdminApiAuthFilter.refuse(response, gate);
-            return false;
+            return gates.admitsContainerCaller(request, response, gate);
         }
     }
 

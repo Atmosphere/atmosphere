@@ -278,7 +278,7 @@ public class AdminResource {
      * Resolved per request like {@code writeEnabled()} so an operator
      * can tighten the gate at runtime without a restart.
      */
-    private static String resolveRequiredRole() {
+    static String resolveRequiredRole() {
         try {
             return org.eclipse.microprofile.config.ConfigProvider.getConfig()
                     .getOptionalValue("atmosphere.admin.required-role", String.class)

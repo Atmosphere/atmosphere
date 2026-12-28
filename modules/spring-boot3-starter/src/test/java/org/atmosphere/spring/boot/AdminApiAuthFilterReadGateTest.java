@@ -496,6 +496,35 @@ class AdminApiAuthFilterReadGateTest {
         assertEquals(401, refused.getStatus());
     }
 
+    /** The role an admin write asks of a container-authenticated caller is asked for a gated read too. */
+    @Test
+    void aGatedReadNeedsTheRequiredRoleOfAContainerPrincipal() throws Exception {
+        var env = new MockEnvironment().withProperty("atmosphere.admin.required-role", "ops");
+        for (var expected : java.util.Map.of("customer", 403, "ops", 200).entrySet()) {
+            var req = new MockHttpServletRequest("GET", "/api/admin/audit");
+            req.setUserPrincipal(() -> "someone");
+            req.addUserRole(expected.getKey());
+            var res = new MockHttpServletResponse();
+            var chain = new org.springframework.mock.web.MockFilterChain();
+            new AtmosphereAdminAutoConfiguration.AdminApiAuthFilter(null, env).doFilter(req, res, chain);
+            assertEquals(expected.getValue(), res.getStatus(), "filter, role " + expected.getKey());
+            assertEquals(expected.getValue() == 200, chain.getRequest() != null);
+
+            req.setAttribute(HANDLER_PATTERN, "/api/admin/audit");
+            res = new MockHttpServletResponse();
+            assertEquals(expected.getValue() == 200, interceptor(env).preHandle(req, res,
+                    handlerOf(AtmosphereAdminEndpoint.class)), "interceptor, role " + expected.getKey());
+            assertEquals(expected.getValue(), res.getStatus());
+        }
+        // An open read asks for no role.
+        var open = new MockHttpServletRequest("GET", "/api/admin/overview");
+        open.setUserPrincipal(() -> "someone");
+        var chain = new org.springframework.mock.web.MockFilterChain();
+        new AtmosphereAdminAutoConfiguration.AdminApiAuthFilter(null, env)
+                .doFilter(open, new MockHttpServletResponse(), chain);
+        assertTrue(chain.getRequest() != null);
+    }
+
     @Test
     void interceptor_gatesASubclassOfAnAdminControllerInAnotherPackage() throws Exception {
         var interceptor = interceptor(new MockEnvironment());
