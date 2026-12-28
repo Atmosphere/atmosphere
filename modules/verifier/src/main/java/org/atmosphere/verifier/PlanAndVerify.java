@@ -60,7 +60,7 @@ import java.util.ServiceLoader;
  *
  * <p>Two flavors of construction are exposed:</p>
  * <ul>
- *   <li>{@link #withDefaults} discovers verifiers via
+ *   <li>{@link #withDefaults(AgentRuntime, ToolRegistry, Policy) withDefaults} discovers verifiers via
  *       {@link ServiceLoader} (the production path).</li>
  *   <li>The full constructor accepts an explicit verifier list so tests
  *       can pin the chain without depending on classpath services.</li>
@@ -92,7 +92,7 @@ public final class PlanAndVerify {
 
     /**
      * Construct with explicit verifier list and default
-     * {@link RegistryToolDispatcher}. Use this when tests need to pin the
+     * {@link RegistryToolDispatcher}, which applies no governance policy. Use this when tests need to pin the
      * verifier chain.
      */
     public PlanAndVerify(AgentRuntime runtime,
@@ -125,7 +125,15 @@ public final class PlanAndVerify {
     }
 
     /**
-     * Discover verifiers via {@link ServiceLoader} — the production path.
+     * Discover verifiers via {@link ServiceLoader} — the production path —
+     * and run a verified plan through a {@link RegistryToolDispatcher} built
+     * from {@code registry} alone.
+     *
+     * <p>Such a dispatcher applies each tool's own gates and <em>no governance
+     * policy</em>: this method knows no application to read them from, and the
+     * verifier chain is then the only policy on a plan's tool calls. An
+     * application that has governance policies passes them with
+     * {@link #withDefaults(AgentRuntime, ToolRegistry, Policy, ToolDispatcher)}.</p>
      *
      * <p><strong>Fail closed (security):</strong> if {@link ServiceLoader}
      * returns no providers — typically a packaging defect (missing
@@ -142,12 +150,31 @@ public final class PlanAndVerify {
     public static PlanAndVerify withDefaults(AgentRuntime runtime,
                                              ToolRegistry registry,
                                              Policy policy) {
-        return withDiscovery(runtime, registry, policy, PlanAndVerify::discoverVerifiers);
+        return withDefaults(runtime, registry, policy, new RegistryToolDispatcher(registry));
+    }
+
+    /**
+     * As {@link #withDefaults(AgentRuntime, ToolRegistry, Policy)}, with the
+     * dispatcher a verified plan runs through. To have the application's
+     * governance policies admit each tool call of a plan, pass
+     * {@link RegistryToolDispatcher#RegistryToolDispatcher(ToolRegistry, List)
+     * new RegistryToolDispatcher(registry, policies)}, behind a
+     * {@link org.atmosphere.verifier.execute.GatedToolDispatcher} when a human
+     * approves the calls.
+     *
+     * @throws IllegalStateException when {@link ServiceLoader} discovers zero
+     *         {@link PlanVerifier} providers.
+     */
+    public static PlanAndVerify withDefaults(AgentRuntime runtime,
+                                             ToolRegistry registry,
+                                             Policy policy,
+                                             ToolDispatcher dispatcher) {
+        return withDiscovery(runtime, registry, policy, dispatcher, PlanAndVerify::discoverVerifiers);
     }
 
     /**
      * Package-private testable seam for the fail-closed-on-empty-discovery
-     * guard. The public {@link #withDefaults} delegates here with the
+     * guard. The public {@code withDefaults} methods delegate here with the
      * {@link ServiceLoader}-backed discoverer; tests pass
      * {@code () -> List.of()} to exercise the empty-classpath path
      * deterministically without manipulating the JVM's service loader.
@@ -155,6 +182,7 @@ public final class PlanAndVerify {
     static PlanAndVerify withDiscovery(AgentRuntime runtime,
                                         ToolRegistry registry,
                                         Policy policy,
+                                        ToolDispatcher dispatcher,
                                         java.util.function.Supplier<List<PlanVerifier>> discoverer) {
         List<PlanVerifier> discovered = discoverer.get();
         if (discovered == null || discovered.isEmpty()) {
@@ -166,7 +194,7 @@ public final class PlanAndVerify {
                             + " is missing or empty in the runtime classpath "
                             + "(check shading / native-image / fat-jar relocation).");
         }
-        return new PlanAndVerify(runtime, registry, policy, discovered);
+        return new PlanAndVerify(runtime, registry, policy, discovered, dispatcher);
     }
 
     /**

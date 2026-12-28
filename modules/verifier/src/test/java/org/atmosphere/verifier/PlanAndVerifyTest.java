@@ -20,10 +20,13 @@ import org.atmosphere.ai.AgentRuntime;
 import org.atmosphere.ai.AiCapability;
 import org.atmosphere.ai.AiConfig;
 import org.atmosphere.ai.StreamingSession;
+import org.atmosphere.ai.governance.DenyListPolicy;
 import org.atmosphere.ai.tool.ToolRegistry;
 import org.atmosphere.verifier.ast.Workflow;
 import org.atmosphere.verifier.checks.AllowlistVerifier;
 import org.atmosphere.verifier.checks.WellFormednessVerifier;
+import org.atmosphere.verifier.execute.RegistryToolDispatcher;
+import org.atmosphere.verifier.execute.WorkflowExecutionException;
 import org.atmosphere.verifier.policy.Policy;
 import org.atmosphere.verifier.spi.PlanVerifier;
 import org.atmosphere.verifier.spi.VerificationResult;
@@ -259,6 +262,7 @@ class PlanAndVerifyTest {
                         stubRuntimeReturning(OK_PLAN_JSON),
                         PlanFixtures.fakeRegistry(null),
                         PlanFixtures.policyAllowing(PlanFixtures.FETCH),
+                        new RegistryToolDispatcher(PlanFixtures.fakeRegistry(null)),
                         List::of));
 
         assertTrue(ex.getMessage().contains("PlanVerifier"),
@@ -277,7 +281,37 @@ class PlanAndVerifyTest {
                         stubRuntimeReturning(OK_PLAN_JSON),
                         PlanFixtures.fakeRegistry(null),
                         PlanFixtures.policyAllowing(PlanFixtures.FETCH),
+                        new RegistryToolDispatcher(PlanFixtures.fakeRegistry(null)),
                         () -> null));
+    }
+
+    @Test
+    void withDefaultsRunsAPlanThroughTheDispatcherItIsGiven() {
+        Map<String, Map<String, Object>> captures = new LinkedHashMap<>();
+        var registry = PlanFixtures.fakeRegistry(captures);
+        var policy = PlanFixtures.policyAllowing(PlanFixtures.FETCH, PlanFixtures.SUMMARIZE);
+        var governed = PlanAndVerify.withDefaults(stubRuntimeReturning(OK_PLAN_JSON), registry, policy,
+                new RegistryToolDispatcher(registry, List.of(new DenyListPolicy("no-summary", PlanFixtures.SUMMARIZE))));
+
+        var refused = assertThrows(WorkflowExecutionException.class,
+                () -> governed.run("fetch and summarize", Map.of()));
+
+        assertTrue(String.valueOf(refused.getCause()).contains("no-summary"),
+                () -> "the governance policy must be what refused the call: " + refused.getCause());
+        assertEquals(Set.of(PlanFixtures.FETCH), captures.keySet(),
+                "the call the policy denies must not run its tool");
+    }
+
+    @Test
+    void withDefaultsAloneAppliesNoGovernancePolicy() {
+        Map<String, Map<String, Object>> captures = new LinkedHashMap<>();
+        var pv = PlanAndVerify.withDefaults(stubRuntimeReturning(OK_PLAN_JSON),
+                PlanFixtures.fakeRegistry(captures),
+                PlanFixtures.policyAllowing(PlanFixtures.FETCH, PlanFixtures.SUMMARIZE));
+
+        pv.run("fetch and summarize", Map.of());
+
+        assertEquals(Set.of(PlanFixtures.FETCH, PlanFixtures.SUMMARIZE), captures.keySet());
     }
 
     // ---- test helpers --------------------------------------------------
