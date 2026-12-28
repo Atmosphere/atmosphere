@@ -75,18 +75,22 @@ class AgentMcpToolGateTest {
             return "refunded " + order;
         }
 
-        @AiTool(name = "wipe", description = "Wipe the store")
-        @org.atmosphere.mcp.annotation.McpTool(name = "wipe", description = "Wipe the store")
-        public String wipe() {
-            RAN.add("wipe");
-            return "wiped";
-        }
-
         @AiTool(name = "delete_user", description = "Delete a user")
         @Authorize(roles = "admin")
         public String delete(@Param(value = "user", description = "user name") String user) {
             RAN.add("delete_user");
             return "deleted " + user;
+        }
+    }
+
+    /** Served over the protocols only: its class is scanned for {@code @McpTool} methods too. */
+    @Agent(name = "mcp-gate-store", description = "Store keeper", headless = true)
+    public static class Store {
+        @AiTool(name = "wipe", description = "Wipe the store")
+        @org.atmosphere.mcp.annotation.McpTool(name = "wipe", description = "Wipe the store")
+        public String wipe() {
+            RAN.add("wipe");
+            return "wiped";
         }
     }
 
@@ -99,6 +103,7 @@ class AgentMcpToolGateTest {
         framework = new AtmosphereFramework();
         framework.init();
         new AgentProcessor().handle(framework, (Class) Shop.class);
+        new AgentProcessor().handle(framework, (Class) Store.class);
     }
 
     @AfterEach
@@ -112,7 +117,12 @@ class AgentMcpToolGateTest {
 
     /** A {@code tools/call} of a caller whose request carries {@code roles} as {@code ai.userRoles}. */
     private JsonNode call(String tool, String arguments, Object roles) {
-        var handler = (McpHandler) framework.getAtmosphereHandlers().get("/atmosphere/agent/mcp-gate-shop/mcp").atmosphereHandler();
+        return callAgent("mcp-gate-shop", tool, arguments, roles);
+    }
+
+    private JsonNode callAgent(String agent, String tool, String arguments, Object roles) {
+        var handler = (McpHandler) framework.getAtmosphereHandlers()
+                .get("/atmosphere/agent/" + agent + "/mcp").atmosphereHandler();
         var resource = mock(AtmosphereResource.class);
         var request = mock(AtmosphereRequest.class);
         when(request.getAttribute("ai.userRoles")).thenReturn(roles);
@@ -185,14 +195,14 @@ class AgentMcpToolGateTest {
         permissions.setProperty("atmosphere.tools.permissions.wipe", "deny");
         var before = ToolPermissionPolicy.setGlobal(PropertiesToolPermissionPolicy.from(permissions));
         try {
-            var result = call("wipe", "{}");
+            var result = callAgent("mcp-gate-store", "wipe", "{}", null);
 
             assertTrue(result.get("isError").asBoolean(), result.toString());
             assertEquals(List.of(), RAN, "a denied tool must not run");
         } finally {
             ToolPermissionPolicy.setGlobal(before);
         }
-        assertFalse(call("wipe", "{}").get("isError").asBoolean());
+        assertFalse(callAgent("mcp-gate-store", "wipe", "{}", null).get("isError").asBoolean());
         assertEquals(List.of("wipe"), RAN);
     }
 }
