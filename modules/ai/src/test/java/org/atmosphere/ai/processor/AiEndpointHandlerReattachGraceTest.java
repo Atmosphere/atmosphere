@@ -985,6 +985,38 @@ class AiEndpointHandlerReattachGraceTest {
     }
 
     /**
+     * An id does not expire while a run started under it goes on: its client
+     * may be watching the run from a connection under another id.
+     */
+    @Test
+    void anIdleIdWithARunGoingOnDoesNotExpire() throws Exception {
+        RUN_ID.set(null);
+        var runtime = new HeldRuntime();
+        newHandler(runtime, new InMemoryConversationMemory());
+        var alice = connectionOf("alice", java.util.UUID.randomUUID().toString());
+        handler.onRequest(alice);
+        var uuid = alice.uuid();
+        assertTrue(handler.dispatchPrompt(alice, "explain"));
+        assertTrue(runtime.streaming.await(10, TimeUnit.SECONDS), "the model call must be in flight");
+        assertTrue(new BlockingIOCometSupport(config).completeLifecycle(alice, false));
+        RunReattachSupport.replayPendingRun(reattachingResource(RUN_ID.get(), new StringWriter()),
+                RunRegistries.of(config));
+        handler.trackingIdIdle(java.time.Duration.ZERO);
+
+        sweeperPass();
+        assertFalse(runtime.cancelled.await(500, TimeUnit.MILLISECONDS), "the run being watched goes on");
+        assertEquals("alice", handler.trackingIdOwner(uuid));
+
+        runtime.finish();
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (handler.trackingIdOwner(uuid) != null && System.nanoTime() < deadline) {
+            sweeperPass();
+            Thread.sleep(20);
+        }
+        assertEquals(null, handler.trackingIdOwner(uuid), "the id expires once the run ended");
+    }
+
+    /**
      * At the bound, a connection makes room by expiring a few idle ids itself
      * and leaves the others to the sweeper: one connection does not release,
      * on its own thread, what a full map of idle ids held.
@@ -1093,10 +1125,22 @@ class AiEndpointHandlerReattachGraceTest {
                 throw new IllegalStateException("the store is down");
             }
         };
-        newHandler(new HeldRuntime(), memory);
+        var departed = new CopyOnWriteArrayList<String>();
+        var interceptor = new AiInterceptor() {
+            @Override
+            public void onDisconnect(String userId, String conversationId,
+                                     List<org.atmosphere.ai.llm.ChatMessage> history) {
+                departed.add(String.valueOf(userId));
+            }
+        };
+        handler = new AiEndpointHandler(new HeldEndpoint(),
+                HeldEndpoint.class.getDeclaredMethod("onPrompt", String.class, StreamingSession.class),
+                30_000L, "", "/ai/grace", new HeldRuntime(), List.<AiInterceptor>of(interceptor),
+                memory, AnnotatedLifecycle.scan(HeldEndpoint.class));
         var alice = connectionOf("alice", java.util.UUID.randomUUID().toString());
         handler.onRequest(alice);
         var uuid = alice.uuid();
+        AiEndpointHandler.rememberRunOwner(uuid, "alice");
         assertTrue(new BlockingIOCometSupport(config).completeLifecycle(alice, false));
         var idle = java.time.Duration.ofSeconds(2);
         handler.trackingIdIdle(idle);
@@ -1111,6 +1155,7 @@ class AiEndpointHandlerReattachGraceTest {
         Thread.sleep(idle.toMillis() + 200);
         assertEquals(AiEndpointHandler.Admission.REFUSED, handler.admitConnection(connectionOf("bob", uuid)));
         assertEquals(2, attempts.get(), "it is tried again once the id was idle for another period");
+        assertEquals(List.of("alice", "alice"), departed, "each try names whose departure it is");
         assertEquals("alice", handler.trackingIdOwner(uuid));
     }
 
@@ -1268,6 +1313,55 @@ class AiEndpointHandlerReattachGraceTest {
         } finally {
             other.destroy();
         }
+    }
+
+    /**
+     * The connection a reconnect replaces leaves while the new one is being
+     * admitted: the id stays this endpoint's for the new connection.
+     */
+    @Test
+    void aReconnectBeingAdmittedKeepsTheIdWhenTheConnectionItReplacesLeaves() throws Exception {
+        newHandler(new HeldRuntime(), new InMemoryConversationMemory());
+        var other = otherEndpoint();
+        try {
+            var uuid = java.util.UUID.randomUUID().toString();
+            var first = connectionOf(null, uuid);
+            handler.onRequest(first);
+
+            assertEquals(AiEndpointHandler.Admission.UNCLAIMED, handler.admitConnection(connectionOf(null, uuid)));
+            handler.onStateChange(leaving(first));
+
+            assertEquals(AiEndpointHandler.Admission.REFUSED, other.admitConnection(connectionOf(null, uuid)));
+        } finally {
+            other.destroy();
+        }
+    }
+
+    /** A long-polling client that sends its close message between two polls leaves its id free. */
+    @Test
+    void aLongPollingClientThatLeftBetweenTwoPollsFreesItsId() throws Exception {
+        newHandler(new HeldRuntime(), new InMemoryConversationMemory());
+        var other = otherEndpoint();
+        try {
+            var poll = connect("long-polling");
+            assertTrue(new BlockingIOCometSupport(config).completeLifecycle(poll, false));
+            assertEquals(AiEndpointHandler.Admission.REFUSED,
+                    other.admitConnection(connectionOf(null, poll.uuid())), "between two polls it is in use");
+
+            handler.onStateChange(leaving(closeMessageOf(null, poll.uuid())));
+
+            assertEquals(AiEndpointHandler.Admission.UNCLAIMED,
+                    other.admitConnection(connectionOf(null, poll.uuid())));
+        } finally {
+            other.destroy();
+        }
+    }
+
+    private AiEndpointHandler otherEndpoint() throws Exception {
+        return new AiEndpointHandler(new HeldEndpoint(),
+                HeldEndpoint.class.getDeclaredMethod("onPrompt", String.class, StreamingSession.class),
+                30_000L, "", "/ai/other", new HeldRuntime(), List.<AiInterceptor>of(),
+                new InMemoryConversationMemory(), AnnotatedLifecycle.scan(HeldEndpoint.class));
     }
 
     /**

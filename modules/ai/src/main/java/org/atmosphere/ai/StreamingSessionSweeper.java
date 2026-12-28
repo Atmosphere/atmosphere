@@ -177,7 +177,6 @@ public final class StreamingSessionSweeper {
         return SWEEPER.get() != null;
     }
 
-    /** One sweep pass over both registries and the parked long-polling replies. Visible for testing. */
     /**
      * What else runs at each pass, added by a holder of the sweeper for as
      * long as it holds it. A task must not block: this is the timer thread.
@@ -199,6 +198,7 @@ public final class StreamingSessionSweeper {
         TASKS.remove(task);
     }
 
+    /** One sweep pass over both registries and the parked long-polling replies. Visible for testing. */
     static void sweep() {
         for (var task : TASKS) {
             try {

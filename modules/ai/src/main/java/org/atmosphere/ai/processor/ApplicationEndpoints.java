@@ -55,7 +55,15 @@ final class ApplicationEndpoints {
         FULL
     }
 
-    private record Held(AiEndpointHandler endpoint, long sinceNanos) {
+    /**
+     * An id in use.
+     *
+     * @param endpoint   the endpoint it is in use at
+     * @param admitting  the connections being admitted under it there, for
+     *                   which the endpoint may keep nothing yet
+     * @param sinceNanos when it was last asked for
+     */
+    private record Held(AiEndpointHandler endpoint, int admitting, long sinceNanos) {
     }
 
     private final Set<AiEndpointHandler> endpoints = ConcurrentHashMap.newKeySet();
@@ -91,20 +99,25 @@ final class ApplicationEndpoints {
     /**
      * Take the tracking id {@code uuid} for {@code asking}, in one step with
      * the check that no other endpoint has it. An id whose endpoint was
-     * destroyed is free.
+     * destroyed is free. An id taken stays taken until the admission it was
+     * taken for ends ({@link #settled}), whatever leaves meanwhile: the
+     * connection a reconnect replaces departs while the new one is set up.
      */
     Hold hold(String uuid, AiEndpointHandler asking) {
         var full = new boolean[1];
         var now = System.nanoTime();
         var entry = held.compute(uuid, (id, current) -> {
-            if (current != null && (current.endpoint() == asking || endpoints.contains(current.endpoint()))) {
+            if (current != null && current.endpoint() == asking) {
+                return new Held(asking, current.admitting() + 1, now);
+            }
+            if (current != null && endpoints.contains(current.endpoint())) {
                 return current;
             }
             if (current == null && held.size() >= MAX_HELD) {
                 full[0] = true;
                 return null;
             }
-            return new Held(asking, now);
+            return new Held(asking, 1, now);
         });
         if (entry == null) {
             return full[0] ? Hold.FULL : Hold.ANOTHERS;
@@ -112,9 +125,16 @@ final class ApplicationEndpoints {
         return entry.endpoint() == asking ? Hold.MINE : Hold.ANOTHERS;
     }
 
-    /** {@code endpoint} keeps nothing under {@code uuid} any more: the id is free if it was its own. */
+    /** An admission {@link #hold} took {@code uuid} for ended: the connection is tracked, or was not opened. */
+    void settled(String uuid, AiEndpointHandler endpoint) {
+        held.computeIfPresent(uuid, (id, current) -> current.endpoint() == endpoint && current.admitting() > 0
+                ? new Held(endpoint, current.admitting() - 1, current.sinceNanos()) : current);
+    }
+
+    /** Free {@code uuid} if {@code endpoint} holds it, keeps nothing under it and is admitting nobody under it. */
     void release(String uuid, AiEndpointHandler endpoint) {
-        held.computeIfPresent(uuid, (id, current) -> current.endpoint() == endpoint ? null : current);
+        held.computeIfPresent(uuid, (id, current) -> current.endpoint() == endpoint && current.admitting() == 0
+                && !endpoint.usesTrackingId(id) ? null : current);
     }
 
     /** Whether the tracking id {@code uuid} is in use at an endpoint other than {@code asking}. */
@@ -131,7 +151,7 @@ final class ApplicationEndpoints {
     void releaseUnused(AiEndpointHandler endpoint, long olderThanNanos) {
         var now = System.nanoTime();
         held.forEach((uuid, current) -> {
-            if (current.endpoint() == endpoint && now - current.sinceNanos() >= olderThanNanos
+            if (current.endpoint() == endpoint && current.admitting() == 0 && now - current.sinceNanos() >= olderThanNanos
                     && !endpoint.usesTrackingId(uuid)) {
                 held.computeIfPresent(uuid, (id, latest) ->
                         latest == current && !endpoint.usesTrackingId(id) ? null : latest);

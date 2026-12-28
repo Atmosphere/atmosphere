@@ -870,6 +870,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 if (admission == Admission.HOLDING) {
                     admissionSettled(admittedUnder);
                 }
+                holdSettled(admittedUnder);
             }
         }
     }
@@ -1026,6 +1027,32 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * replaces may be handled in between.</p>
      */
     Admission admitConnection(AtmosphereResource resource) {
+        var admission = Admission.REFUSED;
+        try {
+            admission = decideAdmission(resource);
+            return admission;
+        } finally {
+            if (admission != Admission.HOLDING && admission != Admission.UNCLAIMED) {
+                // Not admitted: the id was taken for nothing unless something is kept under it.
+                holdSettled(resource.uuid());
+            }
+        }
+    }
+
+    /**
+     * The connection admitted under {@code uuid} is tracked as live, or was
+     * given up or refused: its admission no longer keeps the id this
+     * endpoint's, which is free when nothing else is kept under it.
+     */
+    private void holdSettled(String uuid) {
+        var joined = joinedEndpoints;
+        if (joined != null && uuid != null) {
+            joined.settled(uuid, this);
+            joined.release(uuid, this);
+        }
+    }
+
+    private Admission decideAdmission(AtmosphereResource resource) {
         var request = resource.getRequest();
         var uuid = resource.uuid();
         var identity = requestIdentity(request);
@@ -1079,10 +1106,6 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             admission.set(Admission.HOLDING);
             return new TrackingIdClaim(identity, 1, now);
         });
-        if (admission.get() != Admission.HOLDING && admission.get() != Admission.UNCLAIMED) {
-            // Not admitted: the id was taken for nothing unless something is kept under it.
-            releaseHoldIfUnused(uuid);
-        }
         return admission.get();
     }
 
@@ -1239,7 +1262,9 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         return claim.admitting() == 0 && !claim.expiring()
                 && now - claim.seenNanos() > trackingIdIdle().toNanos()
                 && !liveConnections.containsKey(uuid) && !keptMemory.contains(uuid)
-                && !deferredReleases.containsKey(uuid);
+                && !deferredReleases.containsKey(uuid)
+                // A run started under it goes on, watched from another connection or not.
+                && !AiStreamingSession.resourceHasActiveSessions(uuid);
     }
 
     /**
@@ -1267,10 +1292,13 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             return;
         }
         var released = false;
+        var runOwner = recallRunOwner(uuid);
         try {
-            cleanupDisconnected(recallRunOwner(uuid), uuid, false, true);
+            cleanupDisconnected(runOwner, uuid, false, true);
             released = true;
         } catch (RuntimeException e) {
+            // The next try tells the interceptors whose departure it is, as this one did.
+            rememberRunOwner(uuid, runOwner);
             // The id stays its owner's with what could not be released.
             logger.warn("Could not release what an idle connection to {} left ({})", pathTemplate, e.toString());
         } finally {
@@ -3764,7 +3792,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      */
     private void releaseHoldIfUnused(String uuid) {
         var joined = joinedEndpoints;
-        if (joined != null && uuid != null && !usesTrackingId(uuid)) {
+        if (joined != null && uuid != null) {
             joined.release(uuid, this);
         }
     }
@@ -3877,6 +3905,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         // of its id is suspended again, a prompt naming the id is refused at once
         // instead of waiting for it.
         repollGate.connectionGone(uuid);
+        // Sent between two polls, a close message ends no poll the client is watched by.
+        longPollingClients.gone(uuid);
         notifyInterceptorsOnDisconnect(userIdStr, uuid);
         forgetRunOwner(uuid);
         DefaultStreamingSession.cleanupResource(uuid);

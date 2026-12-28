@@ -1135,6 +1135,7 @@ public final class ToolExecutionHelper {
         // Config-driven per-tool permission gate. ToolPermissionPolicy.global()
         // resolves to ALLOW_ALL by default so existing deployments are
         // unaffected; opt-in via atmosphere.tools.permissions.<tool>=deny|confirm
+        // once the application installs PropertiesToolPermissionPolicy
         // (or a ServiceLoader-registered ToolPermissionPolicy) lets operators
         // restrict trusted-by-default tools without re-annotating @AiTool
         // methods. DENY emits a JFR ToolInvocationEvent with outcome=DENIED so

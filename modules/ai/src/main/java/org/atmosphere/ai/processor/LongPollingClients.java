@@ -204,12 +204,22 @@ final class LongPollingClients {
         }
     }
 
-    /** Wait for the poll opening {@code trackingId}'s connection; {@code false} when it took too long. */
-    /** Whether a long-polling client is tracked under {@code trackingId}, between two polls included. */
+    /**
+     * Whether a long-polling client's connection is open under
+     * {@code trackingId}, between two polls included; one that stopped polling
+     * for longer than the departure grace is gone.
+     */
     boolean tracks(String trackingId) {
-        return clients.containsKey(trackingId);
+        var client = clients.get(trackingId);
+        return client != null && isOpen(client, System.nanoTime(), limits(null));
     }
 
+    /** The client of {@code trackingId} left, by a poll or by a close message between two polls. */
+    void gone(String trackingId) {
+        clients.remove(trackingId);
+    }
+
+    /** Wait for the poll opening {@code trackingId}'s connection; {@code false} when it took too long. */
     private static boolean awaitOpening(CountDownLatch prior, String trackingId) {
         try {
             if (prior.await(OPENING_WAIT_MS, TimeUnit.MILLISECONDS)) {
