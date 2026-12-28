@@ -215,6 +215,15 @@ public class AtmosphereAdminAutoConfiguration {
     }
 
     /**
+     * Whether reading recorded content (what users and models wrote) needs an
+     * authenticated caller, over HTTP and through the admin MCP tools.
+     */
+    static boolean contentReadAuthRequired(org.springframework.core.env.Environment env) {
+        return Boolean.parseBoolean(env.getProperty(
+                "atmosphere.admin.content-read-auth-required", "true"));
+    }
+
+    /**
      * Registers admin operations as MCP tools when an McpRegistry bean is available.
      */
     @Configuration(proxyBeanMethods = false)
@@ -228,18 +237,23 @@ public class AtmosphereAdminAutoConfiguration {
                 org.atmosphere.mcp.registry.McpRegistry mcpRegistry,
                 AtmosphereProperties properties,
                 @org.springframework.beans.factory.annotation.Autowired(required = false)
-                ControlAuthorizer customAuthorizer) {
+                ControlAuthorizer customAuthorizer,
+                org.springframework.core.env.Environment env) {
             // Read tools (list, describe) keep ALLOW_ALL because they're
-            // information-only. Write tools (scale, kill, reload, read_tape)
-            // default to REQUIRE_PRINCIPAL so the admin MCP surface isn't a
-            // no-auth mutation/pre-redaction-content channel (Correctness
-            // Invariant #6 — default deny). Applications that expose admin
-            // writes intentionally can inject their own ControlAuthorizer bean.
+            // information-only, but for those that return recorded content (the
+            // audit log, the coordination journal, A2A tasks): these are gated
+            // as their HTTP reads are, and open with the same opt-out. Write
+            // tools (scale, kill, reload, read_tape) default to
+            // REQUIRE_PRINCIPAL so the admin MCP surface isn't a no-auth
+            // mutation/pre-redaction-content channel (Correctness Invariant #6 —
+            // default deny). Applications that expose admin writes intentionally
+            // can inject their own ControlAuthorizer bean.
             ControlAuthorizer writeAuthorizer = customAuthorizer != null
                     ? customAuthorizer
                     : ControlAuthorizer.REQUIRE_PRINCIPAL;
             var bridge = new AdminMcpBridge(admin, mcpRegistry,
-                    customAuthorizer != null ? customAuthorizer : ControlAuthorizer.ALLOW_ALL);
+                    customAuthorizer != null ? customAuthorizer : ControlAuthorizer.ALLOW_ALL,
+                    contentReadAuthRequired(env) ? writeAuthorizer : ControlAuthorizer.ALLOW_ALL);
             bridge.registerReadTools();
             if (Boolean.TRUE.toString().equalsIgnoreCase(
                     properties.getAdminMcpWriteTools())) {
@@ -659,8 +673,7 @@ public class AtmosphereAdminAutoConfiguration {
          * the open read plane.</p>
          */
         private boolean isSensitiveContentRead(String uri) {
-            if (!Boolean.parseBoolean(env.getProperty(
-                    "atmosphere.admin.content-read-auth-required", "true"))) {
+            if (!contentReadAuthRequired(env)) {
                 return false;
             }
             return uri != null

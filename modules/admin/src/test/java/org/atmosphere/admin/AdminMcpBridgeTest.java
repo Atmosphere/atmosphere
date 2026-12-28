@@ -93,6 +93,68 @@ class AdminMcpBridgeTest {
         assertEquals(1, ((List<?>) result).size());
     }
 
+    /**
+     * The read tools that return recorded content ask the content-read
+     * authorizer, with the caller's principal, before they read anything.
+     */
+    @Test
+    void contentReadToolsRefuseACallerTheirAuthorizerRefuses() throws Exception {
+        var reads = new java.util.ArrayList<String>();
+        admin.setCoordinatorController(new FakeCoordinators(reads));
+        admin.setTaskController(new FakeTasks(reads));
+        var asked = new java.util.ArrayList<String>();
+        new AdminMcpBridge(admin, registry, ControlAuthorizer.ALLOW_ALL, (action, target, principal) -> {
+            asked.add(action + "|" + target + "|" + principal);
+            return "alice".equals(principal);
+        }).registerReadTools();
+        var calls = Map.of("atmosphere_audit_log", Map.<String, Object>of(),
+                "atmosphere_query_journal", Map.<String, Object>of("coordinationId", "coord-1"),
+                "atmosphere_list_tasks", Map.<String, Object>of("contextId", "ctx-1"));
+
+        for (var call : calls.entrySet()) {
+            var tool = registry.tools().get(call.getKey()).handler();
+            assertEquals(Map.of("error", "unauthorized"), tool.execute(call.getValue()), call.getKey());
+        }
+        assertTrue(reads.isEmpty(), "a refused call reads nothing: " + reads);
+        assertTrue(admin.auditLog().entries().isEmpty(),
+                "a call without a principal must not push entries out of the bounded audit log");
+        assertEquals(java.util.Set.of("read_audit_log|*|null", "query_journal|coord-1|null", "list_tasks|ctx-1|null"),
+                java.util.Set.copyOf(asked));
+
+        for (var call : calls.entrySet()) {
+            var tool = (McpRegistry.IdentityAwareToolHandler) registry.tools().get(call.getKey()).handler();
+            assertEquals(Map.of("error", "unauthorized"), tool.execute(call.getValue(), "bob"));
+            assertTrue(tool.execute(call.getValue(), "alice") instanceof List, call.getKey());
+        }
+        assertEquals(java.util.Set.of("coord-1", "ctx-1"), java.util.Set.copyOf(reads));
+        var recorded = admin.auditLog().entries().stream().map(e -> e.principal() + ":" + e.action()).toList();
+        assertEquals(6, recorded.size(), recorded.toString());
+        assertTrue(recorded.containsAll(List.of("bob:read_audit_log.denied", "bob:query_journal.denied",
+                "bob:list_tasks.denied", "alice:read_audit_log", "alice:query_journal", "alice:list_tasks")),
+                recorded.toString());
+    }
+
+    /** Stand-in for {@code CoordinatorController}, reached by the bridge's reflection. */
+    public record FakeCoordinators(List<String> reads) {
+        public List<Map<String, Object>> listCoordinators() {
+            return List.of();
+        }
+
+        public List<Map<String, Object>> queryJournal(String coordinationId, String agent,
+                                                      java.time.Instant since, java.time.Instant until, int limit) {
+            reads.add(coordinationId);
+            return List.of();
+        }
+    }
+
+    /** Stand-in for {@code TaskController}, reached by the bridge's reflection. */
+    public record FakeTasks(List<String> reads) {
+        public List<Map<String, Object>> listTasks(String contextId) {
+            reads.add(contextId);
+            return List.of();
+        }
+    }
+
     // ── Write tool registration ──
 
     @Test

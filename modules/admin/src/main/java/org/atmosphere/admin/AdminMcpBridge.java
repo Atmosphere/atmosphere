@@ -28,9 +28,11 @@ import java.util.Map;
  * enabling AI-manages-AI scenarios where an operator agent can inspect
  * and control the fleet.
  *
- * <p>Read tools are always registered. Write tools are registered only
- * when {@code enableWriteTools} is true and are gated by the
- * {@link ControlAuthorizer}.</p>
+ * <p>Read tools ({@link #registerReadTools}) describe the application, and most
+ * answer any caller. The ones that return recorded content (the audit log, the
+ * coordination journal, A2A tasks) are gated by a {@link ControlAuthorizer} of
+ * their own, as the HTTP reads of the same content are gated. Write tools
+ * ({@link #registerWriteTools}) are gated by the {@link ControlAuthorizer}.</p>
  *
  * @since 4.0
  */
@@ -41,12 +43,32 @@ public final class AdminMcpBridge {
     private final AtmosphereAdmin admin;
     private final McpRegistry registry;
     private final ControlAuthorizer authorizer;
+    private final ControlAuthorizer contentReadAuthorizer;
 
+    /** A bridge whose write tools and content reads are gated by one authorizer. */
     public AdminMcpBridge(AtmosphereAdmin admin, McpRegistry registry,
                            ControlAuthorizer authorizer) {
+        this(admin, registry, authorizer, authorizer);
+    }
+
+    /**
+     * @param admin                 the admin of the application to expose
+     * @param registry              where the tools are registered
+     * @param authorizer            gates the write tools
+     * @param contentReadAuthorizer gates the read tools that return recorded
+     *                              content: {@code atmosphere_audit_log}
+     *                              (action {@code read_audit_log}),
+     *                              {@code atmosphere_query_journal}
+     *                              ({@code query_journal}) and
+     *                              {@code atmosphere_list_tasks}
+     *                              ({@code list_tasks})
+     */
+    public AdminMcpBridge(AtmosphereAdmin admin, McpRegistry registry,
+                           ControlAuthorizer authorizer, ControlAuthorizer contentReadAuthorizer) {
         this.admin = admin;
         this.registry = registry;
         this.authorizer = authorizer;
+        this.contentReadAuthorizer = contentReadAuthorizer;
     }
 
     /**
@@ -87,12 +109,36 @@ public final class AdminMcpBridge {
 
         registry.registerTool("atmosphere_audit_log",
                 "List recent control plane audit log entries",
-                args -> admin.auditLog().entries(100));
+                List.of(),
+                (McpRegistry.IdentityAwareToolHandler) (args, principal) ->
+                        readContent("read_audit_log", "*", principal, () -> admin.auditLog().entries(100)));
 
         // Optional subsystem tools
         registerOptionalReadTools();
 
         logger.info("Atmosphere Admin: registered {} read MCP tools", 8);
+    }
+
+    /**
+     * Run a read of recorded content for a caller the content-read authorizer
+     * lets through, and record it. A call without a principal is not recorded,
+     * refused or not: the audit log is bounded, and anyone could otherwise push
+     * its entries out.
+     */
+    private Object readContent(String action, String target, String principal,
+                               java.util.function.Supplier<Object> read) {
+        if (!contentReadAuthorizer.authorize(action, target, principal)) {
+            logger.debug("Refused MCP content read {} on {}", action, target);
+            if (principal != null) {
+                admin.auditLog().record(principal, action + ".denied", target, false, null);
+            }
+            return Map.of("error", "unauthorized");
+        }
+        var content = read.get();
+        if (principal != null) {
+            admin.auditLog().record(principal, action, target, true, null);
+        }
+        return content;
     }
 
     /**
@@ -483,17 +529,19 @@ public final class AdminMcpBridge {
                                 new ParamEntry("coordinationId", "Filter by coordination ID", false, String.class),
                                 new ParamEntry("agent", "Filter by agent name", false, String.class),
                                 new ParamEntry("limit", "Max results (default 50)", false, String.class)),
-                        args -> {
-                            try {
-                                var coordId = (String) args.get("coordinationId");
-                                var agent = (String) args.get("agent");
-                                var limitStr = (String) args.get("limit");
-                                int limit = limitStr != null ? Integer.parseInt(limitStr) : 50;
-                                return (List<Map<String, Object>>) queryMethod.invoke(
-                                        coordinator, coordId, agent, null, null, limit);
-                            } catch (Exception e) {
-                                return List.of();
-                            }
+                        (McpRegistry.IdentityAwareToolHandler) (args, principal) -> {
+                            var coordId = (String) args.get("coordinationId");
+                            return readContent("query_journal", coordId != null ? coordId : "*", principal, () -> {
+                                try {
+                                    var agent = (String) args.get("agent");
+                                    var limitStr = (String) args.get("limit");
+                                    int limit = limitStr != null ? Integer.parseInt(limitStr) : 50;
+                                    return queryMethod.invoke(coordinator, coordId, agent, null, null, limit);
+                                } catch (Exception e) {
+                                    logger.debug("atmosphere_query_journal failed", e);
+                                    return List.of();
+                                }
+                            });
                         });
             } catch (NoSuchMethodException e) {
                 logger.trace("Could not register coordinator MCP tools", e);
@@ -508,13 +556,16 @@ public final class AdminMcpBridge {
                 registry.registerTool("atmosphere_list_tasks",
                         "List A2A tasks, optionally filtered by context ID",
                         List.of(new ParamEntry("contextId", "Filter by context ID", false, String.class)),
-                        args -> {
-                            try {
-                                return (List<Map<String, Object>>) listMethod.invoke(
-                                        taskCtrl, args.get("contextId"));
-                            } catch (Exception e) {
-                                return List.of();
-                            }
+                        (McpRegistry.IdentityAwareToolHandler) (args, principal) -> {
+                            var contextId = (String) args.get("contextId");
+                            return readContent("list_tasks", contextId != null ? contextId : "*", principal, () -> {
+                                try {
+                                    return listMethod.invoke(taskCtrl, contextId);
+                                } catch (Exception e) {
+                                    logger.debug("atmosphere_list_tasks failed", e);
+                                    return List.of();
+                                }
+                            });
                         });
             } catch (NoSuchMethodException e) {
                 logger.trace("Could not register task MCP tools", e);

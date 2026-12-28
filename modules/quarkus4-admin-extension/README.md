@@ -1,6 +1,6 @@
 # Atmosphere Quarkus Admin Extension
 
-Quarkus extension for the Atmosphere Admin control plane. Adds a real-time dashboard, REST API, WebSocket event stream, and MCP tools to any Quarkus + Atmosphere application.
+Quarkus extension for the Atmosphere Admin control plane. Adds a real-time dashboard, REST API, and WebSocket event stream to any Quarkus + Atmosphere application.
 
 ## Maven Coordinates
 

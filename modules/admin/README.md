@@ -519,9 +519,17 @@ Connect to `/atmosphere/admin/events` to receive real-time `AdminEvent` JSON:
 
 ## MCP Tools (AI-manages-AI)
 
-When `atmosphere-mcp` is on the classpath, admin operations are registered as MCP tools — enabling an AI operator agent to inspect and control the fleet.
+Both Spring Boot starters register the admin operations as MCP tools in the application's `McpRegistry` bean named `mcpRegistry`, when `atmosphere-mcp` is on the classpath — enabling an AI operator agent to inspect and control the fleet. The Quarkus extensions do not register them.
 
 **Read tools** (always registered): `atmosphere_overview`, `atmosphere_list_broadcasters`, `atmosphere_list_resources`, `atmosphere_list_agents`, `atmosphere_agent_sessions`, `atmosphere_list_handlers`, `atmosphere_list_interceptors`, `atmosphere_audit_log`, plus optional subsystem tools.
+
+Three of them return recorded content and are gated as the [HTTP reads of the same content](#default-deny-content-reads) are: a caller with no authenticated principal gets `{"error": "unauthorized"}`. An application's own `ControlAuthorizer` bean decides instead when there is one, and `atmosphere.admin.content-read-auth-required=false` opens them to everyone. A read, or a refusal, of an authenticated caller is recorded in the audit log.
+
+| Tool | Authorizer action |
+|------|-------------------|
+| `atmosphere_audit_log` | `read_audit_log` (target `*`) |
+| `atmosphere_query_journal` | `query_journal` (target the coordination id, or `*`) |
+| `atmosphere_list_tasks` | `list_tasks` (target the context id, or `*`) |
 
 When `atmosphere-verifier` is on the classpath, the static plan-and-verify ("Guardians") stack is also exposed read-only: `atmosphere_verifier_summary` (active chain, SMT solver, policy), `atmosphere_verifier_examples`, and `atmosphere_verifier_check` (plan a goal and run every verifier over the resulting plan *without executing it* — status `verified`/`refused` with the per-verifier violations). The mutating verify-then-execute path stays behind the admin write gate.
 
@@ -559,7 +567,7 @@ atmosphere.admin.workflow.engine=plan      # Workflow engine: plan (default) or 
 | `AdminEventHandler` | Atmosphere handler at `/atmosphere/admin/events` |
 | `AdminEventProducer` | Hooks into framework listeners, produces events |
 | `AdminMcpBridge` | Registers operations as MCP tools |
-| `ControlAuthorizer` | SPI for gating write operations |
+| `ControlAuthorizer` | SPI for gating write operations and MCP content reads |
 | `ControlAuditLog` | In-memory ring buffer for write operation audit |
 | `AgentSessionRegistry` | Tracks active sessions per agent (in `atmosphere-agent` module) |
 
