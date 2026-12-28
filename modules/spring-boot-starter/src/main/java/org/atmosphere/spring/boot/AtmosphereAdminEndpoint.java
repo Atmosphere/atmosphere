@@ -976,6 +976,11 @@ public class AtmosphereAdminEndpoint {
         if (principal != null && principal.getName() != null && !principal.getName().isBlank()) {
             return principal.getName();
         }
+        // The token-validated principal, as the write gate reads it.
+        if (request.getAttribute("org.atmosphere.auth.principal") instanceof java.security.Principal token
+                && token.getName() != null && !token.getName().isBlank()) {
+            return token.getName();
+        }
         var attr = request.getAttribute("ai.userId");
         return attr != null ? attr.toString() : null;
     }

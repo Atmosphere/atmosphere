@@ -527,6 +527,27 @@ class AdminApiAuthFilterReadGateTest {
     }
 
     @Test
+    void interceptor_carriesTheTokenPrincipalToAWriteUnderAPrefix() throws Exception {
+        var interceptor = new AtmosphereAdminAutoConfiguration.AdminReadGateInterceptor(
+                new AtmosphereAdminAutoConfiguration.AdminApiAuthFilter(
+                        tokenValidatorAccepting("good", "alice"), new MockEnvironment()));
+        var handler = handlerOf(AtmosphereAdminEndpoint.class);
+
+        var withToken = new MockHttpServletRequest("POST", "/v1/api/admin/broadcasters/broadcast");
+        withToken.setAttribute(HANDLER_PATTERN, "/v1/api/admin/broadcasters/broadcast");
+        withToken.addHeader("X-Atmosphere-Auth", "good");
+        assertTrue(interceptor.preHandle(withToken, new MockHttpServletResponse(), handler));
+        assertEquals("alice", ((Principal) withToken.getAttribute("org.atmosphere.auth.principal")).getName());
+
+        // A bad token passes no principal on: the write gate refuses it.
+        var badToken = new MockHttpServletRequest("POST", "/v1/api/admin/broadcasters/broadcast");
+        badToken.setAttribute(HANDLER_PATTERN, "/v1/api/admin/broadcasters/broadcast");
+        badToken.addHeader("X-Atmosphere-Auth", "bad");
+        assertTrue(interceptor.preHandle(badToken, new MockHttpServletResponse(), handler));
+        assertEquals(null, badToken.getAttribute("org.atmosphere.auth.principal"));
+    }
+
+    @Test
     void interceptor_leavesHandlersOutsideTheAdminApiAlone() throws Exception {
         var interceptor = interceptor(new MockEnvironment()
                 .withProperty("atmosphere.admin.http-read-auth-required", "true"));

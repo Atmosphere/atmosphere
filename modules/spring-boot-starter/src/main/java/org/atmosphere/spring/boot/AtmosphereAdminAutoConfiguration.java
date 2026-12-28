@@ -467,7 +467,8 @@ public class AtmosphereAdminAutoConfiguration {
     }
 
     /**
-     * Applies the admin read gates to the handler Spring MVC matched.
+     * Applies the admin read gates to the handler Spring MVC matched, and
+     * carries the token's principal to an admin write served under a prefix.
      * {@link AdminApiAuthFilter} runs before routing and reads the path
      * itself; this runs after routing and reads the matched handler's own
      * pattern, so a path spelling the filter does not know still cannot reach
@@ -485,22 +486,29 @@ public class AtmosphereAdminAutoConfiguration {
         @Override
         public boolean preHandle(HttpServletRequest request, HttpServletResponse response,
                                  Object handler) throws IOException {
-            if (request.getAttribute("org.atmosphere.auth.principal") != null
-                    || !AdminApiAuthFilter.isReadMethod(request)
-                    || !(handler instanceof org.springframework.web.method.HandlerMethod method)
+            if (!(handler instanceof org.springframework.web.method.HandlerMethod method)
                     || !isAdminController(method.getBeanType())) {
-                // Authenticated, a write, or a handler of the application's own.
+                // A handler of the application's own.
                 return true;
             }
             // The whole pattern: an application may serve its controllers under a prefix.
             var pattern = request.getAttribute(
                     org.springframework.web.servlet.HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
-            // An admin path of theirs: the starter's other controllers are not the admin API.
             var matched = pattern instanceof String text ? routedPattern(text) : null;
-            var gate = matched != null && matched.matches(".*/api/admin(/.*)?")
-                    ? gates.deniedBy(matched) : null;
-            // Under a prefix the filter, mapped to /api/admin/*, did not read the token.
-            if (gate == null || gates.authenticate(request) != null) {
+            // An admin path of theirs: the starter's other controllers are not the admin API.
+            if (matched == null || !matched.matches(".*/api/admin(/.*)?")) {
+                return true;
+            }
+            // Under a prefix the filter, mapped to /api/admin/*, did not read the
+            // token. Read it for a write too: the controller's own write gate
+            // takes the caller from the attribute this sets.
+            var authenticated = request.getAttribute("org.atmosphere.auth.principal") != null
+                    || gates.authenticate(request) != null;
+            if (authenticated || !AdminApiAuthFilter.isReadMethod(request)) {
+                return true;
+            }
+            var gate = gates.deniedBy(matched);
+            if (gate == null) {
                 return true;
             }
             AdminApiAuthFilter.refuse(response, gate);
