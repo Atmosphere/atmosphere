@@ -634,6 +634,11 @@ public class AtmosphereAdminAutoConfiguration {
          * console tabs open without a token opts out explicitly, at its own
          * risk, with {@code atmosphere.admin.content-read-auth-required=false}.
          *
+         * <p>Gated with them, for the same reason: the journal's tree view, an
+         * agent's rules, facts and stored conversations, the pending workflow
+         * approvals (tool arguments), eval runs and datasets (prompts and
+         * answers) and A2A tasks (their status messages).</p>
+         *
          * <p>Deliberately NOT gated: {@code /governance/summary},
          * {@code /governance/health}, {@code /governance/policies} (policy
          * metadata, no request content) and {@code /governance/commitments}
@@ -647,8 +652,10 @@ public class AtmosphereAdminAutoConfiguration {
                 return false;
             }
             return uri != null
-                    && uri.matches(".*/api/admin/(governance/decisions|audit|journal(/[^/]+(/log)?)?"
-                            + "|tape/runs(/[^/]+/(steps|replay))?|ai/dev/inspector|ai/lineage)$");
+                    && uri.matches(".*/api/admin/(governance/decisions|audit|journal(/[^/]+(/(log|tree))?)?"
+                            + "|tape/runs(/[^/]+/(steps|replay))?|ai/dev/inspector|ai/lineage"
+                            + "|agents/[^/]+/(rules|facts|conversation/[^/]+)|workflow/approvals"
+                            + "|evals/(runs|dataset)(/[^/]+)?|tasks(/[^/]+)?)$");
         }
 
         static boolean isReadMethod(HttpServletRequest req) {

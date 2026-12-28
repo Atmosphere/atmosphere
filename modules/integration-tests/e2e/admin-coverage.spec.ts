@@ -382,7 +382,8 @@ test.describe('Admin REST — Optional Controllers', () => {
   });
 
   test('tasks returns empty list when no A2A module', async ({ request }) => {
-    const res = await request.get(`${server.baseUrl}/api/admin/tasks`);
+    // Task rows carry the messages agents exchanged, so the read is gated.
+    const res = await request.get(`${server.baseUrl}/api/admin/tasks`, { headers: AUTH });
     expect(res.ok()).toBeTruthy();
     const tasks = await res.json();
     expect(Array.isArray(tasks)).toBeTruthy();

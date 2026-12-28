@@ -140,11 +140,16 @@ opt-in read gate above — an anonymous reader gets `401` out of the box:
 | `GET /api/admin/agents/{name}/plan`, `/files`, `/files/content` | model-written workspace plan + file bodies | `atmosphere.admin.workspace-read-auth-required` |
 | `GET /api/admin/governance/decisions` | 200-char preview of each request **message** and **response** + user/session/agent/conversation ids (`GovernanceDecisionLog#snapshot`) | `atmosphere.admin.content-read-auth-required` |
 | `GET /api/admin/audit` | broadcast/unicast message bodies + principals | `atmosphere.admin.content-read-auth-required` |
-| `GET /api/admin/journal`, `/journal/{id}`, `/journal/{id}/log` | agent-to-agent coordination content | `atmosphere.admin.content-read-auth-required` |
+| `GET /api/admin/journal`, `/journal/{id}`, `/journal/{id}/log`, `/journal/{id}/tree` | agent-to-agent coordination content | `atmosphere.admin.content-read-auth-required` |
+| `GET /api/admin/agents/{id}/rules`, `/facts`, `/conversation/{sessionId}` | an agent's rules, remembered facts and stored conversations | `atmosphere.admin.content-read-auth-required` |
+| `GET /api/admin/workflow/approvals` | pending tool approvals with their arguments | `atmosphere.admin.content-read-auth-required` |
+| `GET /api/admin/evals/runs`, `/evals/runs/{id}`, `/evals/dataset`, `/evals/dataset/{id}` | eval prompts and answers | `atmosphere.admin.content-read-auth-required` |
+| `GET /api/admin/tasks`, `/tasks/{id}` | A2A task status messages | `atmosphere.admin.content-read-auth-required` |
 
 Governance **metadata** (`/governance/summary`, `/health`, `/policies`)
 and the Ed25519-signed `/governance/commitments` stream carry no user
-content and stay on the open read plane. A demo that wants the
+content and stay on the open read plane, as do `/flow`, `/flow/{id}`,
+`/evals/baselines` and `/workflow/plans`. A demo that wants the
 corresponding console tabs without a token opts out explicitly — e.g.
 `atmosphere.admin.content-read-auth-required: false` — accepting that it
 exposes recorded prompt/response previews to anonymous callers. Enforced

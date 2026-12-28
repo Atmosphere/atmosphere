@@ -176,17 +176,31 @@
 
   async function refresh() {
     setStatus('Loading…');
+    // Loaded apart: the runs hold recorded content and are refused to an
+    // anonymous reader by default, and the baselines still show then.
+    let failure = '';
     try {
-      const [baselines, runs] = await Promise.all([
-        getJson('/api/admin/evals/baselines'),
-        getJson('/api/admin/evals/runs'),
-      ]);
-      renderBaselines(baselines);
-      renderRuns(runs);
-      setStatus('');
+      renderBaselines(await getJson('/api/admin/evals/baselines'));
     } catch (e) {
-      setStatus('Failed to load eval data: ' + e.message, 'error');
+      failure = 'Failed to load eval baselines: ' + e.message;
     }
+    const runs = await fetch('/api/admin/evals/runs');
+    if (runs.ok) {
+      renderRuns(await runs.json());
+    } else {
+      renderRunsUnavailable(runs.status);
+    }
+    setStatus(failure, failure ? 'error' : undefined);
+  }
+
+  // What a failed read of the runs renders instead of its empty state.
+  function renderRunsUnavailable(status) {
+    const tbody = document.querySelector('#runs-table tbody');
+    tbody.innerHTML = status === 401 || status === 403
+      ? `<tr><td colspan="6" class="empty">Access denied (HTTP ${status}). This read returns recorded content and is `
+        + 'default-deny: authenticate the request, or set '
+        + '<code>atmosphere.admin.content-read-auth-required=false</code> to open it.</td></tr>'
+      : `<tr><td colspan="6" class="empty">Could not load (HTTP ${status})</td></tr>`;
   }
 
   refresh();

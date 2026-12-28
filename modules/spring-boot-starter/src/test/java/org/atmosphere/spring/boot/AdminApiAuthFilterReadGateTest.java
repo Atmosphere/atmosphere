@@ -282,6 +282,17 @@ class AdminApiAuthFilterReadGateTest {
                 "/api/admin/tape/runs/run-abc123/steps",
                 "/api/admin/tape/runs/run-abc123/replay",
                 "/api/admin/ai/dev/inspector",
+                "/api/admin/journal/coord-123/tree",
+                "/api/admin/agents/shop/rules",
+                "/api/admin/agents/shop/facts",
+                "/api/admin/agents/shop/conversation/s1",
+                "/api/admin/workflow/approvals",
+                "/api/admin/evals/runs",
+                "/api/admin/evals/runs/r1",
+                "/api/admin/evals/dataset",
+                "/api/admin/evals/dataset/d1",
+                "/api/admin/tasks",
+                "/api/admin/tasks/t1",
                 "/api/admin/ai/lineage"}) {
             var res = new MockHttpServletResponse();
             var chain = Mockito.mock(FilterChain.class);
@@ -302,6 +313,10 @@ class AdminApiAuthFilterReadGateTest {
         var filter = new AtmosphereAdminAutoConfiguration.AdminApiAuthFilter(
                 tokenValidatorRejectingEverything(), env);
         for (var path : new String[]{
+                "/api/admin/flow",
+                "/api/admin/flow/c1",
+                "/api/admin/evals/baselines",
+                "/api/admin/workflow/plans",
                 "/api/admin/governance/summary",
                 "/api/admin/governance/health",
                 "/api/admin/governance/policies",

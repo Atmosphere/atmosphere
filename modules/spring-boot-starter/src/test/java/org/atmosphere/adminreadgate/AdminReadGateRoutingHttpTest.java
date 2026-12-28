@@ -48,7 +48,10 @@ class AdminReadGateRoutingHttpTest {
     /** Reads refused to an anonymous caller out of the box. */
     private static final List<String> GATED = List.of("audit", "journal", "journal/c1", "journal/c1/log", "tape/runs", "tape/runs/r1/steps",
             "tape/runs/r1/replay", "ai/dev/inspector", "ai/lineage", "governance/decisions",
-            "agents/shop/plan", "agents/shop/files", "agents/shop/files/content");
+            "agents/shop/plan", "agents/shop/files", "agents/shop/files/content",
+            "journal/c1/tree", "agents/shop/rules", "agents/shop/facts", "agents/shop/conversation/s1",
+            "workflow/approvals", "evals/runs", "evals/runs/r1", "evals/dataset", "evals/dataset/d1",
+            "tasks", "tasks/t1");
 
     @LocalServerPort
     private int port;
@@ -110,6 +113,53 @@ class AdminReadGateRoutingHttpTest {
         assertEquals(401, get("/api/%61dmin/" + path, null).statusCode(),
                 "an anonymous read of /api/%61dmin/" + path + " must be refused");
     }
+
+    /**
+     * Every read the admin API serves is either refused to an anonymous
+     * caller or named in {@link #OPEN}: a new route that returns recorded
+     * content cannot be left open by not thinking about it.
+     */
+    @org.junit.jupiter.api.Test
+    void everyAdminReadIsGatedOrKnownToBeOpen() throws Exception {
+        var unclassified = new java.util.TreeSet<String>();
+        var stale = new java.util.TreeSet<>(OPEN);
+        for (var mapping : handlerMapping.getHandlerMethods().keySet()) {
+            var methods = mapping.getMethodsCondition().getMethods();
+            if (!methods.isEmpty() && !methods.contains(org.springframework.web.bind.annotation.RequestMethod.GET)) {
+                continue;
+            }
+            for (var pattern : mapping.getPatternValues()) {
+                if (!pattern.startsWith("/api/admin")) {
+                    continue;
+                }
+                stale.remove(pattern);
+                var status = get(pattern.replaceAll("\\{[^}]+\\}", "x"), null).statusCode();
+                if (status == 401 == OPEN.contains(pattern)) {
+                    unclassified.add(pattern + " -> " + status);
+                }
+            }
+        }
+        assertEquals(java.util.Set.of(), unclassified,
+                "an admin read is neither refused to an anonymous caller nor listed as open, or is listed and refused");
+        assertEquals(java.util.Set.of(), stale, "listed as open, but no such route");
+    }
+
+    /** The reads an anonymous caller is served out of the box: metadata, no recorded content. */
+    private static final java.util.Set<String> OPEN = java.util.Set.of(
+            "/api/admin/agents", "/api/admin/agents/{agentId}/workspace", "/api/admin/agents/{name}",
+            "/api/admin/agents/{name}/sessions", "/api/admin/ai/lineage/status", "/api/admin/broadcasters",
+            "/api/admin/broadcasters/detail", "/api/admin/checkpoints", "/api/admin/coordinators",
+            "/api/admin/coordinators/{name}/fleet", "/api/admin/coordinators/{name}/health", "/api/admin/evals/baselines",
+            "/api/admin/flow", "/api/admin/flow/{coordinationId}", "/api/admin/governance/agt-verify",
+            "/api/admin/governance/commitments", "/api/admin/governance/compliance", "/api/admin/governance/health",
+            "/api/admin/governance/owasp", "/api/admin/governance/policies", "/api/admin/governance/summary",
+            "/api/admin/handlers", "/api/admin/interceptors", "/api/admin/mcp/prompts",
+            "/api/admin/mcp/resources", "/api/admin/mcp/tools", "/api/admin/metrics",
+            "/api/admin/metrics/all", "/api/admin/overview", "/api/admin/protocols",
+            "/api/admin/resources", "/api/admin/rooms", "/api/admin/runtimes",
+            "/api/admin/runtimes/active", "/api/admin/verifier/examples", "/api/admin/verifier/summary",
+            "/api/admin/workflow", "/api/admin/workflow/plans", "/api/admin/workflow/plans/{coordinator}/{name}/verify",
+            "/api/admin/workflow/{id}", "/api/admin/workspace/owners");
 
     @org.junit.jupiter.api.Test
     void theOpenReadPlaneStaysOpen() throws Exception {

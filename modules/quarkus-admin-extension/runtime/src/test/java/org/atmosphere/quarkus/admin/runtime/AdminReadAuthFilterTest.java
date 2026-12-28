@@ -146,6 +146,17 @@ class AdminReadAuthFilterTest {
                 "/api/admin/journal",
                 "/api/admin/journal/coord-123",
                 "/api/admin/journal/coord-123/log",
+                "/api/admin/journal/coord-123/tree",
+                "/api/admin/agents/shop/rules",
+                "/api/admin/agents/shop/facts",
+                "/api/admin/agents/shop/conversation/s1",
+                "/api/admin/workflow/approvals",
+                "/api/admin/evals/runs",
+                "/api/admin/evals/runs/r1",
+                "/api/admin/evals/dataset",
+                "/api/admin/evals/dataset/d1",
+                "/api/admin/tasks",
+                "/api/admin/tasks/t1",
                 "/api/admin/ai/lineage"}) {
             var ctx = mockReadRequest(path, null, null);
             filter.filter(ctx);

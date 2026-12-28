@@ -187,8 +187,10 @@ public class AdminReadAuthFilter implements ContainerRequestFilter {
             // No config backend (embedded test) — keep the secure default (on).
         }
         return path != null
-                && path.matches(".*api/admin/(governance/decisions|audit|journal(/[^/]+(/log)?)?"
-                        + "|ai/lineage)$");
+                && path.matches(".*api/admin/(governance/decisions|audit|journal(/[^/]+(/(log|tree))?)?"
+                        + "|tape/runs(/[^/]+/(steps|replay))?|ai/dev/inspector|ai/lineage"
+                        + "|agents/[^/]+/(rules|facts|conversation/[^/]+)|workflow/approvals"
+                        + "|evals/(runs|dataset)(/[^/]+)?|tasks(/[^/]+)?)$");
     }
 
     /**

@@ -166,7 +166,9 @@ test.describe('Admin REST API', () => {
   });
 
   test('tasks endpoint returns empty list when no A2A tasks', async ({ request }) => {
-    const res = await request.get(`${server.baseUrl}/api/admin/tasks`);
+    // Task rows carry the messages agents exchanged, so the read is gated.
+    const res = await request.get(`${server.baseUrl}/api/admin/tasks`,
+      { headers: { 'X-Atmosphere-Auth': AUTH_TOKEN } });
     expect(res.ok()).toBeTruthy();
 
     const tasks = await res.json();
@@ -193,6 +195,9 @@ test.describe('Admin REST API', () => {
       '/api/admin/governance/decisions',
       '/api/admin/audit',
       '/api/admin/journal',
+      '/api/admin/tasks',
+      '/api/admin/evals/runs',
+      '/api/admin/workflow/approvals',
     ]) {
       const res = await request.get(`${server.baseUrl}${path}`);
       expect(res.status(),

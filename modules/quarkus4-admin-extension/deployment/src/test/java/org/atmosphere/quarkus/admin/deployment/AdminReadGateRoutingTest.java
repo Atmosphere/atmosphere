@@ -53,7 +53,14 @@ public class AdminReadGateRoutingTest {
             "/api/admin/governance/decisions", "/api/admin/governance/decisions/",
             "/api/admin/governance;x/decisions", "/api/admin/journal", "/api/admin/journal/",
             "/api/admin/journal;x", "/api/admin/ai/lineage", "/api/admin/ai/lineage/",
-            "/api/admin/ai/lineage;x"})
+            "/api/admin/ai/lineage;x",
+            "/api/admin/journal/c1/tree", "/api/admin/journal/c1/tree/", "/api/admin/journal/c1/tree;x",
+            "/api/admin/agents/a/rules", "/api/admin/agents/a/rules/", "/api/admin/agents/a/rules;x",
+            "/api/admin/agents/a/facts", "/api/admin/agents/a/facts/", "/api/admin/agents/a/facts;x",
+            "/api/admin/agents/a/conversation/s1", "/api/admin/agents/a/conversation/s1/", "/api/admin/agents/a/conversation/s1;x",
+            "/api/admin/workflow/approvals", "/api/admin/workflow/approvals/", "/api/admin/workflow/approvals;x",
+            "/api/admin/tasks", "/api/admin/tasks/", "/api/admin/tasks;x",
+            "/api/admin/tasks/t1", "/api/admin/tasks/t1/", "/api/admin/tasks/t1;x"})
     public void anonymousContentReadIsRefusedHoweverItsPathIsSpelled(String path) throws Exception {
         assertEquals(401, status(path), "anonymous GET " + path);
     }
