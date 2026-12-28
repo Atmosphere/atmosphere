@@ -696,7 +696,8 @@ public class AtmosphereAdminAutoConfiguration {
             var pattern = request.getAttribute(
                     org.springframework.web.servlet.HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
             // An admin path of theirs: the starter's other controllers are not the admin API.
-            var gate = pattern instanceof String matched && matched.matches(".*/api/admin(/.*)?")
+            var matched = pattern instanceof String text ? routedPattern(text) : null;
+            var gate = matched != null && matched.matches(".*/api/admin(/.*)?")
                     ? gates.deniedBy(matched) : null;
             // Under a prefix the filter, mapped to /api/admin/*, did not read the token.
             if (gate == null || gates.authenticate(request) != null) {
@@ -708,12 +709,29 @@ public class AtmosphereAdminAutoConfiguration {
     }
 
     /**
-     * Whether {@code controller} is one of this starter's controllers: the
-     * ones that serve the admin API, whatever prefix the application puts
-     * before their paths. A proxy of one is in its package too.
+     * A matched pattern as the gates name a path: without repeated or
+     * trailing slashes. The gates name {@code /api/admin/audit}; a pattern
+     * that reaches the gate as {@code /api/admin/audit/}, from a matcher that
+     * reports the slash or a prefix that ends in one, is the same route.
+     */
+    static String routedPattern(String pattern) {
+        return pattern.replaceAll("/{2,}", "/").replaceAll("/+$", "");
+    }
+
+    /**
+     * Whether {@code controller} is one of this starter's controllers, or a
+     * subclass of one in any package: the ones that serve the admin API,
+     * whatever prefix the application puts before their paths. A proxy of one
+     * is in its package too.
      */
     static boolean isAdminController(Class<?> controller) {
-        return controller.getPackageName().equals(AtmosphereAdminEndpoint.class.getPackageName());
+        var starter = AtmosphereAdminEndpoint.class.getPackageName();
+        for (var type = controller; type != null; type = type.getSuperclass()) {
+            if (type.getPackageName().equals(starter)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Registers {@link AdminReadGateInterceptor} with Spring MVC. */

@@ -450,7 +450,10 @@ class AdminApiAuthFilterReadGateTest {
         // The last two as an application serving its controllers under a prefix has them.
         for (var pattern : java.util.List.of("/api/admin/audit", "/api/admin/journal/{coordinationId}/log",
                 "/api/admin/tape/runs/{runId}/steps", "/v1/api/admin/audit",
-                "/api/admin-v2/api/admin/audit")) {
+                "/api/admin-v2/api/admin/audit",
+                // The same routes, reported with a trailing or a repeated slash.
+                "/v1/api/admin/audit/", "/api/admin/journal/{coordinationId}/log/",
+                "/v1/api/admin//audit")) {
             // The path is one the filter does not read as gated: only the
             // matched handler's pattern says what is being read.
             var req = new MockHttpServletRequest("GET", "/api/admin/overview");
@@ -462,6 +465,18 @@ class AdminApiAuthFilterReadGateTest {
             assertTrue(res.getContentAsString()
                     .contains("atmosphere.admin.content-read-auth-required"), pattern);
         }
+    }
+
+    @Test
+    void interceptor_gatesASubclassOfAnAdminControllerInAnotherPackage() throws Exception {
+        var interceptor = interceptor(new MockEnvironment());
+        var req = new MockHttpServletRequest("GET", "/v1/api/admin/overview");
+        req.setAttribute(HANDLER_PATTERN, "/v1/api/admin/audit");
+        var res = new MockHttpServletResponse();
+
+        assertEquals(false, interceptor.preHandle(req, res,
+                handlerOf(org.atmosphere.adminreadgateprefix.TenantAdminEndpoint.class)));
+        assertEquals(401, res.getStatus());
     }
 
     @Test
