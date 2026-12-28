@@ -90,8 +90,9 @@ public class AtmosphereAdminEndpoint {
      *       role/scope/tenant check. Returns {@code 403} on deny.</li>
      * </ol>
      *
-     * <p>Every decision (allowed or denied) is recorded in the control audit
-     * log so operators see the complete picture.</p>
+     * <p>Every decision is recorded in the control audit log so operators see
+     * the complete picture: a denied one here, an allowed one by the handler
+     * (or the controller it calls) once it has acted.</p>
      *
      * <p>Default deny per Correctness Invariant #6. The earlier
      * feature-flag-only gate let any anonymous caller mutate state once the
@@ -643,6 +644,8 @@ public class AtmosphereAdminEndpoint {
             return ResponseEntity.status(503).body(Map.of("error", "Dev inspector not wired"));
         }
         controller.clear();
+        admin.auditLog().record(resolvePrincipalName(request), "ai.dev.inspector.clear",
+                "dev-inspector", true, null);
         return ResponseEntity.ok(Map.of("cleared", true));
     }
 

@@ -26,6 +26,9 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.security.Principal;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -191,5 +194,30 @@ class AtmosphereAdminEndpointAuthzTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"broadcasterId\":\"/chat\",\"message\":\"x\"}"))
                 .andExpect(status().isOk());
+    }
+
+    /** Who erased the recorded prompts and responses is itself recorded. */
+    @Test
+    void anAllowedDevInspectorClearIsRecorded() throws Exception {
+        var recorder = new org.atmosphere.ai.devinspector.InMemoryDevInspectorRecorder(10);
+        Mockito.when(admin.devInspectorController())
+                .thenReturn(new org.atmosphere.admin.ai.DevInspectorController(recorder));
+        Mockito.when(admin.authorizer()).thenReturn(ControlAuthorizer.REQUIRE_PRINCIPAL);
+
+        assertAllowedWriteIsRecorded("/api/admin/ai/dev/inspector", "ai.dev.inspector.clear", "dev-inspector");
+    }
+
+    private void assertAllowedWriteIsRecorded(String delete, String action, String target) throws Exception {
+        Principal alice = () -> "alice@example.com";
+        mockMvcGateOpen.perform(
+                        org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(delete)
+                                .principal(alice))
+                .andExpect(status().isOk());
+        assertFalse(admin.auditLog().entries().isEmpty(), "nothing was recorded");
+        var entry = admin.auditLog().entries().getLast();
+        assertEquals("alice@example.com", entry.principal());
+        assertEquals(action, entry.action());
+        assertEquals(target, entry.target());
+        assertTrue(entry.success());
     }
 }

@@ -378,6 +378,28 @@ class AdminResourceAuthzTest {
                 "with atmosphere.admin.required-role unset the role gate must not fire");
     }
 
+    @Test
+    void anAllowedWriteToAnAgentsStateIsRecorded() {
+        var state = Mockito.mock(org.atmosphere.admin.state.StateController.class);
+        Mockito.when(state.addFact("helper", "bob", "likes tea")).thenReturn(Map.of("id", "f1"));
+        Mockito.when(admin.stateController()).thenReturn(state);
+        Mockito.when(admin.authorizer()).thenReturn(ControlAuthorizer.REQUIRE_PRINCIPAL);
+        resource.writeEnabledOverride = true;
+        var alice = securityContextFor("alice");
+
+        assertEquals(200, resource.addAgentFact("helper", "bob", Map.of("content", "likes tea"), alice).getStatus());
+        assertEquals(200, resource.removeAgentFact("helper", "f1", "bob", alice).getStatus());
+        assertEquals(200, resource.clearAgentConversation("helper", "s1", alice).getStatus());
+
+        assertEquals(java.util.List.of(
+                        "alice agent_state.fact.add helper fact=f1",
+                        "alice agent_state.fact.remove helper fact=f1",
+                        "alice agent_state.conversation.clear helper session=s1"),
+                admin.auditLog().entries().stream()
+                        .map(e -> e.principal() + " " + e.action() + " " + e.target() + " " + e.message())
+                        .toList());
+    }
+
     private static SecurityContext securityContextFor(String name) {
         var ctx = Mockito.mock(SecurityContext.class);
         Principal p = () -> name;

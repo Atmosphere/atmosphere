@@ -779,8 +779,11 @@ public class AdminResource {
                     "error", "State controller not wired")).build();
         }
         try {
-            return Response.ok(controller.addFact(agentId, userId,
-                    body != null ? body.get("content") : null)).build();
+            var fact = controller.addFact(agentId, userId,
+                    body != null ? body.get("content") : null);
+            admin.auditLog().record(resolvePrincipalName(sec), "agent_state.fact.add",
+                    agentId, true, "fact=" + fact.get("id"));
+            return Response.ok(fact).build();
         } catch (java.util.NoSuchElementException e) {
             return Response.status(404).build();
         } catch (IllegalArgumentException e) {
@@ -805,6 +808,8 @@ public class AdminResource {
         }
         try {
             controller.removeFact(agentId, userId, factId);
+            admin.auditLog().record(resolvePrincipalName(sec), "agent_state.fact.remove",
+                    agentId, true, "fact=" + factId);
             return Response.ok(Map.of("removed", factId)).build();
         } catch (java.util.NoSuchElementException e) {
             return Response.status(404).build();
@@ -847,6 +852,8 @@ public class AdminResource {
         }
         try {
             controller.clearConversation(agentId, sessionId);
+            admin.auditLog().record(resolvePrincipalName(sec), "agent_state.conversation.clear",
+                    agentId, true, "session=" + sessionId);
             return Response.ok(Map.of("cleared", sessionId)).build();
         } catch (java.util.NoSuchElementException e) {
             return Response.status(404).build();

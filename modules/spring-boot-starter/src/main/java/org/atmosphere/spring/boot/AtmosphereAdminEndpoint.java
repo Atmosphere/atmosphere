@@ -105,8 +105,9 @@ public class AtmosphereAdminEndpoint {
      *       role/scope/tenant check. Returns {@code 403} on deny.</li>
      * </ol>
      *
-     * <p>Every decision (allowed or denied) is recorded in the control audit
-     * log so operators see the complete picture.</p>
+     * <p>Every decision is recorded in the control audit log so operators see
+     * the complete picture: a denied one here, an allowed one by the handler
+     * (or the controller it calls) once it has acted.</p>
      *
      * <p>Default deny per Correctness Invariant #6. The earlier
      * feature-flag-only gate let any anonymous caller mutate state once the
@@ -535,8 +536,11 @@ public class AtmosphereAdminEndpoint {
             return stateUnavailable();
         }
         try {
-            return ResponseEntity.ok(controller.addFact(agentId, userId,
-                    body != null ? body.get("content") : null));
+            var fact = controller.addFact(agentId, userId,
+                    body != null ? body.get("content") : null);
+            admin.auditLog().record(resolvePrincipalName(request), "agent_state.fact.add",
+                    agentId, true, "fact=" + fact.get("id"));
+            return ResponseEntity.ok(fact);
         } catch (java.util.NoSuchElementException e) {
             return ResponseEntity.notFound().build();
         } catch (IllegalArgumentException e) {
@@ -560,6 +564,8 @@ public class AtmosphereAdminEndpoint {
         }
         try {
             controller.removeFact(agentId, userId, factId);
+            admin.auditLog().record(resolvePrincipalName(request), "agent_state.fact.remove",
+                    agentId, true, "fact=" + factId);
             return ResponseEntity.ok(Map.of("removed", factId));
         } catch (java.util.NoSuchElementException e) {
             return ResponseEntity.notFound().build();
@@ -600,6 +606,8 @@ public class AtmosphereAdminEndpoint {
         }
         try {
             controller.clearConversation(agentId, sessionId);
+            admin.auditLog().record(resolvePrincipalName(request), "agent_state.conversation.clear",
+                    agentId, true, "session=" + sessionId);
             return ResponseEntity.ok(Map.of("cleared", sessionId));
         } catch (java.util.NoSuchElementException e) {
             return ResponseEntity.notFound().build();
@@ -1240,6 +1248,8 @@ public class AtmosphereAdminEndpoint {
             return ResponseEntity.status(503).body(Map.of("error", "Dev inspector not wired"));
         }
         controller.clear();
+        admin.auditLog().record(resolvePrincipalName(request), "ai.dev.inspector.clear",
+                "dev-inspector", true, null);
         return ResponseEntity.ok(Map.of("cleared", true));
     }
 
