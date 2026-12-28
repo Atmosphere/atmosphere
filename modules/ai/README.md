@@ -436,7 +436,7 @@ public interface AiConversationMemory {
 
 ### Whose a stored conversation is
 
-A conversation is keyed by the tracking id, which any client can name. With a `ConversationPersistence` on the classpath (SQLite, Redis) it outlives the endpoint that wrote it, so `PersistentConversationMemory` stores its owner with it: the SHA-256 of the identity its connection was authenticated as, under a key of its own (`atmosphere.owner/<tracking id>`), written before the first message and removed after the history. An endpoint that knows no connection under a tracking id (after a restart, on another node, at another endpoint) reads it before it admits one:
+A conversation is keyed by the tracking id, which any client can name. With a `ConversationPersistence` on the classpath (SQLite, Redis) it outlives the endpoint that wrote it, so `PersistentConversationMemory` stores its owner with it: the SHA-256 of the identity its connection was authenticated as, under a key of its own (`atmosphere.owner/<tracking id>`, which no conversation id can name, one a client chose such as an AG-UI `threadId` included: the history of an id that starts with that prefix is stored under `atmosphere.conversation/<id>`), written before the first message and removed after the history. An endpoint that knows no connection under a tracking id (after a restart, on another node, at another endpoint) reads it before it admits one:
 
 | Stored under the id | Connection of the owner | Of another identity | Anonymous |
 |---|---|---|---|

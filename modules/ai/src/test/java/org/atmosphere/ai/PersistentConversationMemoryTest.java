@@ -288,6 +288,44 @@ public class PersistentConversationMemoryTest {
         assertEquals(2, stored.getHistory("conv-1").size());
     }
 
+    /** A protocol may pass any id a client chose (an AG-UI {@code threadId}): it never names an owner's key. */
+    @Test
+    public void aConversationNamedLikeAnOwnerKeyIsAConversationOfItsOwn() {
+        var store = new InMemoryPersistence();
+        new PersistentConversationMemory(store).addMessage("conv-1", ChatMessage.user("Hello"), "alice");
+        var escaped = PersistentConversationMemory.ESCAPED_KEY_PREFIX + OWNER_KEY;
+        var ids = java.util.List.of(OWNER_KEY, escaped, PersistentConversationMemory.ESCAPED_KEY_PREFIX + escaped,
+                PersistentConversationMemory.OWNER_KEY_PREFIX + OWNER_KEY);
+
+        for (var id : ids) {
+            var memory = new PersistentConversationMemory(store);
+            assertTrue(memory.stored(id).isEmpty(), "Alice's owner is no conversation: " + id);
+            assertEquals(java.util.List.of(), memory.getHistory(id));
+            memory.addMessage(id, ChatMessage.user("in " + id));
+            assertEquals("alice", new PersistentConversationMemory(store).stored("conv-1").orElseThrow().owner());
+        }
+        for (var id : ids) {
+            var memory = new PersistentConversationMemory(store);
+            assertTrue(memory.stored(id).isPresent());
+            assertEquals(java.util.List.of(ChatMessage.user("in " + id)), memory.getHistory(id));
+            memory.clear(id);
+            assertTrue(memory.stored(id).isEmpty());
+        }
+        var restarted = new PersistentConversationMemory(store);
+        assertEquals("alice", restarted.stored("conv-1").orElseThrow().owner());
+        assertEquals(java.util.List.of(ChatMessage.user("Hello")), restarted.getHistory("conv-1", "alice"));
+    }
+
+    /** Conversations stored by earlier versions are found again: only a reserved prefix is escaped. */
+    @Test
+    public void anyOtherIdIsTheKeyOfItsHistory() {
+        var store = new InMemoryPersistence();
+        for (var id : java.util.List.of("conv-1", "thread/1", "atmosphere.thread/1", "atmosphere.owner")) {
+            new PersistentConversationMemory(store).addMessage(id, ChatMessage.user("Hello"));
+            assertTrue(store.load(id).isPresent(), id);
+        }
+    }
+
     /**
      * Simple in-memory ConversationPersistence for testing.
      */

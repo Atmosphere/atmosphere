@@ -55,7 +55,7 @@ import java.util.Optional;
  * loaded again from the store on its next use.</p>
  *
  * <p>Whose a conversation is ({@link #storesOwners()}) is stored beside the
- * history, under a key of its own that no tracking id can name, so a node of a
+ * history, under a key of its own that no conversation id can name, so a node of a
  * version that stores no owner rewrites the history without erasing it. It is
  * written before the first message is, written again with each later one, so a
  * store that expires its entries does not drop it first, and removed after the
@@ -71,8 +71,14 @@ public class PersistentConversationMemory implements AiConversationMemory {
 
     static final int ENVELOPE_VERSION = 2;
 
-    /** The owner of conversation {@code id} is stored under this and {@code id}: a tracking id has no {@code /}. */
+    /** The owner of conversation {@code id} is stored under this and {@code id}. */
     static final String OWNER_KEY_PREFIX = "atmosphere.owner/";
+
+    /**
+     * The history of a conversation whose id starts with {@link #OWNER_KEY_PREFIX} or this is stored under this
+     * and its id: a client may choose any id ({@link #historyKey}).
+     */
+    static final String ESCAPED_KEY_PREFIX = "atmosphere.conversation/";
 
     private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
@@ -155,7 +161,7 @@ public class PersistentConversationMemory implements AiConversationMemory {
         if (cached != null) {
             return cached;
         }
-        var stored = persistence.load(conversationId);
+        var stored = persistence.load(historyKey(conversationId));
         return stored.isEmpty() ? null : cache(conversationId, loaded(conversationId, stored.get()));
     }
 
@@ -203,7 +209,7 @@ public class PersistentConversationMemory implements AiConversationMemory {
             synchronized (cache) {
                 cached = cache.containsKey(conversationId);
             }
-            if (!cached && persistence.loadOrFail(conversationId).isEmpty()) {
+            if (!cached && persistence.loadOrFail(historyKey(conversationId)).isEmpty()) {
                 return Optional.empty();
             }
             // Again: another node may have stored both since, the owner first.
@@ -229,7 +235,7 @@ public class PersistentConversationMemory implements AiConversationMemory {
             conversation.history.clear();
         }
         // The history first: left alone, it would be nobody's.
-        persistence.remove(conversationId);
+        persistence.remove(historyKey(conversationId));
         persistence.remove(ownerKey(conversationId));
     }
 
@@ -269,6 +275,12 @@ public class PersistentConversationMemory implements AiConversationMemory {
         return OWNER_KEY_PREFIX + conversationId;
     }
 
+    /** Where the history of a conversation is stored: under its id, unless that could name an owner's key. */
+    private static String historyKey(String conversationId) {
+        return conversationId.startsWith(OWNER_KEY_PREFIX) || conversationId.startsWith(ESCAPED_KEY_PREFIX)
+                ? ESCAPED_KEY_PREFIX + conversationId : conversationId;
+    }
+
     /** The conversation stored as {@code json} ({@code null} for none), with its stored owner. */
     private Conversation loaded(String conversationId, String json) {
         return new Conversation(new CompactingHistory(deserialize(json)),
@@ -302,7 +314,7 @@ public class PersistentConversationMemory implements AiConversationMemory {
                         + "another's", conversationId);
                 return;
             }
-            persistence.save(conversationId, serialize(messages));
+            persistence.save(historyKey(conversationId), serialize(messages));
             if (owner != null) {
                 // After the history: what expires with age then expires no sooner.
                 persistence.save(ownerKey(conversationId), owner);
