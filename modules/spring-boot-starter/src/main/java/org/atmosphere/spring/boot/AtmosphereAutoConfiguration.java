@@ -296,9 +296,16 @@ public class AtmosphereAutoConfiguration {
             var httpReq = (jakarta.servlet.http.HttpServletRequest) request;
             var httpRes = (jakarta.servlet.http.HttpServletResponse) response;
             var path = httpReq.getRequestURI();
+            var contextPath = httpReq.getContextPath();
+            if (contextPath != null && path.startsWith(contextPath)) {
+                path = path.substring(contextPath.length());
+            }
 
+            // The container matches this filter's mapping on the decoded path,
+            // so a request that is here without the prefix spells it another
+            // way ("/atmosphere/%63onsole/", "//atmosphere/console/").
             if (!path.startsWith(CONSOLE_PREFIX)) {
-                chain.doFilter(request, response);
+                httpRes.sendError(jakarta.servlet.http.HttpServletResponse.SC_NOT_FOUND);
                 return;
             }
 
@@ -316,9 +323,12 @@ public class AtmosphereAutoConfiguration {
             // Only the name a bundle file has is looked up. Another spelling of
             // it ("//index.html", "./index.html", "index.html/", "index.html;x")
             // can resolve to the same file on a directory classpath, where the
-            // headers below, keyed on the name, would not be set for it.
+            // headers below, keyed on the name, would not be set for it. Nor is
+            // it passed on: with the Atmosphere servlet mapped elsewhere
+            // (atmosphere.servlet-path), Spring's static resource handler is
+            // next, and it decodes the path and serves the raw shell.
             if (!isBundleResourceName(resourceName)) {
-                chain.doFilter(request, response);
+                httpRes.sendError(jakarta.servlet.http.HttpServletResponse.SC_NOT_FOUND);
                 return;
             }
             var resourcePath = RESOURCE_BASE + resourceName;

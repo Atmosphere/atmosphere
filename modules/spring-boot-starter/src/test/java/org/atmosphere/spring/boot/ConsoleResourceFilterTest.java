@@ -150,12 +150,17 @@ class ConsoleResourceFilterTest {
             "/atmosphere/console/./index.html",
             "/atmosphere/console/index.html/",
             "/atmosphere/console/index.html;x",
-            "/atmosphere/console/%69ndex.html"})
-    void aSpellingOfTheShellThatIsNotItsNameIsNotServed(String uri) throws Exception {
+            "/atmosphere/console/%69ndex.html",
+            "/atmosphere/%63onsole/index.html",
+            "//atmosphere/console/index.html"})
+    void aSpellingOfTheShellThatIsNotItsNameIsNotFound(String uri) throws Exception {
         when(request.getRequestURI()).thenReturn(uri);
         filter.doFilter(request, response, chain);
 
-        verify(chain).doFilter(request, response);
+        // Not passed on: what is behind the filter may decode the path and
+        // serve the raw shell.
+        verify(chain, never()).doFilter(request, response);
+        verify(response).sendError(HttpServletResponse.SC_NOT_FOUND);
         verify(response, never()).setContentType(org.mockito.ArgumentMatchers.anyString());
         assertThat(capturedOutput.size()).isZero();
     }
@@ -181,11 +186,13 @@ class ConsoleResourceFilterTest {
     }
 
     @Test
-    void delegatesToChainForNonConsolePath() throws Exception {
-        when(request.getRequestURI()).thenReturn("/other/path");
+    void servesTheShellUnderAContextPath() throws Exception {
+        when(request.getContextPath()).thenReturn("/app");
+        when(request.getRequestURI()).thenReturn("/app/atmosphere/console/");
         filter.doFilter(request, response, chain);
 
-        verify(chain).doFilter(request, response);
+        verify(chain, never()).doFilter(request, response);
+        verify(response).setHeader("X-Frame-Options", "DENY");
     }
 
     @Test
