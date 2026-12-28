@@ -81,6 +81,13 @@ public class AtmosphereConsoleServlet extends HttpServlet {
             return;
         }
 
+        // No file has such a name, but the class loader finds "/index.html/":
+        // the shell would go out by an extension it does not have.
+        if (relative.endsWith("/")) {
+            resp.sendError(HttpServletResponse.SC_NOT_FOUND);
+            return;
+        }
+
         String resource = CLASSPATH_ROOT + relative;
         try (InputStream in = getClass().getResourceAsStream(resource)) {
             if (in == null) {
