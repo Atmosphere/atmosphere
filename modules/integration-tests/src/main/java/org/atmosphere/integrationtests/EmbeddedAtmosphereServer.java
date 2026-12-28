@@ -39,6 +39,7 @@ public class EmbeddedAtmosphereServer implements AutoCloseable {
     private String annotationPackage = "org.atmosphere.integrationtests";
     private final AtmosphereServlet atmosphereServlet = new AtmosphereServlet();
     private boolean initOnStart;
+    private jakarta.servlet.Filter filter;
 
     public EmbeddedAtmosphereServer() {
         server = new Server();
@@ -56,6 +57,12 @@ public class EmbeddedAtmosphereServer implements AutoCloseable {
 
     public EmbeddedAtmosphereServer withAnnotationPackage(String pkg) {
         this.annotationPackage = pkg;
+        return this;
+    }
+
+    /** A filter every request goes through, WebSocket handshakes included. */
+    public EmbeddedAtmosphereServer withFilter(jakarta.servlet.Filter filter) {
+        this.filter = filter;
         return this;
     }
 
@@ -86,6 +93,17 @@ public class EmbeddedAtmosphereServer implements AutoCloseable {
         var context = new ServletContextHandler(ServletContextHandler.SESSIONS);
         context.setContextPath("/");
 
+        if (filter != null) {
+            var filterHolder = new org.eclipse.jetty.ee10.servlet.FilterHolder(filter);
+            filterHolder.setAsyncSupported(true);
+            context.addFilter(filterHolder, "/*", java.util.EnumSet.of(jakarta.servlet.DispatcherType.REQUEST));
+            // Jetty puts the one it upgrades WebSockets with before all others, unless one of this name is declared.
+            var upgrade = new org.eclipse.jetty.ee10.servlet.FilterHolder(
+                    new org.eclipse.jetty.ee10.websocket.servlet.WebSocketUpgradeFilter());
+            upgrade.setName(org.eclipse.jetty.ee10.websocket.servlet.WebSocketUpgradeFilter.class.getName());
+            upgrade.setAsyncSupported(true);
+            context.addFilter(upgrade, "/*", java.util.EnumSet.of(jakarta.servlet.DispatcherType.REQUEST));
+        }
         JakartaWebSocketServletContainerInitializer.configure(context, null);
 
         var holder = new ServletHolder(atmosphereServlet);

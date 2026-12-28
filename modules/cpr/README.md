@@ -87,6 +87,12 @@ as, whatever the handler:
   comes too late to be checked.
 - a connection nobody was authenticated on is not protected: whoever names its id is
   taken for its client.
+- the principal of a WebSocket is the one of its handshake. Jetty upgrades WebSockets in a
+  filter of its own that runs before the application's, so a principal an application's
+  filter supplies by wrapping the request is not seen there: the WebSocket is one nobody
+  was authenticated on, and is closed when it names the id of an HTTP connection that
+  is somebody's. Declare Jetty's `WebSocketUpgradeFilter` after the filter that authenticates,
+  under its class name as the filter name: Jetty then uses that one.
 - nothing is protected while no connection is live under the id, as between two
   long-polls. A room member that long-polls stays a member meanwhile, and a room
   frame posted under its id by another user is then taken for the member's.
@@ -95,6 +101,11 @@ A request that is turned away (`403`, a `401` of `AuthInterceptor`, a WebSocket 
 answered `400` or more) ends under a uuid the server generates, which is what
 `AtmosphereResource.uuid()` says from then on. The end of one connection leaves
 another one registered under the same id connected and subscribed.
+
+A WebSocket turned away before the interceptors ran is closed, and its `WebSocketHandler`
+never sees it. Neither does it see one `AuthInterceptor` rejected while
+`org.atmosphere.auth.disconnectOnFailure` is `false`, and what a rejected request or frame
+carries is not broadcast.
 
 ## GraalVM Native Image
 
