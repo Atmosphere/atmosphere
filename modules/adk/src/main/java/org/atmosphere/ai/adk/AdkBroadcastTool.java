@@ -23,6 +23,7 @@ import com.google.genai.types.Type;
 import io.reactivex.rxjava3.core.Single;
 import org.atmosphere.cpr.Broadcaster;
 import org.atmosphere.cpr.BroadcasterFactory;
+import org.atmosphere.cpr.InternalChannels;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -155,6 +156,10 @@ public class AdkBroadcastTool extends BaseTool {
         }
         if (broadcasterFactory == null) {
             throw new IllegalStateException("BroadcasterFactory is not available");
+        }
+        // The model names the topic, and what it read can suggest one: never a channel of the framework's own.
+        if (InternalChannels.isInternal(topic)) {
+            throw new IllegalArgumentException("topic is reserved: " + topic);
         }
         return broadcasterFactory.lookup(topic, true);
     }

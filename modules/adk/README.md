@@ -56,7 +56,7 @@ Give your ADK agent a tool that can push messages to browser clients:
 // Create a broadcast tool for a specific topic
 AdkBroadcastTool broadcastTool = new AdkBroadcastTool(broadcaster);
 
-// Or create one that can target any topic
+// Or create one that can target any topic of the application (not the framework's own, under /__atmosphere/)
 AdkBroadcastTool broadcastTool = new AdkBroadcastTool(broadcasterFactory);
 
 LlmAgent agent = LlmAgent.builder()

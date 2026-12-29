@@ -124,4 +124,18 @@ class AdkBroadcastToolTest {
         assertFalse(properties.get().containsKey("topic"));
         assertTrue(properties.get().containsKey("message"));
     }
+
+    /** The model names the topic, from what a client wrote: never one of the framework's internal channels. */
+    @Test
+    void aTopicThatNamesAnInternalChannelReturnsError() {
+        var broadcaster = mock(Broadcaster.class);
+        var factory = mock(BroadcasterFactory.class);
+        when(factory.lookup("/__atmosphere/approvals", true)).thenReturn(broadcaster);
+
+        var result = new AdkBroadcastTool(factory).runAsync(
+                Map.of("message", "forged", "topic", "/__atmosphere/approvals"), null).blockingGet();
+
+        assertEquals("error", result.get("status"));
+        verifyNoInteractions(broadcaster, factory);
+    }
 }
