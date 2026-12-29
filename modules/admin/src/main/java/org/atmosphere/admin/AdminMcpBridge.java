@@ -22,6 +22,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -35,7 +36,8 @@ import java.util.function.Supplier;
  * their own, as the HTTP reads of the same content are gated. Write tools
  * ({@link #registerWriteTools}) are gated by the {@link ControlAuthorizer}. A
  * bridge given a required role asks a caller the container authenticated for it
- * before either authorizer.</p>
+ * before either authorizer, and a caller an Atmosphere token authenticated when
+ * the bridge is told not to exempt it.</p>
  *
  * @since 4.0
  */
@@ -48,6 +50,7 @@ public final class AdminMcpBridge {
     private final ControlAuthorizer authorizer;
     private final ControlAuthorizer contentReadAuthorizer;
     private final Supplier<String> requiredRole;
+    private final Predicate<Class<?>> tokenExemption;
 
     /** A bridge whose write tools and content reads are gated by one authorizer. */
     public AdminMcpBridge(AtmosphereAdmin admin, McpRegistry registry,
@@ -73,6 +76,8 @@ public final class AdminMcpBridge {
     }
 
     /**
+     * A bridge that asks no caller an Atmosphere token authenticated for the role.
+     *
      * @param admin                 the admin of the application to expose
      * @param registry              where the tools are registered
      * @param authorizer            gates the write tools
@@ -86,7 +91,29 @@ public final class AdminMcpBridge {
     public AdminMcpBridge(AtmosphereAdmin admin, McpRegistry registry,
                            ControlAuthorizer authorizer, ControlAuthorizer contentReadAuthorizer,
                            Supplier<String> requiredRole) {
+        this(admin, registry, authorizer, contentReadAuthorizer, requiredRole, bearerValidator -> true);
+    }
+
+    /**
+     * @param admin                 the admin of the application to expose
+     * @param registry              where the tools are registered
+     * @param authorizer            gates the write tools
+     * @param contentReadAuthorizer gates the read tools that return recorded
+     *                              content
+     * @param requiredRole          the role an authenticated caller needs for
+     *                              the tools the two authorizers gate, asked
+     *                              before them; read on each call, {@code null}
+     *                              or blank for none
+     * @param tokenExemption        whether a caller an Atmosphere token
+     *                              authenticated is not asked for the role; see
+     *                              {@link McpRegistry.RoleGatedToolHandler#exemptsTokenCaller}
+     *                              for what it is given, {@code null} included
+     */
+    public AdminMcpBridge(AtmosphereAdmin admin, McpRegistry registry,
+                           ControlAuthorizer authorizer, ControlAuthorizer contentReadAuthorizer,
+                           Supplier<String> requiredRole, Predicate<Class<?>> tokenExemption) {
         this.requiredRole = requiredRole;
+        this.tokenExemption = tokenExemption;
         this.admin = admin;
         this.registry = registry;
         this.authorizer = authorizer;
@@ -143,7 +170,7 @@ public final class AdminMcpBridge {
 
     /**
      * {@code tool} with the role the admin asks of a caller the container
-     * authenticated, as an HTTP write or gated read asks it. The refusal is
+     * authenticated, or a token without the exemption, as an HTTP write or gated read asks it. The refusal is
      * recorded as {@code <action>.denied.role}, on the first of
      * {@code targetArguments} the call gives.
      */
@@ -153,6 +180,11 @@ public final class AdminMcpBridge {
             @Override
             public String requiredRole() {
                 return requiredRole.get();
+            }
+
+            @Override
+            public boolean exemptsTokenCaller(Class<?> bearerValidator) {
+                return tokenExemption.test(bearerValidator);
             }
 
             @Override

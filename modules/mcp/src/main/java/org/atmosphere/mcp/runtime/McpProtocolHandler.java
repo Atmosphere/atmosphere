@@ -878,7 +878,7 @@ public final class McpProtocolHandler {
 
     /**
      * {@code tool} as this request may run it: itself, or, when it asks for a
-     * role its container-authenticated caller lacks, a stand-in that answers
+     * role its authenticated caller lacks, a stand-in that answers
      * its refusal. Decided while the request is live, like
      * {@link #resolveCaller}: the tool may run after it was recycled.
      */
@@ -888,7 +888,7 @@ public final class McpProtocolHandler {
         }
         var role = gated.requiredRole();
         if (role == null || role.isBlank() || resource == null || resource.getRequest() == null
-                || !lacksContainerRole(resource.getRequest(), role)) {
+                || !lacksRole(resource.getRequest(), gated, role)) {
             return tool;
         }
         return new McpRegistry.ToolEntry(tool.name(), tool.description(), tool.params(),
@@ -896,16 +896,25 @@ public final class McpProtocolHandler {
     }
 
     /**
-     * Whether the container authenticated the caller of {@code request} and does
-     * not give it {@code role}. A caller an Atmosphere token authenticated has
-     * no container role to ask for. A WebSocket frame has no container request
-     * behind it, so the role of its caller cannot be confirmed: it lacks it.
+     * Whether the caller of {@code request} is asked for {@code role} and the
+     * container does not give it. Asked are a caller the container
+     * authenticated, and one an Atmosphere token authenticated when
+     * {@code gated} does not exempt it. A WebSocket frame has no container
+     * request behind it, so the role of its caller cannot be confirmed: it
+     * lacks it.
      */
-    private static boolean lacksContainerRole(org.atmosphere.cpr.AtmosphereRequest request, String role) {
-        var principal = request.getUserPrincipal();
-        if (principal == null || principal.getName() == null || principal.getName().isBlank()
-                || request.getAttribute(FrameworkConfig.AUTH_PRINCIPAL) != null) {
-            return false;
+    private static boolean lacksRole(org.atmosphere.cpr.AtmosphereRequest request,
+                                     McpRegistry.RoleGatedToolHandler gated, String role) {
+        if (request.getAttribute(FrameworkConfig.AUTH_PRINCIPAL) != null) {
+            if (gated.exemptsTokenCaller(
+                    request.getAttribute(McpAuthorization.BEARER_VALIDATOR) instanceof Class<?> c ? c : null)) {
+                return false;
+            }
+        } else {
+            var principal = request.getUserPrincipal();
+            if (principal == null || principal.getName() == null || principal.getName().isBlank()) {
+                return false;
+            }
         }
         try {
             return !request.isUserInRole(role);

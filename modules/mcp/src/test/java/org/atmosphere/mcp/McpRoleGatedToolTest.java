@@ -15,30 +15,42 @@
  */
 package org.atmosphere.mcp;
 
+import org.atmosphere.auth.TokenValidator;
+import org.atmosphere.cpr.ApplicationConfig;
 import org.atmosphere.cpr.AtmosphereConfig;
 import org.atmosphere.cpr.AtmosphereRequest;
 import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.FrameworkConfig;
 import org.atmosphere.mcp.registry.McpRegistry;
+import org.atmosphere.mcp.runtime.McpAuthorization;
 import org.atmosphere.mcp.runtime.McpProtocolHandler;
 import org.atmosphere.mcp.runtime.McpSession;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.security.Principal;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
  * A tool that asks for a role is refused to a caller the container
- * authenticated without it, and to no other, on every way a call reaches a tool
+ * authenticated without it, to one a token authenticated when the tool does not
+ * exempt it, and to no other, on every way a call reaches a tool
  * (a plain call, a task-augmented call, a stateless call).
  */
 class McpRoleGatedToolTest {
@@ -51,6 +63,7 @@ class McpRoleGatedToolTest {
 
     private final LinkedBlockingQueue<String> outcomes = new LinkedBlockingQueue<>();
     private String requiredRole = "admin";
+    private Predicate<Class<?>> tokenExemption;
     private McpProtocolHandler handler;
     private AtmosphereRequest request;
     private AtmosphereResource resource;
@@ -62,6 +75,12 @@ class McpRoleGatedToolTest {
             @Override
             public String requiredRole() {
                 return requiredRole;
+            }
+
+            @Override
+            public boolean exemptsTokenCaller(Class<?> bearerValidator) {
+                return tokenExemption != null ? tokenExemption.test(bearerValidator)
+                        : McpRegistry.RoleGatedToolHandler.super.exemptsTokenCaller(bearerValidator);
             }
 
             @Override
@@ -119,6 +138,54 @@ class McpRoleGatedToolTest {
         // Nor when the container knows the caller too.
         signIn();
         assertEquals("ran for alice", call(params));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", ",\"task\":{}", STATELESS})
+    void aTokenCallerTheToolDoesNotExemptNeedsTheRole(String params) throws Exception {
+        tokenExemption = bearerValidator -> false;
+        Principal token = () -> "bob";
+        when(request.getAttribute(FrameworkConfig.AUTH_PRINCIPAL)).thenReturn(token);
+        assertEquals("refused bob without admin", call(params));
+
+        requiredRole = null;
+        assertEquals("ran for bob", call(params));
+        requiredRole = "admin";
+
+        // One the container knows too, with the role, has what is asked for.
+        signIn();
+        when(request.isUserInRole("admin")).thenReturn(true);
+        assertEquals("ran for alice", call(params));
+    }
+
+    /** The tool learns which validator accepted a bearer token the endpoint validated itself. */
+    @Test
+    void theValidatorOfABearerTokenIsToldToTheTool() throws Exception {
+        var asked = new ArrayList<Class<?>>();
+        tokenExemption = bearerValidator -> {
+            asked.add(bearerValidator);
+            return true;
+        };
+        var attributes = new HashMap<String, Object>();
+        doAnswer(set -> attributes.put(set.getArgument(0), set.getArgument(1)))
+                .when(request).setAttribute(anyString(), any());
+        when(request.getHeader("Authorization")).thenReturn("Bearer bob");
+        var config = mock(AtmosphereConfig.class);
+        when(config.getInitParameter(ApplicationConfig.AUTH_TOKEN_VALIDATOR))
+                .thenReturn(AnyToken.class.getName());
+        assertTrue(McpAuthorization.from(config).authenticate(request));
+        attributes.forEach((name, value) -> when(request.getAttribute(name)).thenReturn(value));
+
+        assertEquals("ran for bob", call(""));
+        assertEquals(List.of(AnyToken.class), asked);
+    }
+
+    /** Accepts every token, as the caller of that name. */
+    public static final class AnyToken implements TokenValidator {
+        @Override
+        public Result validate(String token) {
+            return new Valid(token);
+        }
     }
 
     @ParameterizedTest

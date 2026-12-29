@@ -81,7 +81,7 @@ class AdminMcpRequirePrincipalTest {
         properties.setAdminMcpWriteTools("true");
         var registry = new McpRegistry();
         new AtmosphereAdminAutoConfiguration.AdminMcpBridgeConfiguration()
-                .atmosphereAdminMcpBridge(admin, registry, properties, null, new MockEnvironment());
+                .atmosphereAdminMcpBridge(admin, registry, properties, null, null, new MockEnvironment());
         return registry;
     }
 

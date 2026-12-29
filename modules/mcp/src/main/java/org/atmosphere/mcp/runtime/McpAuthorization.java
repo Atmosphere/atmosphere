@@ -73,6 +73,9 @@ public final class McpAuthorization {
     /** Standard suffix the Protected Resource Metadata is served under (RFC 9728). */
     public static final String WELL_KNOWN_PATH = "/.well-known/oauth-protected-resource";
 
+    /** Request attribute: the class of the validator that accepted the request's bearer token here. */
+    static final String BEARER_VALIDATOR = McpAuthorization.class.getName() + ".bearerValidator";
+
     private static final Logger logger = LoggerFactory.getLogger(McpAuthorization.class);
 
     private final String resource;
@@ -141,6 +144,7 @@ public final class McpAuthorization {
         if (validator.validate(bearer) instanceof TokenValidator.Valid valid) {
             request.setAttribute(FrameworkConfig.AUTH_PRINCIPAL, valid.principal());
             request.setAttribute(FrameworkConfig.AUTH_CLAIMS, valid.claims());
+            request.setAttribute(BEARER_VALIDATOR, validator.getClass());
             return true;
         }
         return false; // Invalid or Expired

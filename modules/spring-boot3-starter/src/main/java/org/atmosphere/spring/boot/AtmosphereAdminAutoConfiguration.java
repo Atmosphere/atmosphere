@@ -272,6 +272,8 @@ public class AtmosphereAdminAutoConfiguration {
                 AtmosphereProperties properties,
                 @org.springframework.beans.factory.annotation.Autowired(required = false)
                 ControlAuthorizer customAuthorizer,
+                @org.springframework.beans.factory.annotation.Autowired(required = false)
+                org.atmosphere.auth.TokenValidator tokenValidator,
                 org.springframework.core.env.Environment env) {
             // Read tools (list, describe) keep ALLOW_ALL because they're
             // information-only, but for those that return recorded content (the
@@ -293,10 +295,11 @@ public class AtmosphereAdminAutoConfiguration {
                     ? customAuthorizer
                     : ControlAuthorizer.REQUIRE_PRINCIPAL;
             var contentGated = contentReadAuthRequired(env);
+            var tokenExemption = tokenExemption(tokenValidator);
             var bridge = new AdminMcpBridge(admin, mcpRegistry,
                     customAuthorizer != null ? customAuthorizer : ControlAuthorizer.ALLOW_ALL,
                     contentGated ? contentReadAuthorizer : ControlAuthorizer.ALLOW_ALL,
-                    () -> contentGated ? requiredRole(env) : null);
+                    () -> contentGated ? requiredRole(env) : null, tokenExemption);
             bridge.registerReadTools();
             if (Boolean.TRUE.toString().equalsIgnoreCase(
                     properties.getAdminMcpWriteTools())) {
@@ -304,10 +307,24 @@ public class AtmosphereAdminAutoConfiguration {
                 // mounting write tools so ALLOW_ALL never reaches a mutation
                 // surface (or the pre-redaction read_tape tool).
                 var writeBridge = new AdminMcpBridge(admin, mcpRegistry, writeAuthorizer,
-                        writeAuthorizer, () -> requiredRole(env));
+                        writeAuthorizer, () -> requiredRole(env), tokenExemption);
                 writeBridge.registerWriteTools();
             }
             return bridge;
+        }
+
+        /**
+         * Which token callers the required role is not asked of: those whose
+         * token the HTTP admin accepts too. It validates tokens with the
+         * {@code TokenValidator} bean only ({@link AdminApiAuthFilter}), so
+         * there are none without that bean, and a bearer token the MCP endpoint
+         * validated itself, with the validator its init-param names, counts
+         * only when that is the bean's class.
+         */
+        private static java.util.function.Predicate<Class<?>> tokenExemption(
+                org.atmosphere.auth.TokenValidator bean) {
+            return bearerValidator -> bean != null && (bearerValidator == null
+                    || bearerValidator == org.springframework.aop.support.AopUtils.getTargetClass(bean));
         }
     }
 

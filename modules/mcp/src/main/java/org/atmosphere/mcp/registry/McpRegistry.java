@@ -88,14 +88,30 @@ public final class McpRegistry {
      * authenticated may run only with a role. {@code McpProtocolHandler} asks
      * the container for the role ({@code isUserInRole}) while it has the
      * request, and calls {@link #refuse} in place of {@link #execute} when such
-     * a caller lacks it. A caller with no container principal, or one an
-     * Atmosphere token authenticated ({@code FrameworkConfig.AUTH_PRINCIPAL}),
-     * carries no container role and is not asked for one: the handler decides
-     * on it as before.
+     * a caller lacks it. A caller an Atmosphere token authenticated
+     * ({@code FrameworkConfig.AUTH_PRINCIPAL}) is not asked for one unless
+     * {@link #exemptsTokenCaller} says otherwise. A caller neither of them
+     * authenticated is not asked for one: the handler decides on it.
      */
     public interface RoleGatedToolHandler extends IdentityAwareToolHandler {
         /** The role to ask for, read on each call; {@code null} or blank for none. */
         String requiredRole();
+
+        /**
+         * Whether a caller an Atmosphere token authenticated may run the tool
+         * without the role. When it may not, it is asked for the role like a
+         * caller of the container, which gives none to a caller it does not know.
+         *
+         * @param bearerValidator the class of the {@code TokenValidator} the MCP
+         *                        endpoint itself validated the caller's bearer
+         *                        token with, the one its init-param names;
+         *                        {@code null} when the caller was authenticated
+         *                        before it reached the endpoint
+         * @return {@code true} unless overridden
+         */
+        default boolean exemptsTokenCaller(Class<?> bearerValidator) {
+            return true;
+        }
 
         /** What the call answers for {@code principal}, which lacks {@code role}. */
         Object refuse(Map<String, Object> arguments, String principal, String role) throws Exception;

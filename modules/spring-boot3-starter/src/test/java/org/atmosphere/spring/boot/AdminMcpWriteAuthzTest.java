@@ -48,7 +48,7 @@ class AdminMcpWriteAuthzTest {
         // ControlAuthorizer bean): write tools must be mounted on a
         // REQUIRE_PRINCIPAL bridge, not the ALLOW_ALL read bridge.
         new AtmosphereAdminAutoConfiguration.AdminMcpBridgeConfiguration()
-                .atmosphereAdminMcpBridge(admin, registry, properties, null, new MockEnvironment());
+                .atmosphereAdminMcpBridge(admin, registry, properties, null, null, new MockEnvironment());
 
         // Assert on a write tool that is always registered (no optional-module
         // gate): atmosphere_read_tape rides this very same write bridge and

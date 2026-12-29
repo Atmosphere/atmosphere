@@ -145,7 +145,10 @@ unauthenticated requests with `401` + a `WWW-Authenticate` challenge pointing at
 - a configured `TokenValidator` accepts the `Authorization: Bearer` token. MCP loads the
   validator from the `org.atmosphere.auth.tokenValidator` init-param and validates the
   bearer token itself, so this works on any container — servlet, Spring Boot, and Quarkus
-  (on the JVM) — with no framework-specific wiring.
+  (on the JVM) — with no framework-specific wiring. On Spring Boot, a caller authenticated this
+  way is refused the gated [admin tools](../admin/README.md#mcp-tools-ai-manages-ai) once
+  `atmosphere.admin.required-role` is set, unless the application has a `TokenValidator` bean of
+  the same class.
 
 Opt in via init params:
 

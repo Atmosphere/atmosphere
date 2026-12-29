@@ -18,11 +18,14 @@ package org.atmosphere.spring.boot;
 import org.atmosphere.admin.AtmosphereAdmin;
 import org.atmosphere.admin.ControlAuditLog;
 import org.atmosphere.admin.ControlAuthorizer;
+import org.atmosphere.auth.TokenValidator;
+import org.atmosphere.cpr.ApplicationConfig;
 import org.atmosphere.cpr.AtmosphereConfig;
 import org.atmosphere.cpr.AtmosphereRequest;
 import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.FrameworkConfig;
 import org.atmosphere.mcp.registry.McpRegistry;
+import org.atmosphere.mcp.runtime.McpAuthorization;
 import org.atmosphere.mcp.runtime.McpProtocolHandler;
 import org.atmosphere.mcp.runtime.McpSession;
 import org.junit.jupiter.api.Test;
@@ -33,15 +36,20 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.ApplicationContext;
 
 import java.security.Principal;
+import java.util.HashMap;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
  * The admin MCP tools that change something or return recorded content ask a
  * caller the container authenticated for {@code atmosphere.admin.required-role},
- * as the HTTP writes and gated reads do. Each call goes through the MCP
+ * as the HTTP writes and gated reads do, and one whose token the HTTP admin does
+ * not accept. Each call goes through the MCP
  * protocol handler, which has the request the role is read from.
  */
 class AdminMcpRequiredRoleTest {
@@ -56,13 +64,38 @@ class AdminMcpRequiredRoleTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"atmosphere_audit_log", "atmosphere_query_journal", "atmosphere_list_tasks"})
-    void recordedContentIsReadWithTheRoleOrAToken(String tool) {
-        runner.run(context -> {
+    void recordedContentIsReadWithTheRoleOrATokenOfTheValidatorBean(String tool) {
+        runner.withBean(TokenValidator.class, UserTokens::new).run(context -> {
             assertThat(call(context, tool, signedIn("alice", false)))
                     .contains(LACKS_ROLE).doesNotContain("recorded content");
             assertThat(call(context, tool, signedIn("alice", true))).contains("recorded content");
             assertThat(call(context, tool, withToken("operator"))).contains("recorded content");
             assertThat(call(context, tool, mock(AtmosphereRequest.class))).contains("unauthorized");
+        });
+    }
+
+    /** The HTTP admin validates tokens with the bean only: it accepts none here. */
+    @ParameterizedTest
+    @ValueSource(strings = {"atmosphere_audit_log", "atmosphere_query_journal", "atmosphere_list_tasks"})
+    void withoutAValidatorBeanATokenDoesNotStandInForTheRole(String tool) {
+        runner.run(context -> {
+            assertThat(call(context, tool, withToken("bob")))
+                    .contains(LACKS_ROLE).doesNotContain("recorded content");
+            assertThat(call(context, tool, withBearerToken("bob", UserTokens.class)))
+                    .contains(LACKS_ROLE).doesNotContain("recorded content");
+        });
+        runner.withPropertyValues("atmosphere.admin.required-role=").run(context ->
+                assertThat(call(context, tool, withBearerToken("bob", UserTokens.class)))
+                        .contains("recorded content"));
+    }
+
+    @Test
+    void aBearerTokenStandsInForTheRoleWhenItsValidatorIsTheBeans() {
+        runner.withBean(TokenValidator.class, OperatorTokens::new).run(context -> {
+            assertThat(call(context, "atmosphere_audit_log", withBearerToken("bob", UserTokens.class)))
+                    .contains(LACKS_ROLE).doesNotContain("recorded content");
+            assertThat(call(context, "atmosphere_audit_log", withBearerToken("operator", OperatorTokens.class)))
+                    .contains("recorded content");
         });
     }
 
@@ -100,6 +133,18 @@ class AdminMcpRequiredRoleTest {
         });
     }
 
+    @Test
+    void aWriteToolIsRunForATokenOfTheValidatorBeanOnly() {
+        var arguments = "\"broadcasterId\":\"/chat\"";
+        writeTools().run(context -> assertThat(call(context, "atmosphere_destroy_broadcaster",
+                withBearerToken("bob", UserTokens.class), arguments)).contains(LACKS_ROLE));
+        writeTools().withBean(TokenValidator.class, UserTokens::new)
+                .withBean(ControlAuthorizer.class, () -> ControlAuthorizer.REQUIRE_PRINCIPAL).run(context ->
+                assertThat(call(context, "atmosphere_destroy_broadcaster",
+                        withBearerToken("bob", UserTokens.class), arguments))
+                        .doesNotContain(LACKS_ROLE).contains("success"));
+    }
+
     private ApplicationContextRunner writeTools() {
         return runner.withInitializer(context -> context.addBeanFactoryPostProcessor(factory ->
                 factory.addBeanPostProcessor(new org.springframework.beans.factory.config.BeanPostProcessor() {
@@ -126,6 +171,36 @@ class AdminMcpRequiredRoleTest {
         Principal principal = () -> name;
         when(request.getAttribute(FrameworkConfig.AUTH_PRINCIPAL)).thenReturn(principal);
         return request;
+    }
+
+    /** A request whose bearer token the MCP endpoint validated with the class its init-param names. */
+    private static AtmosphereRequest withBearerToken(String name, Class<? extends TokenValidator> validator) {
+        var request = mock(AtmosphereRequest.class);
+        var attributes = new HashMap<String, Object>();
+        doAnswer(set -> attributes.put(set.getArgument(0), set.getArgument(1)))
+                .when(request).setAttribute(anyString(), any());
+        when(request.getHeader("Authorization")).thenReturn("Bearer " + name);
+        var config = mock(AtmosphereConfig.class);
+        when(config.getInitParameter(ApplicationConfig.AUTH_TOKEN_VALIDATOR)).thenReturn(validator.getName());
+        assertThat(McpAuthorization.from(config).authenticate(request)).isTrue();
+        attributes.forEach((key, value) -> when(request.getAttribute(key)).thenReturn(value));
+        return request;
+    }
+
+    /** Accepts every token, as the caller of that name. */
+    public static class UserTokens implements TokenValidator {
+        @Override
+        public Result validate(String token) {
+            return new Valid(token);
+        }
+    }
+
+    /** Another validator, which accepts one token. */
+    public static class OperatorTokens implements TokenValidator {
+        @Override
+        public Result validate(String token) {
+            return "operator".equals(token) ? new Valid(token) : new Invalid("unknown token");
+        }
     }
 
     private static String call(ApplicationContext context, String tool, AtmosphereRequest request) {
