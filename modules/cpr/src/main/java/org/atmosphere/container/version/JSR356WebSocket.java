@@ -244,13 +244,17 @@ public class JSR356WebSocket extends WebSocket {
 
         @Override
         public void onResult(SendResult result) {
-            semaphore.release();
-            if (!result.isOK() || result.getException() != null) {
-                logger.trace("WebSocket {} failed to write {}", r, message);
-                if (r != null) {
-                    Broadcaster b = r.getBroadcaster();
-                    b.getBroadcasterConfig().getBroadcasterCache().addToCache(b.getID(), r.uuid(), new BroadcastMessage(message));
+            try {
+                if (!result.isOK() || result.getException() != null) {
+                    logger.trace("WebSocket {} failed to write {}", r, message);
+                    if (r != null) {
+                        Broadcaster b = r.getBroadcaster();
+                        b.getBroadcasterConfig().getBroadcasterCache().addToCache(b.getID(), r.uuid(), new BroadcastMessage(message));
+                    }
                 }
+            } finally {
+                // After the message is cached: the next write may fail too, and is cached behind it.
+                semaphore.release();
             }
         }
     }
