@@ -247,7 +247,8 @@
       const saved = await r.json();
       setStatus('Saved v' + saved.version, 'success');
       await refresh();
-      select(saved);
+      // The answer has no graph, description or creation: they are those just sent.
+      select({...manifest, ...saved});
     } catch (e) {
       setStatus('Save failed: ' + e.message, 'error');
     }

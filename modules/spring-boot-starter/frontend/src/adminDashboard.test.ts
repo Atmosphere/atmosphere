@@ -27,7 +27,7 @@ const DASHBOARDS: Array<[string, string]> = [
 ]
 
 type Route = { status: number; body: unknown }
-type RouteSource = Route | (() => Route)
+type RouteSource = Route | ((init?: RequestInit) => Route)
 
 interface Dashboard {
   win: Window
@@ -55,11 +55,11 @@ function boot(html: string, routes: Record<string, RouteSource>): Dashboard {
   document.body.appendChild(iframe)
   const win = iframe.contentWindow as Window & typeof globalThis
   const sockets: FakeSocket[] = []
-  win.fetch = vi.fn(async (input: RequestInfo | URL) => {
+  win.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input).replace('/api/admin', '')
     const match = Object.keys(routes).find((prefix) => path.startsWith(prefix))
     const source = match ? routes[match] : { status: 200, body: [] }
-    const route = typeof source === 'function' ? source() : source
+    const route = typeof source === 'function' ? source(init) : source
     return new Response(JSON.stringify(route.body), { status: route.status })
   }) as typeof fetch
   win.WebSocket = class extends FakeSocket {
@@ -302,6 +302,49 @@ describe.each(WORKFLOW_PAGES)('workflow page (%s)', (_host, html) => {
     await (d.win as unknown as { refresh: () => Promise<void> }).refresh()
     expect(list(d)).not.toContain('Escalation')
     expect(list(d)).toContain('Access denied (HTTP 401)')
+  })
+
+  /**
+   * The answer to a save names the workflow and its version, not its graph: the
+   * editor showed {} for the workflow just saved, and saving again emptied it.
+   */
+  it.each([200, 401])('keeps the graph in the editor after a save, for the next one (list: %i)', async (code) => {
+    const nodes = [
+      { id: 'triage', type: 'agent', label: 'Triage', config: { agent: 'triage' } },
+      { id: 'reply', type: 'agent', label: 'Reply', config: { agent: 'reply' } },
+    ]
+    const edges = [{ from: 'triage', to: 'reply' }]
+    const posted: Array<Record<string, unknown>> = []
+    const d = boot(html, {
+      '/workflow/plans': { status: 200, body: [] },
+      '/workflow': (init) => {
+        if (init?.method !== 'POST') return { status: code, body: code === 200 ? posted.slice(-1) : { error: 'Refused' } }
+        const manifest = JSON.parse(String(init.body))
+        posted.push(manifest)
+        const { id, name, version, updatedAt } = manifest
+        return { status: 200, body: { id, name, version, updatedAt } }
+      },
+    })
+    await settle()
+    const field = (id: string) => d.doc.getElementById(id) as HTMLInputElement
+    const save = async () => {
+      field('save-btn').click()
+      await settle()
+    }
+
+    createButton(d).click()
+    field('wf-id').value = 'support'
+    field('wf-name').value = 'Support'
+    field('wf-description').value = 'Triage, then reply'
+    field('wf-manifest').value = JSON.stringify({ nodes, edges })
+    await save()
+    expect(JSON.parse(field('wf-manifest').value)).toEqual({ nodes, edges })
+    expect(field('wf-description').value).toBe('Triage, then reply')
+
+    await save()
+    expect(posted).toHaveLength(2)
+    expect(posted[1]).toMatchObject({ version: 2, nodes, edges, description: 'Triage, then reply' })
+    expect(posted[1].createdAt).toBe(posted[0].createdAt)
   })
 })
 
