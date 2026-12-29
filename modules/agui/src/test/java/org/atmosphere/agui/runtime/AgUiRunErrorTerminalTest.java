@@ -189,7 +189,7 @@ class AgUiRunErrorTerminalTest {
             session.emit(new AiEvent.ToolResult("weather", "22C"));
             session.complete();
             return null;
-        }).when(pipeline).execute(anyString(), anyString(), any(StreamingSession.class));
+        }).when(pipeline).execute(any(org.atmosphere.ai.PipelineCaller.class), anyString(), any(StreamingSession.class), any());
         var f = fixture(kind, pipeline);
 
         f.session().stream("weather?");
@@ -198,7 +198,7 @@ class AgUiRunErrorTerminalTest {
                         "TOOL_CALL_ARGS", "TOOL_CALL_RESULT", "TOOL_CALL_END", "TEXT_MESSAGE_END",
                         "RUN_FINISHED"), f.types(),
                 "both session types stream a prompt onto the AG-UI wire the same way");
-        org.mockito.Mockito.verify(pipeline).execute("t1", "weather?", f.session());
+        org.mockito.Mockito.verify(pipeline).execute(new org.atmosphere.ai.PipelineCaller("agui:t1", null, "t1"), "weather?", f.session(), java.util.Map.of());
         assertEquals(List.of("complete"), f.delegateCalls(), "the prompt did not bypass the AG-UI session");
     }
 
@@ -267,7 +267,7 @@ class AgUiRunErrorTerminalTest {
             session.emit(new AiEvent.Error("model failed", "model", false));
             session.complete();
             return null;
-        }).when(pipeline).execute(anyString(), anyString(), any(StreamingSession.class));
+        }).when(pipeline).execute(any(org.atmosphere.ai.PipelineCaller.class), anyString(), any(StreamingSession.class), any());
 
         assertEquals(List.of("RUN_STARTED", "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "RUN_ERROR"),
                 types(run(Streams.class, pipeline)),

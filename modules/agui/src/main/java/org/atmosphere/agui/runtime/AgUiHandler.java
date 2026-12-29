@@ -52,6 +52,9 @@ import java.util.concurrent.locks.ReentrantLock;
 public final class AgUiHandler implements AtmosphereHandler {
 
     private static final Logger logger = LoggerFactory.getLogger(AgUiHandler.class);
+
+    /** What the key of an AG-UI thread's conversation starts with, before its thread id. */
+    static final String CONVERSATION_PREFIX = "agui:";
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     /**
@@ -546,11 +549,12 @@ public final class AgUiHandler implements AtmosphereHandler {
             session.error(new IllegalStateException("No approval of this id is waiting in this thread"));
             return;
         }
-        if (metadata == null || metadata.isEmpty()) {
-            pipeline.execute(runContext.threadId(), message, session);
-        } else {
-            pipeline.execute(runContext.threadId(), message, session, metadata);
-        }
+        // The thread id is the client's. As it is, it could be the tracking id
+        // another client's conversation is kept under in the same memory; no
+        // tracking id contains a colon.
+        pipeline.execute(new org.atmosphere.ai.PipelineCaller(
+                        CONVERSATION_PREFIX + runContext.threadId(), null, runContext.threadId()),
+                message, session, metadata == null ? java.util.Map.of() : metadata);
     }
 
     /**
