@@ -259,6 +259,11 @@ started and served its tools; that has been checked on one Mac only.
 | `AtmosphereFramework` | The framework instance | Nothing |
 | `McpInputContext` | Accumulated input from prior elicitation rounds (empty on the first call) | Nothing |
 
+The `topic` comes from the MCP client. One under `/__atmosphere/`, the prefix of the broadcasters the
+framework keeps for itself, is refused as invalid params (`-32602`) and the tool does not run. A tool that
+looks a broadcaster up itself, through an injected `BroadcasterFactory`, makes its own check
+(`InternalChannels.isInternal(id)`).
+
 ### Example: Push Messages to Browser Clients
 
 ```java

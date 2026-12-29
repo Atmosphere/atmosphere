@@ -23,6 +23,7 @@ import org.atmosphere.cpr.AtmosphereFramework;
 import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.Broadcaster;
 import org.atmosphere.cpr.BroadcasterFactory;
+import org.atmosphere.cpr.InternalChannels;
 import org.atmosphere.cpr.FrameworkConfig;
 import org.atmosphere.mcp.protocol.JsonRpc;
 import org.atmosphere.mcp.protocol.Mcp2026;
@@ -1690,7 +1691,7 @@ public final class McpProtocolHandler {
                 throw new IllegalArgumentException(
                         "Broadcaster injection requires a 'topic' @McpParam argument");
             }
-            return config.getBroadcasterFactory().lookup(topic, true);
+            return clientTopic(topic);
         }
         // StreamingSession — create a BroadcasterStreamingSession wrapping the topic's Broadcaster
         try {
@@ -1700,7 +1701,7 @@ public final class McpProtocolHandler {
                     throw new IllegalArgumentException(
                             "StreamingSession injection requires a 'topic' @McpParam argument");
                 }
-                var broadcaster = config.getBroadcasterFactory().lookup(topic, true);
+                var broadcaster = clientTopic(topic);
                 // Use StreamingSessions.start(Broadcaster) via reflection to avoid hard compile dependency
                 var factoryClass = Class.forName("org.atmosphere.ai.StreamingSessions");
                 var startMethod = factoryClass.getMethod("start", Broadcaster.class);
@@ -1708,10 +1709,24 @@ public final class McpProtocolHandler {
             }
         } catch (ClassNotFoundException ex) {
             logger.trace("atmosphere-ai not on classpath — fall through", ex);
+        } catch (IllegalArgumentException e) {
+            // The client's topic, answered as invalid parameters like the Broadcaster's above.
+            throw e;
         } catch (Exception e) {
             throw new IllegalStateException("Failed to create StreamingSession for topic " + topic, e);
         }
         throw new IllegalArgumentException("Unsupported injectable type: " + type.getName());
+    }
+
+    /**
+     * The broadcaster of the topic a client named. The channels the framework
+     * keeps for itself ({@link InternalChannels}) are not topics of a client.
+     */
+    private Broadcaster clientTopic(String topic) {
+        if (InternalChannels.isInternal(topic)) {
+            throw new IllegalArgumentException("Topic is reserved: " + topic);
+        }
+        return config.getBroadcasterFactory().lookup(topic, true);
     }
 
     /**

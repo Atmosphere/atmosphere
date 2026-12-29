@@ -66,6 +66,15 @@ public class McpToolInjectionTest {
             return "sent to " + topic;
         }
 
+        @McpTool(name = "stream_to_topic", description = "Stream to a topic")
+        public String streamToTopic(
+                @McpParam(name = "message", description = "The message") String message,
+                @McpParam(name = "topic", description = "The topic") String topic,
+                org.atmosphere.ai.StreamingSession session) {
+            session.send(message);
+            return "streamed to " + topic;
+        }
+
         @McpTool(name = "with_config", description = "Tool with config injection")
         public String withConfig(
                 @McpParam(name = "key", description = "Config key") String key,
@@ -257,5 +266,26 @@ public class McpToolInjectionTest {
         assertNotNull(capturedBroadcaster);
         assertSame(mockConfig, capturedConfig);
         verify(mockBroadcasterFactory).lookup("/stream", true);
+    }
+
+    // ── Internal channels ────────────────────────────────────────────────
+
+    /** The topic comes from the client: it must not name one of the framework's internal channels. */
+    @Test
+    public void testInternalChannelIsNotInjected() throws Exception {
+        for (var tool : java.util.List.of("broadcast_message", "stream_to_topic")) {
+            var request = """
+                    {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                        "name":"%s",
+                        "arguments":{"message":"forged","topic":"/__atmosphere/approvals"}
+                    }}""".formatted(tool);
+
+            var node = mapper.readTree(handler.handleMessage(resource, request));
+
+            assertNotNull(node.get("error"), () -> tool + ": " + node);
+            assertEquals(-32602, node.get("error").get("code").asInt(), tool);
+        }
+        assertNull(capturedBroadcaster, "the tool must not run");
+        verify(mockBroadcasterFactory, never()).lookup(any(), anyBoolean());
     }
 }
