@@ -3,9 +3,14 @@
 This guide covers upgrading from Atmosphere 2.x or 3.x to Atmosphere 4.0. It is
 organized by topic so you can jump to the sections relevant to your application.
 
+Already on 4.0? Go to
+[Upgrading from an earlier 4.0 release](#upgrading-from-an-earlier-40-release).
+
 ---
 
 ## Table of Contents
+
+- [Upgrading from an earlier 4.0 release](#upgrading-from-an-earlier-40-release)
 
 1. [Prerequisites](#1-prerequisites)
 2. [Dependency Changes](#2-dependency-changes)
@@ -17,6 +22,167 @@ organized by topic so you can jump to the sections relevant to your application.
 8. [New Features in 4.0](#8-new-features-in-40)
 9. [Testing](#9-testing)
 10. [Troubleshooting](#10-troubleshooting)
+
+---
+
+## Upgrading from an earlier 4.0 release
+
+### To 4.0.84, from 4.0.83
+
+Most applications upgrade by changing the version. The items under
+[Check these first](#check-these-first) can stop a request, a build or a stored
+history that worked on 4.0.83. The tables after it list the other changes.
+"Spring Boot" without a number means both starters, and "Quarkus" both extension
+lines.
+
+#### Check these first
+
+**Connections and identity**
+
+- **One user per tracking id.** While a connection authenticated as a user is
+  live, a request that names its `X-Atmosphere-tracking-id` must be authenticated
+  as the same user. Any other one, an unauthenticated one included, is answered
+  403, or its WebSocket is closed. Send the same credentials on every request of
+  a connection, its POSTs and close message included, and take a new id when the
+  user changes. The user is the container's principal or
+  `FrameworkConfig.AUTH_PRINCIPAL`; an interceptor of yours that sets that attribute
+  needs the `FIRST_BEFORE_DEFAULT` priority to be seen by this check.
+- **One AI endpoint per tracking id.** An id in use at one AI endpoint is answered
+  403, or its WebSocket is closed, at another AI endpoint of the application, even
+  for the same user. Give each connection its own id.
+- **`org.atmosphere.auth.disconnectOnFailure=false`.** An HTTP request with no
+  token, or whose token is rejected, is now answered 401 and never suspended. A WebSocket stays open but
+  receives no broadcast.
+- **`/__atmosphere/` is reserved.** Endpoint paths and broadcaster ids that start
+  with it belong to the framework: an HTTP request for one is answered
+  404, and a WebSocket opened on one is not served. Rename yours.
+
+**Admin API**
+
+- **More reads need an authenticated caller by default** (401 otherwise): tasks on
+  all hosts; on Spring Boot 4 and Quarkus also the journal tree, agent rules, facts
+  and conversations, and workflow definitions and approvals; on Spring Boot 4 also
+  eval runs and dataset. `atmosphere.admin.content-read-auth-required=false`
+  reopens every read of recorded content.
+- **Spring Boot 3 admin writes need an authenticated caller**, then
+  `atmosphere.admin.required-role` if set, then the consent of the
+  `ControlAuthorizer`, as on Spring Boot 4. `atmosphere.admin.http-write-enabled=true`
+  alone is no longer enough.
+- **Admin MCP tools on Spring Boot.** `atmosphere_audit_log`,
+  `atmosphere_query_journal` and `atmosphere_list_tasks` need an authenticated
+  caller. A `ControlAuthorizer` bean of yours decides instead: it is asked for
+  `read_audit_log`, `query_journal` and `list_tasks`, with a null principal for an
+  anonymous caller. `atmosphere.admin.required-role` now applies to these three and to
+  the write tools, and `atmosphere.admin.require-principal=false` denies the write
+  tools unless you have a `ControlAuthorizer` bean.
+
+**AI conversations and approvals**
+
+- **Stored conversations have an owner.** At an AI endpoint with a persistent store
+  (SQLite, Redis or a `ConversationPersistence` of yours), a conversation goes on only
+  with the identity it was stored for.
+  An authenticated user who reconnects to a conversation stored by 4.0.83 **starts
+  with an empty history, once, and the old one is deleted**: export what you must
+  keep before the upgrade. Another identity is answered 403. While the store cannot be
+  read, a new connection is answered 503, the owner's included. A WebSocket is closed
+  instead. Not affected: the default in-memory memory, conversations over channels,
+  A2A and in-process agents, and an `AiConversationMemory` of yours until it
+  implements `storesOwners()`.
+- **AG-UI threads restart once.** Their conversation, plan and files are kept under
+  `agui.<threadId>` instead of `<threadId>`. The old entries stay under the old key;
+  copy them to the new one to keep them.
+- **Approvals are answered where they were asked**: the same A2A `contextId`, AG-UI
+  `threadId`, channel conversation or in-process conversation. Over A2A and
+  AG-UI, and for an in-process agent with a `@Prompt` method, an answer nothing waits
+  for is an error, and is no longer sent to the model.
+- **Gated tools called directly.** This concerns headless agents, and an
+  `McpRegistry` or `A2aRegistry` you scan yourself. An `@McpTool` or
+  `@AgentSkillHandler` method that also carries `@RequiresApproval` or `@Authorize`
+  stays listed, but calls to it are refused; a startup warning names it. Move the
+  work to an `@AiTool` that an agent's model calls, where an approval can be asked.
+  Called over MCP, an `@AiTool` with `@RequiresApproval` is refused too, and one with
+  `@Authorize` runs only for a request that carries the role or permission. A method
+  that is both `@AiTool` and `@McpTool` under one name is called as the `@AiTool`,
+  with the argument names of `@Param`.
+- **Verified plans go through the tool gates.** A `PlanAndVerify` plan is refused a
+  tool that carries `@Authorize`, and one that carries `@RequiresApproval` unless a
+  `GatedToolDispatcher` obtained the approval. The tool time limit (120 seconds by
+  default) applies too.
+
+**Clusters and dependencies**
+
+- **Rolling upgrades.** With `atmosphere.ai.approval.cluster-relay=true`, 4.0.83 and
+  4.0.84 nodes do not relay tool approvals to each other. Use sticky sessions, or
+  upgrade the nodes together. They also check stored conversations, key AG-UI
+  threads and publish admin events differently: keep a client on nodes of one
+  version during the upgrade.
+- **Relayed approvals** are taken only from the user who owns the run. A run with no
+  authenticated user is answered only from a connection its turn is registered on.
+- **Kafka clients 4.4.0** (was 3.9.2) in `atmosphere-kafka` and
+  `atmosphere-ai-audit-kafka`, unless your platform's BOM manages another version.
+  Kafka documents 2.1 as the oldest broker a 4.x client supports.
+
+**Java API**
+
+| 4.0.83 | 4.0.84 |
+|--------|--------|
+| `AiStreamingSession.tryResolveAnySession(String)` | removed; `tryResolveRelayedApproval(AtmosphereConfig, String, HumanInputs.Answerer)` |
+| `ClusterApprovalRelay.forApplication(AtmosphereConfig, Predicate<String>)` | `forApplication(AtmosphereConfig)` |
+| `ClusterApprovalRelay.publish(String)` | `publish(String, HumanInputs.Answerer)` |
+| `AtmosphereAdminEndpoint(AtmosphereAdmin, boolean)` (Spring Boot 3) | `(AtmosphereAdmin, Environment)`; its write methods take the `HttpServletRequest` first |
+| `new ToolDefinition(...)` with nine arguments, to copy a tool | pass `tool.authorization()` as the tenth, or the copy loses its `@Authorize` requirement |
+
+Record patterns on `ToolDefinition`, `PipelineCaller` and `EffectRecord.PromptSeed`
+need the new last component.
+
+#### Transport and core
+
+| Change | What to do |
+|--------|------------|
+| A WebSocket refused at the path of a `WebSocketHandler` is closed, and the handler does not get `onOpen` | Observe refusals in the interceptor that makes them |
+| A refused connection ends under a uuid of the server's, not the id the client sent | Read the `X-Atmosphere-tracking-id` header to correlate it |
+| `BroadcastOnPostAtmosphereInterceptor` does not broadcast a message that `AuthInterceptor` rejected or `RateLimitingInterceptor` dropped | In a `postInspect` of yours that uses the body, skip requests with the `FrameworkConfig.REJECTED_REQUEST` attribute |
+| `isUserInRole` can be true on a WebSocket: for roles registered with `AtmosphereConfig.handshakeRoles()`, and, with `quarkus.atmosphere.container=vertx`, for any role the caller has, on HTTP requests too. On a WebSocket the answer is the handshake's | Register the roles you check; review code that relied on `false` |
+| Query parameters `X-Atmosphere-Transport`, `Connection` and `Upgrade` are ignored on a WebSocket | Drop them from hand-written clients |
+| A durable session is kept without its token only for the same user | Send the token, or the same credentials |
+| `atmosphere.connections.active` and `.total` count each connection once, not once per broadcaster it joined | Review alert thresholds |
+| After a failed WebSocket write, the message is cached as it was before the interceptors framed it, as text on a text WebSocket | Remove workarounds for messages framed twice |
+| New default method `BroadcasterCache.forget(broadcasterId, uuid)` | Override it in a cache of yours that keeps messages by uuid |
+| `atmosphere.js` 5.0.56 sends the connection's headers and token on its close message as HTTP headers where its requests do, instead of query parameters; the React Native `EventSource` stops after `close()` or HTTP 204 | Upgrade the client with the server when a header authenticates its requests |
+
+#### AI, agents and MCP
+
+| Change | What to do |
+|--------|------------|
+| The tracking id of an authenticated user whose client went silent without disconnecting (a long-polling client that stops polling) is released after 10 minutes, checked every minute. Its conversation is deleted then, from a persistent store too | Raise `atmosphere.ai.tracking-id.idle` (for example `1h`) if such clients pause longer |
+| A prompt sent under the live connection of another authenticated user is answered 403, not 503. It is still 503 when users are known only by `ai.userId` | Do not retry it: use your own connection's id |
+| Broadcaster messages cached for a tracking id at an AI endpoint are replayed to the same identity only | None with the built-in caches |
+| The conversation store holds an extra `atmosphere.owner/<id>` entry per owned conversation | Allow for it in scripts that read the store |
+| New default methods: `ConversationPersistence.loadOrFail`; `storesOwners`, `stored`, `getHistory` and `addMessage` with an owner on `AiConversationMemory` | Implement them in a store or memory of yours that outlives the process |
+| MCP tools that read the caller's name receive the token's principal name | Check the names your authorizer accepts |
+| Anthropic runtime: tool calls see the session's policies, permission mode and roles; the native memory tool goes through the same gates, as `memory` | Check that they allow the tools the agent needs |
+| CrewAI runtime: a tool called back by the sidecar follows the turn's `ToolApprovalPolicy` | Check the policy you set |
+| Approval ids are 36 characters long (were 16) | Widen columns or patterns that store or match them |
+| A blank `ai.userId` counts as anonymous for `HumanDesk` | Set a real id, or none |
+
+#### Admin and Console
+
+| Change | Where | What to do |
+|--------|-------|------------|
+| With `atmosphere.admin.http-read-auth-required=true`, `/atmosphere/admin/events` refuses callers the HTTP reads refuse: 401 or 403, or a WebSocket closed with code 1000. It stays open by default | All | Send the token in the header or the `X-Atmosphere-Auth` query parameter |
+| Admin events are sent on the broadcaster `/__atmosphere/admin/events`; the URL is unchanged | All | Use `AdminEventHandler.CHANNEL` in code, and allow the new Redis channel or Kafka topic |
+| A caller signed in through the container is served gated reads, where 4.0.83 answered 401 | Spring Boot | Set `atmosphere.admin.required-role` if ordinary users sign in the same way |
+| `atmosphere.admin.required-role` applies to gated reads, not only writes | All | Give the role to accounts that read the admin API |
+| `/api/admin/checkpoints` follows `atmosphere.admin.http-read-auth-required` | Quarkus | Send credentials |
+| A valid admin token exempts its caller from the required role on writes, also when the container authenticated the request | Quarkus | None |
+| New audit actions; refused calls with no principal are kept apart, 50 with the default log size | All | Accept the new names |
+| The Console page is served with a Content-Security-Policy and `X-Frame-Options: DENY` | Spring Boot 3 | Open it as a top-level page. A bean of yours named `atmosphereConsoleFilter` replaces the filter that serves the Console, files included |
+| The Console is served without `atmosphere-ai` too | Spring Boot 3 | None |
+| Console files answer 404 under another spelling of their path (on Quarkus, only with a slash after the file name) | Spring Boot, Quarkus | Link to `/atmosphere/console/` |
+
+An application that serves the Console bundle as static files can map the new
+`org.atmosphere.util.ConsoleHeadersFilter` to `/atmosphere/console/*` to send a
+Content-Security-Policy (the one Quarkus sends) and `X-Frame-Options: DENY`.
 
 ---
 
