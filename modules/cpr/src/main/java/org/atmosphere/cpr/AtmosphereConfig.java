@@ -48,6 +48,7 @@ public class AtmosphereConfig {
     private boolean throwExceptionOnCloned;
     private AtmosphereFramework framework;
     private final Map<String, Object> properties = new ConcurrentHashMap<>();
+    private final HandshakeRoles handshakeRoles = new HandshakeRoles();
     // Copy-on-write: a hook may be registered from a request thread while
     // destroy() iterates the hooks, which must not break that loop.
     protected List<ShutdownHook> shutdownHooks = new CopyOnWriteArrayList<>();
@@ -203,6 +204,17 @@ public class AtmosphereConfig {
     }
 
     /**
+     * The roles this application's WebSocket handshakes ask the container for,
+     * so that {@code isUserInRole} can answer on a WebSocket.
+     *
+     * @return this application's {@link HandshakeRoles}
+     * @since 4.0.84
+     */
+    public HandshakeRoles handshakeRoles() {
+        return handshakeRoles;
+    }
+
+    /**
      * Invoke {@link ShutdownHook}s.
      */
     protected void destroy() {
@@ -216,6 +228,7 @@ public class AtmosphereConfig {
         shutdownHooks.clear();
         startUpHook.clear();
         atmosphereHandlerConfig.clear();
+        handshakeRoles.clear();
     }
 
     /**

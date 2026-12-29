@@ -71,7 +71,7 @@ public class VertxContainerTest {
     @RegisterExtension
     static final QuarkusExtensionTest unitTest = new QuarkusExtensionTest()
             .setForcedDependencies(securityDeps())
-            .withApplicationRoot(jar -> jar.addClasses(VertxContainerTest.class, Chat.class, Who.class))
+            .withApplicationRoot(jar -> jar.addClasses(VertxContainerTest.class, Chat.class, Who.class, Role.class))
             .overrideConfigKey("quarkus.atmosphere.container", "vertx")
             .overrideConfigKey("quarkus.atmosphere.packages", "org.atmosphere.quarkus.deployment")
             .overrideConfigKey("quarkus.atmosphere.vertx.max-body-size", "1K")
@@ -80,6 +80,9 @@ public class VertxContainerTest {
             .overrideConfigKey("quarkus.security.users.embedded.enabled", "true")
             .overrideConfigKey("quarkus.security.users.embedded.plain-text", "true")
             .overrideConfigKey("quarkus.security.users.embedded.users.alice", "secret")
+            .overrideConfigKey("quarkus.security.users.embedded.roles.alice", "operator")
+            .overrideConfigKey("quarkus.security.users.embedded.users.bob", "secret")
+            .overrideConfigKey("quarkus.security.users.embedded.roles.bob", "user")
             .overrideConfigKey("quarkus.http.auth.permission.who.paths", "/atmosphere/who")
             .overrideConfigKey("quarkus.http.auth.permission.who.policy", "authenticated");
 
@@ -144,6 +147,28 @@ public class VertxContainerTest {
         public void destroy() {
         }
     }
+
+    /** Answers each request, a WebSocket message included, with whether its caller has the role. */
+    @AtmosphereHandlerService(path = "/atmosphere/role")
+    public static class Role implements AtmosphereHandler {
+        @Override
+        public void onRequest(AtmosphereResource r) throws IOException {
+            var request = r.getRequest();
+            r.getResponse().write(request.getMethod() + " operator=" + request.isUserInRole("operator")
+                    + " other=" + request.isUserInRole("other"));
+        }
+
+        @Override
+        public void onStateChange(AtmosphereResourceEvent event) {
+        }
+
+        @Override
+        public void destroy() {
+        }
+    }
+
+    @TestHTTPResource("/atmosphere/role")
+    URL roleUrl;
 
     @TestHTTPResource("/atmosphere/chat")
     URL chatUrl;
@@ -245,6 +270,46 @@ public class VertxContainerTest {
                 HttpResponse.BodyHandlers.ofString());
         assertEquals(200, res.statusCode());
         assertEquals("alice", res.body());
+    }
+
+    /**
+     * {@code isUserInRole} answered no to everybody here: neither an HTTP
+     * request nor a WebSocket message has a servlet request to ask.
+     */
+    @Test
+    public void callerRolesReachTheAtmosphereRequest() throws Exception {
+        for (var user : new String[] {"alice", "bob", null}) {
+            var expected = " operator=" + "alice".equals(user) + " other=false";
+            var request = HttpRequest.newBuilder(roleUrl.toURI()).GET();
+            var builder = http.newWebSocketBuilder();
+            if (user != null) {
+                var basic = "Basic " + Base64.getEncoder()
+                        .encodeToString((user + ":secret").getBytes(StandardCharsets.UTF_8));
+                request.header("Authorization", basic);
+                builder.header("Authorization", basic);
+            }
+            assertEquals("GET" + expected,
+                    http.send(request.build(), HttpResponse.BodyHandlers.ofString()).body(), user + " over HTTP");
+
+            var received = new LinkedBlockingQueue<String>();
+            var ws = builder.buildAsync(URI.create(roleUrl.toString().replaceFirst("^http", "ws")),
+                    new WebSocket.Listener() {
+                        @Override
+                        public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
+                            received.add(data.toString());
+                            webSocket.request(1);
+                            return null;
+                        }
+                    }).get(10, TimeUnit.SECONDS);
+            ws.sendText("anything", true).get(5, TimeUnit.SECONDS);
+            String frame;
+            do {
+                frame = received.poll(10, TimeUnit.SECONDS);
+            } while (frame != null && !frame.contains("POST"));
+            assertNotNull(frame, "no answer to the message of " + user);
+            assertTrue(frame.contains("POST" + expected), user + " over a WebSocket: " + frame);
+            ws.sendClose(WebSocket.NORMAL_CLOSURE, "done");
+        }
     }
 
     @Test

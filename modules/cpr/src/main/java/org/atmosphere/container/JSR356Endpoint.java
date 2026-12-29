@@ -30,6 +30,7 @@ import org.atmosphere.cpr.AtmosphereRequest;
 import org.atmosphere.cpr.AtmosphereRequestImpl;
 import org.atmosphere.cpr.AtmosphereResourceImpl;
 import org.atmosphere.cpr.AtmosphereResponseImpl;
+import org.atmosphere.cpr.HandshakeRoles;
 import org.atmosphere.util.CookieUtil;
 import org.atmosphere.util.IOUtils;
 import org.atmosphere.websocket.WebSocket;
@@ -72,6 +73,7 @@ public class JSR356Endpoint extends Endpoint {
     private final int webSocketIdleTimeoutMs;
     private HttpSession handshakeSession;
     private Map<String, List<String>> handshakeHeaders;
+    private HandshakeRoles.Granted handshakeRoles = HandshakeRoles.Granted.NONE;
     private final boolean disableDnsLookups;
 
     public JSR356Endpoint(AtmosphereFramework framework, WebSocketProcessor webSocketProcessor) {
@@ -111,7 +113,23 @@ public class JSR356Endpoint extends Endpoint {
         }
     }
 
+    /**
+     * The handshake of this endpoint's connection, with no role of its caller:
+     * {@code isUserInRole} refuses them all on the connection.
+     */
     public JSR356Endpoint handshakeRequest(HandshakeRequest handshakeRequest) {
+        return handshakeRequest(handshakeRequest, HandshakeRoles.Granted.NONE);
+    }
+
+    /**
+     * The handshake of this endpoint's connection.
+     *
+     * @param roles what its caller was granted while it was negotiated: the
+     *              request may refuse to be asked once it is over
+     * @since 4.0.84
+     */
+    public JSR356Endpoint handshakeRequest(HandshakeRequest handshakeRequest, HandshakeRoles.Granted roles) {
+        this.handshakeRoles = roles == null ? HandshakeRoles.Granted.NONE : roles;
         this.handshakeSession = (HttpSession) handshakeRequest.getHttpSession();
         this.handshakeHeaders = new HashMap<>();
         handshakeHeaders.putAll(handshakeRequest.getHeaders());
@@ -248,6 +266,9 @@ public class JSR356Endpoint extends Endpoint {
                 }
             }
 
+            var caller = session.getUserPrincipal();
+            // Roles granted to somebody else than this session's caller count for nothing.
+            var granted = handshakeRoles;
             request = new AtmosphereRequestImpl.Builder()
                     .requestURI(uri.getPath())
                     .requestURL(requestURL)
@@ -258,7 +279,8 @@ public class JSR356Endpoint extends Endpoint {
                     .contextPath(framework.getServletContext().getContextPath())
                     .pathInfo(pathInfo)
                     .destroyable(false)
-                    .userPrincipal(session.getUserPrincipal())
+                    .userPrincipal(caller)
+                    .userInRole(role -> granted.has(caller, role))
                     .remoteInetSocketAddress(() -> (InetSocketAddress) endpointConfig.getUserProperties().get(JAVAX_WEBSOCKET_ENDPOINT_REMOTE_ADDRESS), disableDnsLookups)
                     .localInetSocketAddress(() -> (InetSocketAddress) endpointConfig.getUserProperties().get(JAVAX_WEBSOCKET_ENDPOINT_LOCAL_ADDRESS), disableDnsLookups)
                     .attributes(attributes)

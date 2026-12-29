@@ -63,6 +63,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Predicate;
 
 import static org.atmosphere.cpr.HeaderConfig.X_ATMOSPHERE;
 
@@ -791,7 +792,7 @@ public class AtmosphereRequestImpl extends HttpServletRequestWrapper implements 
 
     @Override
     public boolean isUserInRole(String role) {
-        return b.request.isUserInRole(role);
+        return b.userInRole != null ? role != null && b.userInRole.test(role) : b.request.isUserInRole(role);
     }
 
     @Override
@@ -1060,6 +1061,7 @@ public class AtmosphereRequestImpl extends HttpServletRequestWrapper implements 
         private Set<Cookie> cookies = ConcurrentHashMap.newKeySet();
         private final Set<Locale> locales = ConcurrentHashMap.newKeySet();
         private Principal principal;
+        private Predicate<String> userInRole;
         private String authType;
         private String contextPath = "";
         private String serverName = "";
@@ -1336,6 +1338,20 @@ public class AtmosphereRequestImpl extends HttpServletRequestWrapper implements 
         @Override
         public Builder userPrincipal(Principal userPrincipal) {
             this.principal = userPrincipal;
+            return this;
+        }
+
+        /**
+         * What answers {@link HttpServletRequest#isUserInRole} for a request
+         * with no container request behind it, such as one built for a
+         * WebSocket; the request it wraps does when this is not set.
+         *
+         * @param userInRole whether the caller has a role; only of the
+         *                   {@link #userPrincipal} it is given with
+         * @since 4.0.84
+         */
+        public Builder userInRole(Predicate<String> userInRole) {
+            this.userInRole = userInRole;
             return this;
         }
     }

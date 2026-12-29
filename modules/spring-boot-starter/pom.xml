@@ -293,6 +293,21 @@
             <scope>test</scope>
         </dependency>
 
+        <!-- Signs in the callers of AdminMcpWebSocketRoleTest.
+             The two jars, not Boot's starter: its auto-configuration would lock
+             down every other server the tests boot. -->
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-config</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-web</artifactId>
+            <scope>test</scope>
+        </dependency>
+
         <!-- Boot's OpenTelemetry SDK auto-configuration, so the tracing
              auto-configuration is tested against the bean Boot creates. -->
         <dependency>

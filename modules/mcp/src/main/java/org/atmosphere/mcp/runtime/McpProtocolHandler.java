@@ -150,6 +150,18 @@ public final class McpProtocolHandler {
     }
 
     /**
+     * Have the WebSocket handshakes of this endpoint's application ask for the
+     * roles its tools require, for {@link #lacksRole} to find them on a
+     * WebSocket message.
+     *
+     * @return withdraws them, or {@code null} when no application is behind this handler
+     */
+    org.atmosphere.cpr.HandshakeRoles.Registration registerHandshakeRoles() {
+        var roles = config == null ? null : config.handshakeRoles();
+        return roles == null ? null : roles.register(registry::requiredRoles);
+    }
+
+    /**
      * The OAuth resource-server authorization glue (RFC 9728), resolved from
      * config. Disabled unless configured — see {@link McpAuthorization}.
      */
@@ -899,8 +911,10 @@ public final class McpProtocolHandler {
      * Whether the caller of {@code request} is asked for {@code role} and the
      * container does not give it. Asked are a caller the container
      * authenticated, and one an Atmosphere token authenticated when
-     * {@code gated} does not exempt it. A WebSocket frame has no container
-     * request behind it, so the role of its caller cannot be confirmed: it
+     * {@code gated} does not exempt it. A WebSocket message is answered from
+     * the roles its caller had at the handshake
+     * ({@link org.atmosphere.cpr.HandshakeRoles}); a role that was not required
+     * then, or a transport that keeps none, cannot be confirmed: the caller
      * lacks it.
      */
     private static boolean lacksRole(org.atmosphere.cpr.AtmosphereRequest request,

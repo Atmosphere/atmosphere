@@ -25,6 +25,7 @@ import jakarta.websocket.server.ServerEndpointConfig;
 import org.atmosphere.cpr.ApplicationConfig;
 import org.atmosphere.cpr.AtmosphereConfig;
 import org.atmosphere.cpr.AtmosphereFramework;
+import org.atmosphere.cpr.HandshakeRoles;
 import org.atmosphere.cpr.WebSocketProcessorFactory;
 import org.atmosphere.util.IOUtils;
 import org.slf4j.Logger;
@@ -107,6 +108,32 @@ public class JSR356AsyncSupport extends Servlet30CometSupport {
         return super.getContainerName() + " and jsr356/WebSocket API";
     }
 
+    /**
+     * A handshake on its way from {@code modifyHandshake} to its endpoint, with
+     * the roles its caller was granted. One object: whatever hands the request
+     * over cannot give an endpoint the roles of another handshake.
+     */
+    private record Handshake(HandshakeRequest request, HandshakeRoles.Granted roles) {
+
+        /**
+         * Ask {@code request} for the roles the application registered. Only
+         * {@code modifyHandshake} may: Tomcat's request throws once it returned.
+         */
+        static Handshake negotiated(AtmosphereFramework framework, HandshakeRequest request) {
+            try {
+                return new Handshake(request, framework.getAtmosphereConfig().handshakeRoles()
+                        .grantedTo(request.getUserPrincipal(), request::isUserInRole));
+            } catch (RuntimeException e) {
+                logger.debug("The container could not say who opens a WebSocket; its roles are refused", e);
+                return new Handshake(request, HandshakeRoles.Granted.NONE);
+            }
+        }
+
+        void handTo(JSR356Endpoint endpoint) {
+            endpoint.handshakeRequest(request, roles);
+        }
+    }
+
     public final static class AtmosphereConfigurator extends ServerEndpointConfig.Configurator {
 
         private final AtmosphereFramework framework;
@@ -114,7 +141,7 @@ public class JSR356AsyncSupport extends Servlet30CometSupport {
          * GlassFish/Jetty call modifyHandshake BEFORE getEndpointInstance() where other jsr356 do the reverse.
          */
         final ThreadLocal<JSR356Endpoint> endPoint = new ThreadLocal<>();
-        final ThreadLocal<HandshakeRequest> hRequest = new ThreadLocal<>();
+        private final ThreadLocal<Handshake> hRequest = new ThreadLocal<>();
 
         private static final AtomicBoolean hasContainerDefaultConfigurator = new AtomicBoolean(Boolean.FALSE);
 
@@ -131,7 +158,7 @@ public class JSR356AsyncSupport extends Servlet30CometSupport {
             if (JSR356Endpoint.class.isAssignableFrom(endpointClass)) {
                 JSR356Endpoint e = new JSR356Endpoint(framework, WebSocketProcessorFactory.getDefault().getWebSocketProcessor(framework));
                 if (hRequest.get() != null) {
-                    e.handshakeRequest(hRequest.get());
+                    hRequest.get().handTo(e);
                     hRequest.remove();
                 } else {
                     endPoint.set(e);
@@ -206,10 +233,11 @@ public class JSR356AsyncSupport extends Servlet30CometSupport {
 
         public void modifyHandshake(ServerEndpointConfig sec, HandshakeRequest request, HandshakeResponse response) {
             // Broken GlassFish, which call modifyHandshake BEFORE getEndpointInstance!
+            var handshake = Handshake.negotiated(framework, request);
             if (endPoint.get() == null) {
-                hRequest.set(request);
+                hRequest.set(handshake);
             } else {
-                endPoint.get().handshakeRequest(request);
+                handshake.handTo(endPoint.get());
                 endPoint.remove();
             }
         }
@@ -246,7 +274,7 @@ public class JSR356AsyncSupport extends Servlet30CometSupport {
          *
          * For the ThreadLocal-based solution see the original JSR356AsyncSupport class from Atmosphere.
          */
-        private final BlockingDeque<HandshakeRequest> requests = new LinkedBlockingDeque<>(1);
+        private final BlockingDeque<Handshake> requests = new LinkedBlockingDeque<>(1);
 
         public QuarkusAtmosphereConfigurator(AtmosphereFramework framework) {
             this.framework = framework;
@@ -256,8 +284,7 @@ public class JSR356AsyncSupport extends Servlet30CometSupport {
         public <T> T getEndpointInstance(Class<T> endpointClass) throws InstantiationException {
             if (JSR356Endpoint.class.isAssignableFrom(endpointClass)) {
                 JSR356Endpoint e = new JSR356Endpoint(framework, WebSocketProcessorFactory.getDefault().getWebSocketProcessor(framework));
-                final HandshakeRequest request = requests.removeFirst();
-                e.handshakeRequest(request);
+                requests.removeFirst().handTo(e);
                 return (T) e;
             } else {
                 return super.getEndpointInstance(endpointClass);
@@ -265,10 +292,11 @@ public class JSR356AsyncSupport extends Servlet30CometSupport {
         }
 
         public void modifyHandshake(ServerEndpointConfig sec, HandshakeRequest request, HandshakeResponse response) {
+            var handshake = Handshake.negotiated(framework, request);
             try {
                 // if there's an ongoing endpoint initialization, delay this call
                 // until the getEndpointInstance() has been called.
-                if (!requests.offer(request, 1, TimeUnit.SECONDS)) {
+                if (!requests.offer(handshake, 1, TimeUnit.SECONDS)) {
                     throw new RuntimeException("Timed out waiting for getEndpointInstance() to be called");
                 }
             } catch (InterruptedException e) {

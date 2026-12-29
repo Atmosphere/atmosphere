@@ -88,6 +88,8 @@ public final class McpHandler implements AtmosphereHandler {
     private final long sessionTtlMs;
     private final int maxSessions;
     private final ScheduledExecutorService cleaner;
+    /** Withdrawn by {@link #destroy()}; {@code null} without an application. */
+    private final org.atmosphere.cpr.HandshakeRoles.Registration handshakeRoles;
 
     public McpHandler(McpProtocolHandler protocolHandler) {
         this(protocolHandler, McpSession.DEFAULT_TTL_MS, DEFAULT_MAX_SESSIONS);
@@ -107,6 +109,7 @@ public final class McpHandler implements AtmosphereHandler {
         });
         this.cleaner.scheduleAtFixedRate(this::evictExpiredSessions,
                 sessionTtlMs, Math.max(sessionTtlMs / 2, 60_000L), TimeUnit.MILLISECONDS);
+        this.handshakeRoles = protocolHandler == null ? null : protocolHandler.registerHandshakeRoles();
     }
 
     /**
@@ -824,6 +827,9 @@ public final class McpHandler implements AtmosphereHandler {
     @Override
     public void destroy() {
         cleaner.shutdownNow();
+        if (handshakeRoles != null) {
+            handshakeRoles.close();
+        }
         // Drain rather than clear() so every session's in-flight
         // server-initiated requests are failed instead of dropped
         // un-completed (Invariant #2).

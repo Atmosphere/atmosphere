@@ -88,13 +88,19 @@ public final class McpRegistry {
      * authenticated may run only with a role. {@code McpProtocolHandler} asks
      * the container for the role ({@code isUserInRole}) while it has the
      * request, and calls {@link #refuse} in place of {@link #execute} when such
-     * a caller lacks it. A caller an Atmosphere token authenticated
-     * ({@code FrameworkConfig.AUTH_PRINCIPAL}) is not asked for one unless
-     * {@link #exemptsTokenCaller} says otherwise. A caller neither of them
-     * authenticated is not asked for one: the handler decides on it.
+     * a caller lacks it. On a WebSocket the container is asked during the
+     * handshake, for the {@linkplain McpRegistry#requiredRoles() roles} the tools
+     * require then, and its answers hold for the connection. A caller an
+     * Atmosphere token authenticated ({@code FrameworkConfig.AUTH_PRINCIPAL}) is
+     * not asked for one unless {@link #exemptsTokenCaller} says otherwise. A
+     * caller neither of them authenticated is not asked for one: the handler
+     * decides on it.
      */
     public interface RoleGatedToolHandler extends IdentityAwareToolHandler {
-        /** The role to ask for, read on each call; {@code null} or blank for none. */
+        /**
+         * The role to ask for, read on each call and at each WebSocket handshake;
+         * {@code null} or blank for none.
+         */
         String requiredRole();
 
         /**
@@ -932,6 +938,25 @@ public final class McpRegistry {
 
     public Map<String, ToolEntry> tools() {
         return Collections.unmodifiableMap(tools);
+    }
+
+    /**
+     * The roles the {@linkplain RoleGatedToolHandler role-gated} tools ask for
+     * now, blank ones left out.
+     *
+     * @since 4.0.84
+     */
+    public Set<String> requiredRoles() {
+        var roles = new java.util.LinkedHashSet<String>();
+        for (var tool : tools.values()) {
+            if (tool.handler() instanceof RoleGatedToolHandler gated) {
+                var role = gated.requiredRole();
+                if (role != null && !role.isBlank()) {
+                    roles.add(role);
+                }
+            }
+        }
+        return roles;
     }
 
     /**

@@ -31,6 +31,10 @@ import org.atmosphere.room.RoomAction;
  * }
  * }</pre>
  *
+ * <p>Over a WebSocket {@code isUserInRole} answers for the roles the handshake
+ * asked the container for: register them with
+ * {@link org.atmosphere.cpr.AtmosphereConfig#handshakeRoles()}.</p>
+ *
  * @since 4.0
  * @see RoomAuth
  */

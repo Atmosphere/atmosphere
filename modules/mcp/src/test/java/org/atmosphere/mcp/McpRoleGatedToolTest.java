@@ -23,6 +23,7 @@ import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.FrameworkConfig;
 import org.atmosphere.mcp.registry.McpRegistry;
 import org.atmosphere.mcp.runtime.McpAuthorization;
+import org.atmosphere.mcp.runtime.McpHandler;
 import org.atmosphere.mcp.runtime.McpProtocolHandler;
 import org.atmosphere.mcp.runtime.McpSession;
 import org.junit.jupiter.api.BeforeEach;
@@ -64,13 +65,14 @@ class McpRoleGatedToolTest {
     private final LinkedBlockingQueue<String> outcomes = new LinkedBlockingQueue<>();
     private String requiredRole = "admin";
     private Predicate<Class<?>> tokenExemption;
+    private McpRegistry registry;
     private McpProtocolHandler handler;
     private AtmosphereRequest request;
     private AtmosphereResource resource;
 
     @BeforeEach
     void setUp() {
-        var registry = new McpRegistry();
+        registry = new McpRegistry();
         registry.registerTool("gated", "Asks for a role", List.of(), new McpRegistry.RoleGatedToolHandler() {
             @Override
             public String requiredRole() {
@@ -103,6 +105,36 @@ class McpRoleGatedToolTest {
         when(request.getAttribute(McpSession.ATTRIBUTE_KEY)).thenReturn(session);
         when(resource.getRequest()).thenReturn(request);
         when(resource.uuid()).thenReturn("role-test");
+    }
+
+    /** A WebSocket's container is asked for the roles during its handshake only: it has to know them then. */
+    @Test
+    void theHandshakesOfItsApplicationAskForTheRoleUntilTheEndpointIsDestroyed() {
+        var framework = new org.atmosphere.cpr.AtmosphereFramework();
+        var tools = new McpRegistry();
+        var endpoint = new McpHandler(new McpProtocolHandler(
+                "test", "1.0", tools, framework.getAtmosphereConfig()));
+        try {
+            assertEquals(List.of(), askedAtAHandshake(framework));
+            // The admin registers its tools after the endpoint was built.
+            tools.registerTool("gated", "Asks for a role", List.of(),
+                    registry.tool("gated").orElseThrow().handler());
+            tools.registerTool("open", "Asks for none", args -> "ok");
+            assertEquals(List.of("admin"), askedAtAHandshake(framework));
+            requiredRole = " ";
+            assertEquals(List.of(), askedAtAHandshake(framework));
+            requiredRole = "operator";
+            assertEquals(List.of("operator"), askedAtAHandshake(framework));
+        } finally {
+            endpoint.destroy();
+        }
+        assertEquals(List.of(), askedAtAHandshake(framework));
+    }
+
+    private static List<String> askedAtAHandshake(org.atmosphere.cpr.AtmosphereFramework framework) {
+        var asked = new java.util.ArrayList<String>();
+        framework.getAtmosphereConfig().handshakeRoles().grantedTo(() -> "alice", asked::add);
+        return asked;
     }
 
     private void signIn() {

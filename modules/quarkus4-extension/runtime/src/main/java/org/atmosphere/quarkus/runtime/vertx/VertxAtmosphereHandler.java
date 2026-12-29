@@ -317,7 +317,8 @@ public final class VertxAtmosphereHandler implements Handler<RoutingContext> {
         }
         if (identity != null && !identity.isAnonymous()) {
             Principal principal = identity.getPrincipal();
-            builder.userPrincipal(principal);
+            // No servlet request answers isUserInRole here, for HTTP or for a WebSocket.
+            builder.userPrincipal(principal).userInRole(identity::hasRole);
         }
         return builder;
     }
