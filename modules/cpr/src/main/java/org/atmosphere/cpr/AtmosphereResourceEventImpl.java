@@ -35,7 +35,7 @@ public class AtmosphereResourceEventImpl implements AtmosphereResourceEvent {
     protected volatile Object message;
     protected volatile AtmosphereResourceImpl resource;
     private final AtomicBoolean isClosedByClient = new AtomicBoolean(false);
-    private final String uuid;
+    private volatile String uuid;
     private final AtomicBoolean isClosedByApplication = new AtomicBoolean(false);
     // The status code of the WebSocket close that ended the resource; -1 when none did.
     private volatile int webSocketCloseCode = -1;
@@ -97,6 +97,11 @@ public class AtmosphereResourceEventImpl implements AtmosphereResourceEvent {
      */
     public String uuid() {
         return uuid;
+    }
+
+    /** Follow the resource this event is of to the uuid it was given. */
+    void uuid(String renewed) {
+        uuid = renewed;
     }
 
     private static DisconnectDispatch disconnectDispatchOf(AtmosphereResourceImpl resource) {

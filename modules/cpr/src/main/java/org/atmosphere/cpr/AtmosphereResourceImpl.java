@@ -150,7 +150,6 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
         this.config = config;
         this.asyncSupport = (AsyncSupport<AtmosphereResourceImpl>) asyncSupport;
         this.atmosphereHandler = atmosphereHandler;
-        this.event = new AtmosphereResourceEventImpl(this);
 
         this.broadcaster = broadcaster;
         uniqueBroadcaster(broadcaster);
@@ -168,6 +167,7 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
             s = null;
         }
         setUUID(s == null ? config.uuidProvider().generateUuid() : s);
+        this.event = new AtmosphereResourceEventImpl(this);
 
         if (config.isSupportSession()) {
             // Keep a reference to an HttpSession in case the associated request get recycled by the underlying container.
@@ -214,6 +214,7 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
         }
         var renewed = config.uuidProvider().generateUuid();
         setUUID(renewed);
+        event.uuid(renewed);
         if (req != null) {
             // What cancel() looks up as the resource a WebSocket frame belongs to.
             req.setAttribute(SUSPENDED_ATMOSPHERE_RESOURCE_UUID, renewed);

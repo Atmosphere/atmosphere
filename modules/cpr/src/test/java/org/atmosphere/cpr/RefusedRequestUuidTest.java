@@ -142,6 +142,16 @@ class RefusedRequestUuidTest {
         assertFalse(socket.closed);
     }
 
+    @Test
+    void theEventOfAResourceNamesItsUuidRenewedOrNot() throws Exception {
+        var resource = (AtmosphereResourceImpl) server.open("/nowhere", Map.of("Connection", "Upgrade")).resource();
+        assertNotEquals(ID, resource.uuid(), "precondition: renewed");
+        assertEquals(resource.uuid(), resource.getAtmosphereResourceEvent().uuid());
+
+        var kept = (AtmosphereResourceImpl) server.open(TrackingIdTestServer.PATH, ALICE).resource();
+        assertEquals(ID, kept.getAtmosphereResourceEvent().uuid());
+    }
+
     /** The query string of a WebSocket does not decide whether its request is an upgrade. */
     @Test
     void theQueryStringLeavesTheConnectionHeaderAlone() {
