@@ -513,7 +513,6 @@ function connectEventStream() {
   const indicator = document.getElementById('status-indicator');
   const feed = document.getElementById('event-feed');
   let ws;
-  let opened = false;
   try {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     ws = new WebSocket(proto + '//' + location.host + '/atmosphere/admin/events');
@@ -522,9 +521,9 @@ function connectEventStream() {
     return;
   }
   ws.onopen = () => {
-    opened = true;
     indicator.textContent = 'Event stream: connected';
-    setMarkup(feed, '');
+    // Events received on an earlier connection stay listed: this one may be refused yet.
+    if (!feed.querySelector('.event-item')) setMarkup(feed, '');
     // The first loadDashboard() ran before this socket existed; count it now
     // rather than on the next 15 s refresh.
     loadDashboard();
@@ -543,7 +542,7 @@ function connectEventStream() {
   };
   ws.onclose = async () => {
     indicator.textContent = 'Event stream: disconnected (reconnecting...)';
-    const status = opened ? null : await overviewStatus();
+    const status = await overviewStatus();
     if (status === 401 || status === 403) {
       showStreamRefused(status);
       return;
@@ -552,9 +551,9 @@ function connectEventStream() {
   };
 }
 
-// The browser does not say why a socket never opened. The server refuses the
-// stream when it refuses this read, whose status says so. Null when no answer
-// came.
+// The browser does not say why a socket closed, and a refused one opens first:
+// the server refuses it once the upgrade is done. It refuses the stream when it
+// refuses this read, whose status says so. Null when no answer came.
 async function overviewStatus() {
   try {
     return (await fetch(API + '/overview', { signal: AbortSignal.timeout(5000) })).status;

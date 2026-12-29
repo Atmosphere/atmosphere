@@ -349,15 +349,20 @@ describe.each(DASHBOARDS)('admin dashboard (%s)', (_host, html) => {
 
   /**
    * A refused stream looks to the browser like a server that is down: the page
-   * said "reconnecting..." and asked again every 3 s, for ever.
+   * said "reconnecting..." and asked again every 3 s, for ever. The server
+   * refuses a WebSocket after its upgrade, so it opens before it closes; a proxy
+   * may refuse the upgrade itself.
    */
-  it.each([401, 403])('says a refused event stream is one, and connects once the reads are served (%i)', async (status) => {
+  it.each([
+    [401, true], [403, true], [401, false], [403, false],
+  ])('says a refused event stream is one, and connects once the reads are served (%i, opened first: %s)', async (status, opens) => {
     vi.useFakeTimers()
     let overview: Route = { status, body: { error: 'Refused' } }
     const d = boot(html, { '/overview': () => overview })
     await vi.advanceTimersByTimeAsync(0)
     expect(d.sockets).toHaveLength(1)
 
+    if (opens) d.sockets[0].onopen?.()
     d.sockets[0].onclose?.()
     await vi.advanceTimersByTimeAsync(0)
     expect(indicator(d)).toBe(`Event stream: access denied (HTTP ${status})`)
@@ -388,10 +393,11 @@ describe.each(DASHBOARDS)('admin dashboard (%s)', (_host, html) => {
     d.sockets[0].onopen?.()
     d.sockets[0].onmessage?.({ data: JSON.stringify({ type: 'BroadcasterCreated', id: '/chat' }) })
 
-    overview = { status: 401, body: { error: 'Refused' } }
     d.sockets[0].onclose?.()
     await vi.advanceTimersByTimeAsync(3000)
     expect(d.sockets).toHaveLength(2)
+    overview = { status: 401, body: { error: 'Refused' } }
+    d.sockets[1].onopen?.()
     d.sockets[1].onclose?.()
     await vi.advanceTimersByTimeAsync(60_000)
     expect(d.sockets).toHaveLength(2)
