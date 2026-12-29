@@ -541,12 +541,28 @@ A tool approval parks on the node that ran the turn. Behind a load balancer the 
 answer can reach another node, which does not hold it. With
 `atmosphere.ai.approval.cluster-relay=true` (env `LLM_APPROVAL_CLUSTER_RELAY`; off by default)
 the application's AI endpoints install `ClusterApprovalRelay` on their first request: an answer a
-node cannot resolve is re-broadcast on the `/__atmosphere/approvals` channel of the application's
-broadcaster factory, and the node that holds the approval resolves it. It needs a cluster
-broadcaster (Redis, Kafka or `ClusterBroadcastFilter`) to leave the node, it is resolved by
-approval id on whichever node holds it (so turn it on only where the cluster bus is trusted), and
-the application's shutdown removes it. Each application in a JVM has its own relay or none. The
-same knob relays the answer to a question a `@Prompt` body asked a human (`/__approval/hin_…`, see
+node cannot resolve is published, with the answerer that node authenticated (principal, connection,
+roles), on the `/__atmosphere/approvals` channel of the application's broadcaster factory, and the
+node that holds the approval resolves it. It needs a cluster broadcaster (Redis, Kafka or
+`ClusterBroadcastFilter`) to leave the node, and the application's shutdown removes it.
+
+The holding node takes the answer only from the run's principal, checked before anything is
+resolved: an answer from anyone else, malformed or not, neither approves nor denies, is logged there
+at WARN, and leaves the approval pending for its owner. An `anonymous` run is never matched by that
+name, only by the connection its turn is registered on, and a run whose principal could not be
+resolved is answered on its own connection only. A tool approval names no reviewer roles, so roles
+grant nothing here. The holding node trusts the answerer the receiving node names, so turn the relay
+on only where the cluster bus is trusted. Each application in a JVM has its own relay or none, and a
+relay resolves its own application's approvals only; applications sharing one cluster bus share the
+channel and compare principals by name, so give applications with separate user bases separate buses.
+
+*Rolling upgrade.* Earlier versions published the bare `/__approval/...` message, which names no
+answerer. It is dropped (one WARN per application), and those versions ignore what newer nodes publish.
+While both run, a tool approval answered on a node of the other version is not recorded and stays
+pending until it is answered on a node that can take it, or expires: use sticky sessions until every
+node is upgraded.
+
+The same knob relays the answer to a question a `@Prompt` body asked a human (`/__approval/hin_…`, see
 *Typed human input*): an answer to no question pending on the node that receives it is published,
 with the answerer that node authenticated (principal, connection, roles), on
 `/__atmosphere/human-inputs` (`ClusterHumanInputRelay`), and the node holding the question takes it
@@ -642,7 +658,7 @@ held, not counted against `max-parked-runs`) until its presence expires or it sh
 down; its question is pending only on that node, which records the answer and
 expires the question at its deadline. Answers sent to an AI endpoint can arrive on any
 node when the cluster relay is enabled (`atmosphere.ai.approval.cluster-relay=true`,
-below) with a cluster broadcaster; otherwise route answers to the parking node (sticky
+see *Approve on any node*) with a cluster broadcaster; otherwise route answers to the parking node (sticky
 sessions): another node answers the client with an error frame (`code` `UNKNOWN`) and
 records nothing. Answers through an `AiPipeline` (A2A, AG-UI, agents, coordinators,
 in-process) are taken on their own node only. A node that parked a run, was taken for
@@ -2848,8 +2864,9 @@ one on a session directly.
   thread's interrupt status. On the pipeline, `approvalRegistry().cancelAllPending()`
   still reads as a denial, as it does for tools.
 - **Why not human escalation through the approval registry?** On
-  `@AiEndpoint` an approval is answered on the requester's own connection, so a
-  "human reply" sent there could be forged by the requester. Escalation
+  `@AiEndpoint` an approval is answered by the requester (on its own connection,
+  or relayed from another node for the same principal), so a "human reply" sent
+  there could be forged by the requester. Escalation
   therefore calls your human-route handler, which owns the hand-off.
 - **Wire signal.** Before any reply: `ai.intent.route` (the route taken),
   `ai.intent.tier` (`ACT` / `CONFIRM` / `ESCALATE`), `ai.intent.choice` (absent

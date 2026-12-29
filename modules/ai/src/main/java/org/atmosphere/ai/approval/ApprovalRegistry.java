@@ -23,6 +23,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -99,6 +100,22 @@ public final class ApprovalRegistry {
     }
 
     /**
+     * The approval id an approval response names: what {@link #resolve(String)}
+     * looks up for it.
+     *
+     * @param message what arrived on the wire
+     * @return the id, or empty when {@code message} is not of the form
+     *         {@code /__approval/<id>/<action>}
+     */
+    public static Optional<String> approvalIdOf(String message) {
+        if (!isApprovalMessage(message)) {
+            return Optional.empty();
+        }
+        var end = message.indexOf('/', APPROVAL_PREFIX.length());
+        return end < 0 ? Optional.empty() : Optional.of(message.substring(APPROVAL_PREFIX.length(), end));
+    }
+
+    /**
      * Outcome of attempting to resolve an incoming message as an approval response.
      * Callers iterating across multiple registries (e.g. fallback routing) must
      * short-circuit only on {@link #RESOLVED} so a stale/unknown ID in one
@@ -150,18 +167,15 @@ public final class ApprovalRegistry {
             return ResolveResult.NOT_APPROVAL_MESSAGE;
         }
 
-        var path = message.substring(APPROVAL_PREFIX.length());
-        var slashIdx = path.indexOf('/');
-        if (slashIdx < 0) {
+        var approvalId = approvalIdOf(message).orElse(null);
+        if (approvalId == null) {
             return ResolveResult.NOT_APPROVAL_MESSAGE;
         }
-
-        var approvalId = path.substring(0, slashIdx);
         // The remainder is "<action>" optionally followed by whitespace and a
         // JSON (or free-form) payload, e.g.
         //   /__approval/<id>/approve {"arguments":{"limit":10}}
         //   /__approval/<id>/respond {"answer":"42"}
-        var rest = path.substring(slashIdx + 1);
+        var rest = message.substring(APPROVAL_PREFIX.length() + approvalId.length() + 1);
         var ws = firstWhitespace(rest);
         var action = (ws < 0 ? rest : rest.substring(0, ws)).trim().toLowerCase();
         var payload = ws < 0 ? "" : rest.substring(ws + 1).trim();

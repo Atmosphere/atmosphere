@@ -15,6 +15,8 @@
  */
 package org.atmosphere.ai.approval;
 
+import org.atmosphere.ai.AiStreamingSession;
+import org.atmosphere.ai.human.HumanInputs;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -35,13 +37,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * such id and was dropped — the run stayed parked until timeout, which is why
  * HITL forced sticky sessions.</p>
  *
- * <p>Two {@link ApprovalRegistry} instances stand in for two nodes. They are
- * joined by a fake cluster bus rather than a live {@code RedisBroadcaster}
- * because what needs pinning is the routing contract — every node attempts the
- * message, the owner completes it, non-owners are side-effect-free — not
- * Redis's own wire, which its module already covers.</p>
+ * <p>The first tests pin what the relay rests on, with two
+ * {@link ApprovalRegistry} instances standing in for two nodes: a registry that
+ * does not hold an id is left as it was, and a duplicate delivery resolves
+ * nothing. The others drive the relay itself. Who may answer is pinned by
+ * {@code ApprovalRoutingTest} and {@code ApprovalRelayEndpointTest}.</p>
  */
 class ClusterApprovalRelayTest {
+
+    private static final HumanInputs.Answerer ALICE =
+            new HumanInputs.Answerer("alice", "conn-b", java.util.Set.of());
 
     /** Node A parks the run; node B receives the human's answer. */
     private final ApprovalRegistry nodeA = new ApprovalRegistry();
@@ -55,8 +60,8 @@ class ClusterApprovalRelayTest {
     }
 
     /**
-     * The fake bus: deliver to every node exactly as the relay's listener does —
-     * try locally, never re-publish.
+     * Offers the message to each node's registry in turn, by id alone: the
+     * relay's listener checks the answerer first.
      */
     private boolean deliverToCluster(String message) {
         return nodeA.resolve(message) == ApprovalRegistry.ResolveResult.RESOLVED
@@ -130,20 +135,48 @@ class ClusterApprovalRelayTest {
     @Test
     void anApplicationHasNoRelayUnlessItTurnsItOn() {
         var bus = new CapturingBroadcaster();
-        assertTrue(ClusterApprovalRelay.forApplication(application(bus, null), message -> true).isEmpty(),
+        assertTrue(ClusterApprovalRelay.forApplication(application(bus, null)).isEmpty(),
                 "the relay must be opt-in so single-node deployments are unchanged");
-        assertTrue(ClusterApprovalRelay.forApplication(application(bus, "false"), message -> true).isEmpty());
+        assertTrue(ClusterApprovalRelay.forApplication(application(bus, "false")).isEmpty());
         assertEquals(0, bus.listeners.size(), "an application that does not turn it on registers nothing");
     }
 
     @Test
     void nonApprovalTrafficIsNeverRelayed() {
         var bus = new CapturingBroadcaster();
-        var relay = ClusterApprovalRelay.forApplication(application(bus, "true"), message -> true).orElseThrow();
-        assertFalse(relay.publish("hello world"),
+        var relay = ClusterApprovalRelay.forApplication(application(bus, "true")).orElseThrow();
+        assertFalse(relay.publish("hello world", ALICE),
                 "ordinary chat traffic must never reach the approval channel");
-        assertFalse(relay.publish(null));
+        assertFalse(relay.publish(null, ALICE));
+        assertFalse(relay.publish("/__approval/hin_" + "a".repeat(24) + "/deny", ALICE),
+                "an answer to a question has a relay of its own");
+        assertFalse(relay.publish("/__approval/apr-1/approve " + "x".repeat(ClusterApprovalRelay.MAX_RELAYED_CHARS),
+                ALICE), "what no node would read is not published");
         assertEquals(null, bus.last);
+    }
+
+    @Test
+    void aRelayedAnswerIsReadBackWithItsAnswererAndAnythingElseIsDropped() {
+        var answer = "/__approval/apr-1/approve {\"city\":\"Oslo\"}";
+        var answerer = new HumanInputs.Answerer("alice", "conn-b", java.util.Set.of("ops", "reviewer"));
+        var encoded = ClusterApprovalRelay.encode(answer, answerer);
+        var relayed = ClusterApprovalRelay.decode(encoded).orElseThrow();
+        assertEquals(answer, relayed.message());
+        assertEquals(answerer, relayed.answerer());
+        assertFalse(ApprovalRegistry.isApprovalMessage(encoded), "an earlier version must ignore it");
+
+        assertTrue(ClusterApprovalRelay.decode(answer).isEmpty(), "a bare answer names no answerer");
+        assertTrue(ClusterApprovalRelay.decode(42).isEmpty());
+        assertTrue(ClusterApprovalRelay.decode("not json").isEmpty());
+        assertTrue(ClusterApprovalRelay.decode(encoded.replace("approval-relay", "human-input-relay")).isEmpty());
+        assertTrue(ClusterApprovalRelay.decode(encoded.replace("\"alice\"", "7")).isEmpty(),
+                "a principal that is not text");
+        assertTrue(ClusterApprovalRelay.decode(
+                "{\"type\":\"approval-relay\",\"roles\":\"admin\",\"message\":\"/__approval/apr-1/deny\"}")
+                .isEmpty(), "roles that are not a list");
+        assertTrue(ClusterApprovalRelay.decode(ClusterApprovalRelay.encode("hello", answerer)).isEmpty());
+        assertTrue(ClusterApprovalRelay.decode(
+                encoded + " ".repeat(ClusterApprovalRelay.MAX_RELAYED_CHARS)).isEmpty(), "too large");
     }
 
     /**
@@ -155,25 +188,37 @@ class ClusterApprovalRelayTest {
     @Test
     void anApplicationThatTurnsItOnDeliversAPublishedApprovalToTheOwningNode() throws Exception {
         var bus = new CapturingBroadcaster();
-        var parked = park(nodeA, "apr-relay");
-        var relay = ClusterApprovalRelay.forApplication(application(bus, "true"),
-                        message -> nodeA.resolve(message) == ApprovalRegistry.ResolveResult.RESOLVED)
-                .orElseThrow(() -> new AssertionError("atmosphere.ai.approval.cluster-relay=true must install it"));
+        var config = application(bus, "true");
+        var resource = org.mockito.Mockito.mock(org.atmosphere.cpr.AtmosphereResource.class);
+        org.mockito.Mockito.when(resource.uuid()).thenReturn("relay-owner");
+        org.mockito.Mockito.when(resource.getAtmosphereConfig()).thenReturn(config);
+        var session = new AiStreamingSession(org.mockito.Mockito.mock(org.atmosphere.ai.StreamingSession.class),
+                org.mockito.Mockito.mock(org.atmosphere.ai.AgentRuntime.class), "", null,
+                java.util.List.of(), resource);
+        session.setRunPrincipal("alice");
+        AiStreamingSession.registerActive(session);
+        try {
+            var parked = park(session.approvalRegistry(), "apr-relay");
+            var relay = ClusterApprovalRelay.forApplication(config)
+                    .orElseThrow(() -> new AssertionError("atmosphere.ai.approval.cluster-relay=true must install it"));
 
-        assertTrue(relay.publish("/__approval/apr-relay/approve"),
-                "an approval must reach the cluster channel");
-        bus.deliverLast();
+            assertTrue(relay.publish("/__approval/apr-relay/approve", ALICE),
+                    "an approval must reach the cluster channel");
+            bus.deliverLast();
 
-        assertTrue(parked.get(5, TimeUnit.SECONDS).approved(),
-                "the relay's own listener must complete the parked future");
+            assertTrue(parked.get(5, TimeUnit.SECONDS).approved(),
+                    "the relay's own listener must complete the parked future");
+        } finally {
+            AiStreamingSession.removeActiveSession(session);
+        }
     }
 
     @Test
     void anApplicationGetsOneRelayAndItsShutdownRemovesIt() {
         var bus = new CapturingBroadcaster();
         var config = application(bus, "true");
-        var relay = ClusterApprovalRelay.forApplication(config, message -> true).orElseThrow();
-        assertEquals(relay, ClusterApprovalRelay.forApplication(config, message -> true).orElseThrow(),
+        var relay = ClusterApprovalRelay.forApplication(config).orElseThrow();
+        assertEquals(relay, ClusterApprovalRelay.forApplication(config).orElseThrow(),
                 "every request of the application must get the same relay");
         assertEquals(1, bus.listeners.size(),
                 "a second lookup must not stack a second listener, or one message would resolve twice");
@@ -183,8 +228,8 @@ class ClusterApprovalRelayTest {
         assertTrue(relay.isClosed());
         assertEquals(0, bus.listeners.size(),
                 "registration must have a symmetric removal (Invariant #1)");
-        assertFalse(relay.publish("/__approval/apr-4/approve"), "a closed relay publishes nothing");
-        assertTrue(ClusterApprovalRelay.forApplication(config, message -> true).isEmpty(),
+        assertFalse(relay.publish("/__approval/apr-4/approve", ALICE), "a closed relay publishes nothing");
+        assertTrue(ClusterApprovalRelay.forApplication(config).isEmpty(),
                 "a destroyed application has no relay");
     }
 
@@ -192,8 +237,8 @@ class ClusterApprovalRelayTest {
     void twoApplicationsInOneJvmDoNotShareARelay() {
         var busOn = new CapturingBroadcaster();
         var busOff = new CapturingBroadcaster();
-        var on = ClusterApprovalRelay.forApplication(application(busOn, "true"), message -> true);
-        var off = ClusterApprovalRelay.forApplication(application(busOff, null), message -> true);
+        var on = ClusterApprovalRelay.forApplication(application(busOn, "true"));
+        var off = ClusterApprovalRelay.forApplication(application(busOff, null));
 
         assertTrue(on.isPresent());
         assertTrue(off.isEmpty(), "one application turning the relay on must not turn it on for another");

@@ -310,16 +310,20 @@ public final class AiConfig {
     /**
      * Sysprop that turns on the cluster approval relay for an application:
      * {@code true} makes a human's approve/deny answer that reaches a node which
-     * is not parking the run travel over the application's cluster broadcaster
-     * to the node that is ({@link org.atmosphere.ai.approval.ClusterApprovalRelay}).
+     * is not parking the run travel over the application's cluster broadcaster,
+     * with the answerer the receiving node authenticated, to the node that is
+     * ({@link org.atmosphere.ai.approval.ClusterApprovalRelay}), which takes it
+     * only from the run's own principal.
      * The same knob relays the answer to a {@code HumanDesk} question that an
      * AI endpoint receives and no question on its node takes, with the
      * answerer that node authenticated, to the node holding the question
      * ({@link org.atmosphere.ai.human.ClusterHumanInputRelay}); an answer
      * through an {@code AiPipeline} is not relayed. The receiving node is not
      * told whether the holding node took it.
-     * Off by default: a relayed answer is resolved by its id on whichever
-     * node holds it, so enable it only where the cluster bus is trusted. Env:
+     * Off by default: the holding node trusts the answerer the receiving node
+     * names, so enable it only where the cluster bus is trusted. Nodes of a
+     * version that relayed tool approvals without their answerer do not
+     * exchange them with nodes of this one. Env:
      * {@link #APPROVAL_CLUSTER_RELAY_ENV}.
      */
     public static final String APPROVAL_CLUSTER_RELAY_PROPERTY = "atmosphere.ai.approval.cluster-relay";

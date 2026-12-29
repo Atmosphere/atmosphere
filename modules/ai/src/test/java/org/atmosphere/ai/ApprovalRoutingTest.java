@@ -17,6 +17,8 @@ package org.atmosphere.ai;
 
 import org.atmosphere.ai.approval.ApprovalRegistry;
 import org.atmosphere.ai.approval.PendingApproval;
+import org.atmosphere.ai.human.HumanInputs;
+import org.atmosphere.cpr.AtmosphereFramework;
 import org.atmosphere.cpr.AtmosphereRequest;
 import org.atmosphere.cpr.AtmosphereResource;
 import org.junit.jupiter.api.AfterEach;
@@ -131,7 +133,7 @@ class ApprovalRoutingTest {
 
     @Test
     void unknownApprovalIdDoesNotConsumeLaterOwners() {
-        // Regression: previously, tryResolveAnySession short-circuited on tryResolve
+        // Regression: previously, the walk over every session short-circuited on tryResolve
         // returning true for UNKNOWN_ID, so the first session scanned would swallow
         // the message even when a later session owned the pending approval.
         var resourceA = mock(AtmosphereResource.class);
@@ -141,18 +143,62 @@ class ApprovalRoutingTest {
 
         var sessionA = newSession(resourceA);
         var sessionB = newSession(resourceB);
+        var config = new AtmosphereFramework().getAtmosphereConfig();
+        when(resourceA.getAtmosphereConfig()).thenReturn(config);
+        when(resourceB.getAtmosphereConfig()).thenReturn(config);
+        sessionB.setRunPrincipal("alice");
         AiStreamingSession.registerActive(sessionA);
         AiStreamingSession.registerActive(sessionB);
 
         try {
             sessionB.approvalRegistry().register(pending("apr_owned_by_b"));
 
-            assertTrue(AiStreamingSession.tryResolveAnySession(
-                    "/__approval/apr_owned_by_b/approve"));
+            assertTrue(AiStreamingSession.tryResolveRelayedApproval(config,
+                    "/__approval/apr_owned_by_b/approve", answerer("alice", "elsewhere")));
         } finally {
             AiStreamingSession.removeAllForResource("uuid-a");
             AiStreamingSession.removeAllForResource("uuid-b");
         }
+    }
+
+    private static HumanInputs.Answerer answerer(String principal, String connection) {
+        return new HumanInputs.Answerer(principal, connection, java.util.Set.of("admin"));
+    }
+
+    @Test
+    void aRelayedAnswerIsTakenFromTheRunsOwnerOnly() {
+        var config = new AtmosphereFramework().getAtmosphereConfig();
+        when(resource.getAtmosphereConfig()).thenReturn(config);
+        var session = newSession();
+        AiStreamingSession.registerActive(session);
+        session.approvalRegistry().register(pending("apr_x"));
+        var approve = "/__approval/apr_x/approve";
+
+        // No declared owner: nobody is a match, whatever they are called.
+        for (var principal : java.util.Arrays.asList(null, "", "alice", "anonymous", "unresolved-principal")) {
+            assertFalse(AiStreamingSession.tryResolveRelayedApproval(config, approve,
+                    answerer(principal, RESOURCE_UUID)), "no owner, answered by " + principal);
+        }
+        session.setRunPrincipal("unresolved-principal");
+        assertFalse(AiStreamingSession.tryResolveRelayedApproval(config, approve,
+                answerer("unresolved-principal", RESOURCE_UUID)));
+        for (var unnamed : List.of("anonymous", "")) {
+            session.setRunPrincipal(unnamed);
+            assertFalse(AiStreamingSession.tryResolveRelayedApproval(config, approve,
+                    answerer(unnamed, "another-connection")), "never by the shared name '" + unnamed + "'");
+        }
+        session.setRunPrincipal("alice");
+        assertFalse(AiStreamingSession.tryResolveRelayedApproval(config, approve, answerer("bob", RESOURCE_UUID)));
+        assertFalse(AiStreamingSession.tryResolveRelayedApproval(config, approve,
+                HumanInputs.Answerer.pipeline("alice")), "a pipeline's asserted user is not an endpoint's principal");
+        assertFalse(AiStreamingSession.tryResolveRelayedApproval(
+                new AtmosphereFramework().getAtmosphereConfig(), approve, answerer("alice", "c")),
+                "another application's alice");
+        assertFalse(AiStreamingSession.tryResolveRelayedApproval(null, approve, answerer("alice", "c")));
+        assertTrue(session.approvalRegistry().isPending("apr_x"), "every refusal left it pending");
+
+        assertTrue(AiStreamingSession.tryResolveRelayedApproval(config, approve, answerer("alice", "c")));
+        assertFalse(session.approvalRegistry().isPending("apr_x"));
     }
 
     @Test

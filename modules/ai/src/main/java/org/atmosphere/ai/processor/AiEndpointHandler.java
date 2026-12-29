@@ -760,8 +760,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         // other nodes, and it served the prompt that parked it: install the
         // application's relay here (a no-op unless the application turns it on,
         // and once per application).
-        org.atmosphere.ai.approval.ClusterApprovalRelay.forApplication(
-                resource.getAtmosphereConfig(), AiStreamingSession::tryResolveAnySession);
+        org.atmosphere.ai.approval.ClusterApprovalRelay.forApplication(resource.getAtmosphereConfig());
         // The same for the answers to its HumanDesk questions.
         org.atmosphere.ai.human.ClusterHumanInputRelay.forApplication(resource.getAtmosphereConfig());
 
@@ -2250,6 +2249,17 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     }
 
     /**
+     * Who answers on the connection {@code resource}: its principal
+     * ({@link #resolveRunOwner}), the connection and its {@code ai.userRoles}.
+     *
+     * @throws IllegalStateException when the connection's request can no longer be read
+     */
+    private static org.atmosphere.ai.human.HumanInputs.Answerer answererOn(AtmosphereResource resource) {
+        return new org.atmosphere.ai.human.HumanInputs.Answerer(resolveRunOwner(resource), resource.uuid(),
+                org.atmosphere.ai.tool.ToolExecutionHelper.extractCallerSet(resource, "ai.userRoles"));
+    }
+
+    /**
      * Take {@code message} as the answer of the connection {@code resource} to a
      * question of this application's {@link org.atmosphere.ai.human.HumanInputs}:
      * the answerer is the connection's principal ({@link #resolveRunOwner}) and
@@ -2272,9 +2282,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     private boolean answerHumanInput(AtmosphereResource resource, String message) {
         org.atmosphere.ai.human.HumanInputs.Answerer answerer;
         try {
-            answerer = new org.atmosphere.ai.human.HumanInputs.Answerer(resolveRunOwner(resource),
-                    resource.uuid(), org.atmosphere.ai.tool.ToolExecutionHelper.extractCallerSet(
-                            resource, "ai.userRoles"));
+            answerer = answererOn(resource);
         } catch (IllegalStateException e) {
             logger.debug("Human input answer on {}: its request can no longer be read; handed to the next "
                     + "connection", resource.uuid(), e);
@@ -2463,17 +2471,27 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             }
             // Not ours. Behind a load balancer the reviewer's answer routinely
             // lands on a node that isn't parking the run, so hand it to the
-            // cluster relay: every node tries it against its own registries and
-            // the owner completes the future. A no-op unless the relay is
-            // installed, and the message is never re-published by a receiving
-            // node, so an id nobody owns cannot bounce around the cluster.
-            if (org.atmosphere.ai.approval.ClusterApprovalRelay.forApplication(
-                            resource.getAtmosphereConfig(), AiStreamingSession::tryResolveAnySession)
-                    .map(relay -> relay.publish(userMessage))
-                    .orElse(false)) {
-                logger.debug("Approval not local to resource {}; relayed to the cluster",
-                        resource.uuid());
-                return true;
+            // cluster relay with who sent it: the node holding the approval
+            // completes the future once it checked the sender owns the run. A
+            // no-op unless the relay is installed, and the message is never
+            // re-published by a receiving node, so an id nobody owns cannot
+            // bounce around the cluster.
+            var relay = org.atmosphere.ai.approval.ClusterApprovalRelay.forApplication(
+                    resource.getAtmosphereConfig());
+            if (relay.isPresent()) {
+                org.atmosphere.ai.human.HumanInputs.Answerer answerer;
+                try {
+                    answerer = answererOn(resource);
+                } catch (IllegalStateException e) {
+                    logger.debug("Approval answer on {}: its request can no longer be read; handed to the next "
+                            + "connection", resource.uuid(), e);
+                    return false;
+                }
+                if (relay.get().publish(userMessage, answerer)) {
+                    logger.debug("Approval not local to resource {}; relayed to the cluster",
+                            resource.uuid());
+                    return true;
+                }
             }
             // Cross-session fallback deliberately not used here: scanning all
             // active sessions weakens approval ownership guarantees. Without a

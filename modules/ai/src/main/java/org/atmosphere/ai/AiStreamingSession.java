@@ -308,7 +308,8 @@ public class AiStreamingSession implements StreamingSession {
     /**
      * The principal the run of this turn belongs to, as the surface that started
      * it resolved it ({@code @AiEndpoint}: the run owner), or {@code null} when
-     * none was declared; read by the turn's {@code HumanDesk}.
+     * none was declared; read by the turn's {@code HumanDesk} and by
+     * {@link #tryResolveRelayedApproval}.
      */
     private volatile String runPrincipal;
     /**
@@ -727,20 +728,43 @@ public class AiStreamingSession implements StreamingSession {
     }
 
     /**
-     * Reconnect fallback: try to resolve an approval message against every
-     * active session across every resource UUID. Used when the resource UUID
-     * changed due to transport reconnect and the primary lookup returns null.
-     * Short-circuits only on {@link ApprovalRegistry.ResolveResult#RESOLVED};
-     * an {@link ApprovalRegistry.ResolveResult#UNKNOWN_ID} from one session is
-     * not allowed to consume the message — the next session may own it.
+     * Take an approval response another node relayed
+     * ({@link org.atmosphere.ai.approval.ClusterApprovalRelay}) as an answer
+     * from {@code answerer}, when a session registered in this JVM for the
+     * application {@code config} belongs to waits for it.
      *
-     * @param message the incoming approval message
-     * @return {@code true} iff some session's registry owned the pending ID and
-     *     completed the approval future
+     * <p>The answerer is checked before anything is resolved, so an answer
+     * from anyone else, malformed or not, leaves the approval pending for the
+     * run's owner: it must be the session's {@link #runPrincipal()}, by the
+     * rule an answer to a {@code HumanDesk} question follows
+     * ({@link org.atmosphere.ai.human.HumanInputs.Answerer#ownsRun}). A session
+     * with no declared principal is answered by nobody here, only on its own
+     * connection ({@link #tryResolveApprovalForResource}). The sessions of
+     * another application in the JVM are never looked at: each authenticates
+     * its own users.</p>
+     *
+     * @param config   the configuration of the application the relay belongs to
+     * @param message  the approval response, as it arrived on the other node
+     * @param answerer who sent it, as that node authenticated them
+     * @return {@code true} iff the answer was taken and completed the approval
      */
-    public static boolean tryResolveAnySession(String message) {
+    public static boolean tryResolveRelayedApproval(org.atmosphere.cpr.AtmosphereConfig config, String message,
+                                                    org.atmosphere.ai.human.HumanInputs.Answerer answerer) {
+        java.util.Objects.requireNonNull(answerer, "answerer");
+        var approvalId = ApprovalRegistry.approvalIdOf(message).orElse(null);
+        if (config == null || approvalId == null) {
+            return false;
+        }
         for (var sessions : ACTIVE_SESSIONS.values()) {
             for (var session : sessions) {
+                if (!session.approvalRegistry.isPending(approvalId) || !session.belongsTo(config)) {
+                    continue;
+                }
+                if (!answerer.ownsRun(session.runPrincipal, uuid -> servesConnection(uuid, session))) {
+                    logger.warn("Relayed answer to approval {} refused: {} may not answer it; it stays pending",
+                            approvalId, answerer.principal());
+                    continue;
+                }
                 if (session.approvalRegistry.resolve(message) == ApprovalRegistry.ResolveResult.RESOLVED) {
                     session.lastActivityMillis = System.currentTimeMillis();
                     return true;
@@ -748,6 +772,11 @@ public class AiStreamingSession implements StreamingSession {
             }
         }
         return false;
+    }
+
+    /** Whether this session serves a connection of the application {@code config} belongs to. */
+    private boolean belongsTo(org.atmosphere.cpr.AtmosphereConfig config) {
+        return resource != null && resource.getAtmosphereConfig() == config;
     }
 
     /**
@@ -1007,7 +1036,9 @@ public class AiStreamingSession implements StreamingSession {
     /**
      * Declare the principal the run of this turn belongs to (the
      * {@code @AiEndpoint} run owner): who may answer what the turn asks a
-     * human ({@code HumanDesk}).
+     * human ({@code HumanDesk}), and its tool approvals when the answer is
+     * relayed from another node ({@link #tryResolveRelayedApproval}). Declared
+     * before the session is registered ({@link #registerActive}).
      *
      * @param principal the run's principal, or {@code null} for none declared
      */

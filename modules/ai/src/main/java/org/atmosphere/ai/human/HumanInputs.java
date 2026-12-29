@@ -175,6 +175,41 @@ public final class HumanInputs {
         public static Answerer pipeline(String user) {
             return new Answerer(user == null || user.isBlank() ? ANONYMOUS : user, null, Set.of());
         }
+
+        /**
+         * Whether this answerer is the principal a run belongs to: the rule
+         * by which an answer to one of the run's questions, and an answer to
+         * one of its tool approvals another node relayed
+         * ({@code ClusterApprovalRelay}), is taken as the run owner's.
+         *
+         * <p>Fails closed: a run with no known principal, and one whose
+         * principal could not be resolved ({@link RunReattachSupport#UNRESOLVED}),
+         * match nobody, and neither does such an answerer. A run nobody
+         * authenticated ({@link #ANONYMOUS}, or a blank principal) is never
+         * matched by that name alone, which every such caller shares: only
+         * from a connection its turn is registered on.</p>
+         *
+         * @param runPrincipal     the run's principal, or {@code null} when unknown
+         * @param servesConnection whether an endpoint connection id is one the
+         *                         run's turn is registered on; {@code null} for
+         *                         a run on a pipeline path, answered through a
+         *                         pipeline only
+         */
+        public boolean ownsRun(String runPrincipal, Predicate<String> servesConnection) {
+            if ((servesConnection == null) != (connectionId == null)) {
+                return false;
+            }
+            if (runPrincipal == null || principal == null
+                    || RunReattachSupport.UNRESOLVED.equals(runPrincipal)
+                    || RunReattachSupport.UNRESOLVED.equals(principal)
+                    || !runPrincipal.equals(principal)) {
+                return false;
+            }
+            if (!ANONYMOUS.equals(runPrincipal) && !runPrincipal.isBlank()) {
+                return true;
+            }
+            return servesConnection == null || servesConnection.test(connectionId);
+        }
     }
 
     /**
@@ -572,19 +607,7 @@ public final class HumanInputs {
                 }
             }
         }
-        var runPrincipal = entry.asker.principal();
-        var principal = answerer.principal();
-        if (runPrincipal == null || principal == null
-                || RunReattachSupport.UNRESOLVED.equals(runPrincipal)
-                || RunReattachSupport.UNRESOLVED.equals(principal)
-                || !runPrincipal.equals(principal)) {
-            return false;
-        }
-        if (!ANONYMOUS.equals(runPrincipal)) {
-            return true;
-        }
-        var connection = entry.asker.connection();
-        return connection == null || connection.test(answerer.connectionId());
+        return answerer.ownsRun(entry.asker.principal(), entry.asker.connection());
     }
 
     /** A random request id, for a question off the durable path. */
