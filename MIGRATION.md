@@ -51,8 +51,12 @@ lines.
   403, or its WebSocket is closed, at another AI endpoint of the application, even
   for the same user. Give each connection its own id.
 - **`org.atmosphere.auth.disconnectOnFailure=false`.** An HTTP request with no
-  token, or whose token is rejected, is now answered 401 and never suspended. A WebSocket stays open but
-  receives no broadcast.
+  token, or whose token is rejected, is now answered 401 and never suspended. A
+  WebSocket stays open but receives no broadcast.
+- **A `TokenValidator` that fails rejects the token.** When it throws, or answers
+  `null` or a `Valid` without a principal, the request is answered 401 or its
+  WebSocket is closed. An expired token whose `TokenRefresher` throws is rejected
+  too.
 - **`/__atmosphere/` is reserved.** Endpoint paths and broadcaster ids that start
   with it belong to the framework: an HTTP request for one is answered
   404, and a WebSocket opened on one is not served. Rename yours.
