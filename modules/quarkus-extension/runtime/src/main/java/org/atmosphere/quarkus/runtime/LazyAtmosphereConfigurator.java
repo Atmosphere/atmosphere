@@ -19,6 +19,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import io.smallrye.common.vertx.ContextLocals;
+
 import jakarta.websocket.HandshakeResponse;
 import jakarta.websocket.server.HandshakeRequest;
 import jakarta.websocket.server.ServerEndpointConfig;
@@ -34,9 +36,12 @@ import org.slf4j.LoggerFactory;
  * The framework is set by {@link QuarkusAtmosphereServlet#init} after the servlet
  * is initialized, which happens after deployment completes.
  * <p>
- * Handles both call orderings (modifyHandshake-first and getEndpointInstance-first)
- * using ThreadLocal, matching the pattern in JSR356AsyncSupport.AtmosphereConfigurator.
- * In Quarkus's Vert.x WebSocket handler, both calls happen on the same thread.
+ * Quarkus's Vert.x WebSocket handler calls {@code modifyHandshake} first, and
+ * {@code getEndpointInstance} once its answer to the upgrade is written. That can
+ * be much later, when the client has not read what was sent before it, and the
+ * event loop negotiates other connections meanwhile. The handshake is therefore
+ * kept with the Vert.x context of its own request, on which both calls are made,
+ * and not with the thread: it reaches its own endpoint or none.
  * <p>
  * Uses a {@link CountDownLatch} to block WebSocket upgrade requests until the
  * servlet has been initialized. This handles the case where a WebSocket connection
@@ -74,8 +79,8 @@ public class LazyAtmosphereConfigurator extends ServerEndpointConfig.Configurato
     static final AtomicReference<FrameworkHolder> holder =
             new AtomicReference<>(new FrameworkHolder());
 
-    private final ThreadLocal<JSR356Endpoint> endPoint = new ThreadLocal<>();
-    private final ThreadLocal<HandshakeRequest> hRequest = new ThreadLocal<>();
+    /** The handshake a request's context keeps until its endpoint is created. */
+    private static final String HANDSHAKE = LazyAtmosphereConfigurator.class.getName() + ".handshake";
 
     /**
      * Returns the framework if it has been initialized, or {@code null}.
@@ -198,14 +203,12 @@ public class LazyAtmosphereConfigurator extends ServerEndpointConfig.Configurato
                     throw new InstantiationException("AtmosphereFramework not available after latch release");
                 }
             }
+            HandshakeRequest request = ContextLocals.<HandshakeRequest>get(HANDSHAKE)
+                    .orElseThrow(() -> new InstantiationException("No handshake was negotiated for this WebSocket"));
+            ContextLocals.remove(HANDSHAKE);
             JSR356Endpoint e = new JSR356Endpoint(framework,
                     WebSocketProcessorFactory.getDefault().getWebSocketProcessor(framework));
-            if (hRequest.get() != null) {
-                e.handshakeRequest(hRequest.get());
-                hRequest.set(null);
-            } else {
-                endPoint.set(e);
-            }
+            e.handshakeRequest(request);
             return (T) e;
         }
         return super.getEndpointInstance(endpointClass);
@@ -214,11 +217,6 @@ public class LazyAtmosphereConfigurator extends ServerEndpointConfig.Configurato
     @Override
     public void modifyHandshake(ServerEndpointConfig sec, HandshakeRequest request,
                                 HandshakeResponse response) {
-        if (endPoint.get() == null) {
-            hRequest.set(request);
-        } else {
-            endPoint.get().handshakeRequest(request);
-            endPoint.set(null);
-        }
+        ContextLocals.put(HANDSHAKE, request);
     }
 }

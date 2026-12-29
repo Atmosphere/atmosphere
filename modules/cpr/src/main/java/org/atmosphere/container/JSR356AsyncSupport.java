@@ -31,6 +31,7 @@ import org.atmosphere.util.IOUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.ServiceLoader;
@@ -255,6 +256,48 @@ public class JSR356AsyncSupport extends Servlet30CometSupport {
         IS_RUNNING_ON_QUARKUS = runningOnQuarkus;
     }
 
+    /**
+     * What Quarkus keeps with one request, through its Vert.x context: Quarkus
+     * makes both calls of a handshake on the context of the upgrade request.
+     * Reached by reflection, this module does not depend on Vert.x.
+     */
+    private record RequestLocals(Method put, Method get, Method remove) {
+
+        private static final String HANDSHAKE = RequestLocals.class.getName() + ".handshake";
+
+        /** @return {@code null} on a Quarkus that has none */
+        static RequestLocals find() {
+            try {
+                var locals = Class.forName("io.smallrye.common.vertx.ContextLocals");
+                return new RequestLocals(locals.getMethod("put", String.class, Object.class),
+                        locals.getMethod("get", String.class, Object.class),
+                        locals.getMethod("remove", String.class));
+            } catch (ReflectiveOperationException | LinkageError e) {
+                logger.debug("No request-scoped storage: WebSocket handshakes are handed over one at a time", e);
+                return null;
+            }
+        }
+
+        void keep(Handshake handshake) {
+            call(put, HANDSHAKE, handshake);
+        }
+
+        /** @return the handshake of the current request, once; {@code null} when it has none */
+        Handshake take() {
+            var handshake = (Handshake) call(get, HANDSHAKE, null);
+            call(remove, HANDSHAKE);
+            return handshake;
+        }
+
+        private static Object call(Method method, Object... arguments) {
+            try {
+                return method.invoke(null, arguments);
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException("The WebSocket handshake could not be handed to its endpoint", e);
+            }
+        }
+    }
+
     public final static class QuarkusAtmosphereConfigurator extends ServerEndpointConfig.Configurator {
 
         private final AtmosphereFramework framework;
@@ -273,8 +316,13 @@ public class JSR356AsyncSupport extends Servlet30CometSupport {
          * any follow-up modifyHandshake() will be delayed until the getEndpointInstance() is called.
          *
          * For the ThreadLocal-based solution see the original JSR356AsyncSupport class from Atmosphere.
+         *
+         * getEndpointInstance() follows only once the answer to the upgrade is written: a client that does
+         * not read delays it, and every other handshake with it. The deque is therefore used only when
+         * there are no {@link RequestLocals} to keep each handshake with its own request.
          */
         private final BlockingDeque<Handshake> requests = new LinkedBlockingDeque<>(1);
+        private final RequestLocals requestLocals = RequestLocals.find();
 
         public QuarkusAtmosphereConfigurator(AtmosphereFramework framework) {
             this.framework = framework;
@@ -284,7 +332,11 @@ public class JSR356AsyncSupport extends Servlet30CometSupport {
         public <T> T getEndpointInstance(Class<T> endpointClass) throws InstantiationException {
             if (JSR356Endpoint.class.isAssignableFrom(endpointClass)) {
                 JSR356Endpoint e = new JSR356Endpoint(framework, WebSocketProcessorFactory.getDefault().getWebSocketProcessor(framework));
-                requests.removeFirst().handTo(e);
+                var handshake = requestLocals == null ? requests.removeFirst() : requestLocals.take();
+                if (handshake == null) {
+                    throw new InstantiationException("No handshake was negotiated for this WebSocket");
+                }
+                handshake.handTo(e);
                 return (T) e;
             } else {
                 return super.getEndpointInstance(endpointClass);
@@ -293,6 +345,10 @@ public class JSR356AsyncSupport extends Servlet30CometSupport {
 
         public void modifyHandshake(ServerEndpointConfig sec, HandshakeRequest request, HandshakeResponse response) {
             var handshake = Handshake.negotiated(framework, request);
+            if (requestLocals != null) {
+                requestLocals.keep(handshake);
+                return;
+            }
             try {
                 // if there's an ongoing endpoint initialization, delay this call
                 // until the getEndpointInstance() has been called.
