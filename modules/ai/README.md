@@ -1094,7 +1094,7 @@ tab, where **▶ Replay** on a coordinator run draws the coordination tree as an
 interactive node-graph (coordinator → agents, edges by `parentRunId`; click a node
 for its steps). Each `COMPLETED` run is a `(prompt → completion)` pair — extract training
 JSONL with `org.atmosphere.checkpoint.TapeDatasetCli` to distill a smaller
-student. See the [Session Tape reference](https://async-io.live/docs/reference/tape/).
+student. See the [Session Tape reference](https://atmosphere.github.io/docs/reference/tape/).
 
 ## Key Components
 

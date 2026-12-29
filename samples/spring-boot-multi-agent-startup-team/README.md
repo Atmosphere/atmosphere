@@ -12,7 +12,7 @@ This sample demonstrates:
 - **Agent Activity Streaming** — real-time `agent-step` events (thinking/completed) streamed to the browser via `StreamingActivityListener`
 - **Coordination Journal** with rendered markdown tables showing the full execution graph
 - **Governance policy plane** — `@AgentScope` on the coordinator, `PolicyAdmissionGate.admit` at user input, `GovernanceFleetInterceptor` at every cross-agent dispatch, signed `CommitmentRecord`s on the journal. See [§ Governance](#governance--what-you-can-do-at-runtime).
-- **Plan-and-verify guardrails** — Atmosphere's [verifier](https://async-io.live/docs/tutorial/33-plan-and-verify/) statically checks the team's plan *before any agent runs* (cross-agent taint, an SMT budget bound, and a research-before-finance ordering automaton), plus a fail-closed human-in-the-loop gate on the consequential action. See [§ Plan-and-Verify](#plan-and-verify--guardians-of-the-agents).
+- **Plan-and-verify guardrails** — Atmosphere's [verifier](https://atmosphere.github.io/docs/tutorial/33-plan-and-verify/) statically checks the team's plan *before any agent runs* (cross-agent taint, an SMT budget bound, and a research-before-finance ordering automaton), plus a fail-closed human-in-the-loop gate on the consequential action. See [§ Plan-and-Verify](#plan-and-verify--guardians-of-the-agents).
 - **Result Evaluation** — dual evaluators (`SanityCheckEvaluator` + `LlmResultEvaluator`) auto-score agent responses with EVAL rows in the journal
 - **SQLite Checkpoints** — `CheckpointingCoordinationJournal` persists coordination state to `atmosphere-checkpoints.db`
 - **Skill files from GitHub** — `skill:` prefix loads prompts from [atmosphere-skills](https://github.com/Atmosphere/atmosphere-skills) with SHA-256 integrity verification
@@ -324,7 +324,7 @@ curl -s localhost:8080/api/admin/tape/runs/<ceoRunId>/replay | jq
 # -> { present, runCount, root, children[] } — each reconstructed from the tape
 ```
 
-See the [Session Tape & Replay tutorial](https://async-io.live/docs/tutorial/36-session-tape/)
+See the [Session Tape & Replay tutorial](https://atmosphere.github.io/docs/tutorial/36-session-tape/)
 for the full story.
 
 ## SQLite Checkpoints
@@ -398,7 +398,7 @@ The combination below isn't possible in any other JVM AI framework:
 ## Plan-and-Verify — Guardians of the Agents
 
 Governance gates each *dispatch*; the **verifier** checks the *plan*. This sample
-wires Atmosphere's [`atmosphere-verifier`](https://async-io.live/docs/tutorial/33-plan-and-verify/)
+wires Atmosphere's [`atmosphere-verifier`](https://atmosphere.github.io/docs/tutorial/33-plan-and-verify/)
 — the native-Java implementation of Erik Meijer's "Guardians of the Agents"
 pattern (CACM, Jan 2026) — over the team's consequential actions, modelled as
 tools in [`StartupTools`](src/main/java/org/atmosphere/samples/springboot/a2astartup/StartupTools.java).
@@ -519,7 +519,7 @@ the proof covers the single sequence that runs. Switching to `BRANCHING` admits
 SMT layer — descends into both arms (the runtime predicate is never trusted to
 keep an unsafe arm from firing). Full algorithms — taint dataflow, the
 subset-construction automaton, the SMT encoding, and the `Condition` guard grammar
-— are in the **[Plan-and-Verify tutorial](https://async-io.live/docs/tutorial/33-plan-and-verify/)**.
+— are in the **[Plan-and-Verify tutorial](https://atmosphere.github.io/docs/tutorial/33-plan-and-verify/)**.
 
 ## Admin Dashboard
 
