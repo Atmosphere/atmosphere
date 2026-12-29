@@ -15,13 +15,8 @@
  */
 package org.atmosphere.ai;
 
-import net.jqwik.api.Arbitraries;
-import net.jqwik.api.Arbitrary;
-import net.jqwik.api.Combinators;
-import net.jqwik.api.Example;
-import net.jqwik.api.ForAll;
-import net.jqwik.api.Property;
-import net.jqwik.api.Provide;
+
+import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -50,19 +45,16 @@ class StructuredOutputExtractionPropertyTest {
 
     // ── Generators ────────────────────────────────────────────────────────
 
-    @Provide
-    Arbitrary<Answer> answers() {
-        return Combinators.combine(
-                        Arbitraries.strings().alpha().numeric().withChars(' ', '-').ofMaxLength(30),
-                        Arbitraries.integers().between(-1000, 1000),
-                        Arbitraries.of(Boolean.TRUE, Boolean.FALSE))
-                .as(Answer::new);
+    private static Answer answer(GeneratedInputs inputs) {
+        return new Answer(
+                inputs.string(GeneratedInputs.LETTERS_AND_DIGITS + " -", 0, 30),
+                inputs.intBetween(-1000, 1000),
+                inputs.bool());
     }
 
     /** Prose a model prepends or appends around the JSON it was asked for. */
-    @Provide
-    Arbitrary<String> chatter() {
-        return Arbitraries.of(
+    private static String chatter(GeneratedInputs inputs) {
+        return inputs.oneOf(
                 "", "Sure! ", "Here is the JSON you asked for:\n",
                 "I think this is right.\n\n", "Of course.\n",
                 "\n\nLet me know if you need anything else.",
@@ -70,9 +62,8 @@ class StructuredOutputExtractionPropertyTest {
     }
 
     /** Markdown fences a model wraps the object in. */
-    @Provide
-    Arbitrary<String> fence() {
-        return Arbitraries.of("", "```json", "```");
+    private static String fence(GeneratedInputs inputs) {
+        return inputs.oneOf("", "```json", "```");
     }
 
     /**
@@ -80,9 +71,8 @@ class StructuredOutputExtractionPropertyTest {
      * literal {@code null}, which Jackson binds to a null record rather than
      * failing — see {@link #bareNullLiteralBindsToNullInsteadOfThrowing()}.
      */
-    @Provide
-    Arbitrary<String> nonJson() {
-        return Arbitraries.of(
+    private static String nonJson(GeneratedInputs inputs) {
+        return inputs.oneOf(
                 "", "   ", "I cannot answer that.", "[1,2,3]",
                 "```json\n```", "{", "}", "}{", "{\"unterminated\": ",
                 "The answer is 42.", "<html><body>error</body></html>");
@@ -94,19 +84,22 @@ class StructuredOutputExtractionPropertyTest {
      * A well-formed object survives arbitrary surrounding prose and fencing:
      * whatever the model wraps it in, the parsed record equals the original.
      */
-    @Property(tries = 500)
-    void wellFormedJsonSurvivesArbitraryWrapping(@ForAll("answers") Answer expected,
-                                                 @ForAll("chatter") String before,
-                                                 @ForAll("chatter") String after,
-                                                 @ForAll("fence") String fence) {
-        var json = "{\"text\":\"" + expected.text() + "\",\"score\":" + expected.score()
-                + ",\"confident\":" + expected.confident() + "}";
-        var wrapped = fence.isEmpty()
-                ? before + json + after
-                : before + fence + "\n" + json + "\n```" + after;
+    @Test
+    void wellFormedJsonSurvivesArbitraryWrapping() {
+        GeneratedInputs.forAll(500, inputs -> {
+            var expected = inputs.draw(() -> answer(inputs));
+            var before = inputs.draw(() -> chatter(inputs));
+            var after = inputs.draw(() -> chatter(inputs));
+            var fence = inputs.draw(() -> fence(inputs));
+            var json = "{\"text\":\"" + expected.text() + "\",\"score\":" + expected.score()
+                    + ",\"confident\":" + expected.confident() + "}";
+            var wrapped = fence.isEmpty()
+                    ? before + json + after
+                    : before + fence + "\n" + json + "\n```" + after;
 
-        var parsed = parser.parse(wrapped, Answer.class);
-        assertEquals(expected, parsed);
+            var parsed = parser.parse(wrapped, Answer.class);
+            assertEquals(expected, parsed);
+        });
     }
 
     /**
@@ -114,14 +107,17 @@ class StructuredOutputExtractionPropertyTest {
      * whatever text it is handed — including text with no JSON in it at all.
      * A crash here would surface as a 500 on a user-supplied prompt.
      */
-    @Property(tries = 500)
-    void extractionNeverThrowsOnArbitraryText(@ForAll("chatter") String before,
-                                              @ForAll("nonJson") String garbage,
-                                              @ForAll("chatter") String after) {
-        var input = before + garbage + after;
-        assertDoesNotThrow(() -> {
-            var extracted = JacksonStructuredOutputParser.extractJson(input);
-            assertNotNull(extracted, "extraction must return text, never null");
+    @Test
+    void extractionNeverThrowsOnArbitraryText() {
+        GeneratedInputs.forAll(500, inputs -> {
+            var before = inputs.draw(() -> chatter(inputs));
+            var garbage = inputs.draw(() -> nonJson(inputs));
+            var after = inputs.draw(() -> chatter(inputs));
+            var input = before + garbage + after;
+            assertDoesNotThrow(() -> {
+                var extracted = JacksonStructuredOutputParser.extractJson(input);
+                assertNotNull(extracted, "extraction must return text, never null");
+            });
         });
     }
 
@@ -131,15 +127,18 @@ class StructuredOutputExtractionPropertyTest {
      * structured-retry path is written against. Any other exception type would
      * bypass that handling and escape as an unclassified error.
      */
-    @Property(tries = 300)
-    void unparseableOutputRaisesTheTypedException(@ForAll("nonJson") String garbage) {
-        assertThrows(StructuredOutputParser.StructuredOutputException.class,
-                () -> parser.parse(garbage, Answer.class));
+    @Test
+    void unparseableOutputRaisesTheTypedException() {
+        GeneratedInputs.forAll(300, inputs -> {
+            var garbage = inputs.draw(() -> nonJson(inputs));
+            assertThrows(StructuredOutputParser.StructuredOutputException.class,
+                    () -> parser.parse(garbage, Answer.class));
+        });
     }
 
     /**
-     * Characterization of a real gap this fuzzer found (jqwik seed
-     * -2347727604474140406, falsifying sample {@code "null"}).
+     * Characterization of a real gap this fuzzer found (falsifying
+     * sample {@code "null"}).
      *
      * <p>A model that answers with the bare JSON literal {@code null} does not
      * take the {@link StructuredOutputParser.StructuredOutputException} path:
@@ -153,7 +152,7 @@ class StructuredOutputExtractionPropertyTest {
      * so closing it (raising the typed exception instead) is a deliberate,
      * test-updating change rather than a silent one.</p>
      */
-    @Example
+    @Test
     void bareNullLiteralBindsToNullInsteadOfThrowing() {
         assertEquals("null", JacksonStructuredOutputParser.extractJson("null"),
                 "extraction passes a bare null literal through unchanged");
@@ -167,24 +166,22 @@ class StructuredOutputExtractionPropertyTest {
      * never throw — it returns an empty Optional until a chunk happens to be a
      * complete {@code "key": value} pair — because it runs on every delta.
      */
-    @Property(tries = 500)
-    void partialFieldParsingNeverThrows(@ForAll("answers") Answer answer,
-                                        @ForAll("cutRatio") int cutPercent) {
-        var json = "{\"text\":\"" + answer.text() + "\",\"score\":" + answer.score()
-                + ",\"confident\":" + answer.confident() + "}";
-        // Feed an arbitrary interior slice, the shape a token delta produces.
-        var inner = json.substring(1, json.length() - 1);
-        var chunk = inner.substring(0, inner.length() * cutPercent / 100);
+    @Test
+    void partialFieldParsingNeverThrows() {
+        GeneratedInputs.forAll(500, inputs -> {
+            var answer = inputs.draw(() -> answer(inputs));
+            var cutPercent = inputs.draw(() -> inputs.intBetween(0, 100));
+            var json = "{\"text\":\"" + answer.text() + "\",\"score\":" + answer.score()
+                    + ",\"confident\":" + answer.confident() + "}";
+            // Feed an arbitrary interior slice, the shape a token delta produces.
+            var inner = json.substring(1, json.length() - 1);
+            var chunk = inner.substring(0, inner.length() * cutPercent / 100);
 
-        assertDoesNotThrow(() -> {
-            var field = parser.parseField(chunk, Answer.class);
-            assertNotNull(field, "parseField must return an Optional, never null");
+            assertDoesNotThrow(() -> {
+                var field = parser.parseField(chunk, Answer.class);
+                assertNotNull(field, "parseField must return an Optional, never null");
+            });
         });
-    }
-
-    @Provide
-    Arbitrary<Integer> cutRatio() {
-        return Arbitraries.integers().between(0, 100);
     }
 
     /**
@@ -192,17 +189,20 @@ class StructuredOutputExtractionPropertyTest {
      * anything further. A non-idempotent extractor would corrupt a value that
      * legitimately begins with a brace or a fence marker.
      */
-    @Property(tries = 500)
-    void extractionIsIdempotent(@ForAll("answers") Answer answer,
-                                @ForAll("chatter") String before,
-                                @ForAll("fence") String fence) {
-        var json = "{\"text\":\"" + answer.text() + "\",\"score\":" + answer.score()
-                + ",\"confident\":" + answer.confident() + "}";
-        var wrapped = fence.isEmpty() ? before + json
-                : before + fence + "\n" + json + "\n```";
+    @Test
+    void extractionIsIdempotent() {
+        GeneratedInputs.forAll(500, inputs -> {
+            var answer = inputs.draw(() -> answer(inputs));
+            var before = inputs.draw(() -> chatter(inputs));
+            var fence = inputs.draw(() -> fence(inputs));
+            var json = "{\"text\":\"" + answer.text() + "\",\"score\":" + answer.score()
+                    + ",\"confident\":" + answer.confident() + "}";
+            var wrapped = fence.isEmpty() ? before + json
+                    : before + fence + "\n" + json + "\n```";
 
-        var once = JacksonStructuredOutputParser.extractJson(wrapped);
-        var twice = JacksonStructuredOutputParser.extractJson(once);
-        assertEquals(once, twice);
+            var once = JacksonStructuredOutputParser.extractJson(wrapped);
+            var twice = JacksonStructuredOutputParser.extractJson(once);
+            assertEquals(once, twice);
+        });
     }
 }

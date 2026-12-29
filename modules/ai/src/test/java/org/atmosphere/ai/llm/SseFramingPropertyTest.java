@@ -15,14 +15,10 @@
  */
 package org.atmosphere.ai.llm;
 
-import net.jqwik.api.Arbitraries;
-import net.jqwik.api.Arbitrary;
-import net.jqwik.api.Combinators;
-import net.jqwik.api.ForAll;
-import net.jqwik.api.Property;
-import net.jqwik.api.Provide;
 import org.atmosphere.ai.CollectingSession;
+import org.atmosphere.ai.GeneratedInputs;
 import org.atmosphere.ai.RetryPolicy;
+import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayInputStream;
@@ -41,6 +37,7 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -66,7 +63,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * <p>The transport is stubbed with a hand-written {@link HttpClient} rather
  * than a mock so a generated stream costs no mocking overhead across the
- * thousand-plus samples jqwik drives.</p>
+ * thousand-plus samples these properties draw.</p>
  */
 class SseFramingPropertyTest {
 
@@ -101,13 +98,14 @@ class SseFramingPropertyTest {
 
     // ── Generators ────────────────────────────────────────────────────────
 
+    private static final String ASCII = IntStream.range(0, 128)
+            .mapToObj(Character::toString).collect(Collectors.joining());
+
     /** JSON object payloads a provider would legitimately send. */
-    private static Arbitrary<String> wellFormedJson() {
-        var key = Arbitraries.strings().alpha().ofMinLength(1).ofMaxLength(6);
-        var text = Arbitraries.strings().alpha().numeric().ofMaxLength(12);
-        var number = Arbitraries.integers().between(-1000, 1000);
-        return Combinators.combine(key, text, number).as(
-                (k, t, n) -> "{\"" + k + "\":\"" + t + "\",\"n\":" + n + "}");
+    private static String wellFormedJson(GeneratedInputs inputs) {
+        return "{\"" + inputs.string(GeneratedInputs.LETTERS, 1, 6) + "\":\""
+                + inputs.string(GeneratedInputs.LETTERS_AND_DIGITS, 0, 12)
+                + "\",\"n\":" + inputs.intBetween(-1000, 1000) + "}";
     }
 
     /**
@@ -115,35 +113,35 @@ class SseFramingPropertyTest {
      * lines, whitespace-only {@code data:} payloads, and truncated JSON (which
      * the parser debug-skips rather than throwing).
      */
-    private static Arbitrary<Line> noiseLine() {
-        Arbitrary<Line> comments = Arbitraries.strings().ascii().ofMaxLength(20)
-                .map(s -> new Line(": " + s.replace('\n', ' ').replace('\r', ' '), null));
-        Arbitrary<Line> fields = Arbitraries.of("event: ping", "event: message",
-                        "id: 42", "retry: 1000", "", "   ")
-                .map(s -> new Line(s, null));
-        Arbitrary<Line> emptyData = Arbitraries.of("data:", "data: ", "data:    ")
-                .map(s -> new Line(s, null));
-        Arbitrary<Line> truncated = wellFormedJson()
-                .map(json -> new Line("data: " + json.substring(0, json.length() / 2), null));
-        return Arbitraries.oneOf(comments, fields, emptyData, truncated);
+    private static Line noiseLine(GeneratedInputs inputs) {
+        var text = switch (inputs.oneOf("comment", "field", "empty data", "truncated")) {
+            case "comment" -> ": " + inputs.string(ASCII, 0, 20)
+                    .replace('\n', ' ').replace('\r', ' ');
+            case "field" -> inputs.oneOf("event: ping", "event: message",
+                    "id: 42", "retry: 1000", "", "   ");
+            case "empty data" -> inputs.oneOf("data:", "data: ", "data:    ");
+            default -> {
+                var json = wellFormedJson(inputs);
+                yield "data: " + json.substring(0, json.length() / 2);
+            }
+        };
+        return new Line(text, null);
     }
 
     /** A well-formed data line, with random leading/trailing padding to be trimmed. */
-    private static Arbitrary<Line> eventLine() {
-        return Combinators.combine(
-                        wellFormedJson(),
-                        Arbitraries.strings().withChars(' ', '\t').ofMaxLength(3))
-                .as((json, pad) -> new Line("data: " + pad + json + pad, json));
+    private static Line eventLine(GeneratedInputs inputs) {
+        var json = wellFormedJson(inputs);
+        var pad = inputs.string(" \t", 0, 3);
+        return new Line("data: " + pad + json + pad, json);
     }
 
-    @Provide
-    Arbitrary<GeneratedStream> sseStreams() {
-        return Arbitraries.oneOf(eventLine(), noiseLine())
-                .list().ofMinSize(0).ofMaxSize(40)
-                .map(lines -> new GeneratedStream(
-                        lines.stream().map(Line::text).collect(Collectors.joining("\n")),
-                        lines.stream().map(Line::payloadOrNull)
-                                .filter(java.util.Objects::nonNull).toList()));
+    private static GeneratedStream sseStream(GeneratedInputs inputs) {
+        var lines = inputs.list(40,
+                () -> inputs.bool() ? eventLine(inputs) : noiseLine(inputs));
+        return new GeneratedStream(
+                lines.stream().map(Line::text).collect(Collectors.joining("\n")),
+                lines.stream().map(Line::payloadOrNull)
+                        .filter(java.util.Objects::nonNull).toList());
     }
 
     // ── Properties ────────────────────────────────────────────────────────
@@ -153,24 +151,26 @@ class SseFramingPropertyTest {
      * exactly the well-formed payloads, in order, and reports the round as
      * completed. Nothing is dropped, nothing is invented, nothing throws.
      */
-    @Property(tries = 500)
-    void recoversExactlyTheWellFormedEventsInOrder(
-            @ForAll("sseStreams") GeneratedStream stream) {
-        var seen = new ArrayList<String>();
-        var session = new CollectingSession();
+    @Test
+    void recoversExactlyTheWellFormedEventsInOrder() {
+        GeneratedInputs.forAll(500, inputs -> {
+            var stream = inputs.draw(() -> sseStream(inputs));
+            var seen = new ArrayList<String>();
+            var session = new CollectingSession();
 
-        var completed = new TestClient(stubbing(200, stream.wire()))
-                .callRunRound(request(), session, new AtomicBoolean(false),
-                        node -> seen.add(node.toString()));
+            var completed = new TestClient(stubbing(200, stream.wire()))
+                    .callRunRound(request(), session, new AtomicBoolean(false),
+                            node -> seen.add(node.toString()));
 
-        assertTrue(completed, "reading a 2xx stream to end-of-input must report completion");
-        assertFalse(session.failed(), "a well-framed 2xx stream must not surface an error");
+            assertTrue(completed, "reading a 2xx stream to end-of-input must report completion");
+            assertFalse(session.failed(), "a well-framed 2xx stream must not surface an error");
 
-        // Compare on parsed shape, not raw text: the parser hands back a
-        // JsonNode, whose toString() normalises key order and spacing.
-        var expected = stream.expectedPayloads().stream()
-                .map(SseFramingPropertyTest::normalise).toList();
-        assertEquals(expected, seen);
+            // Compare on parsed shape, not raw text: the parser hands back a
+            // JsonNode, whose toString() normalises key order and spacing.
+            var expected = stream.expectedPayloads().stream()
+                    .map(SseFramingPropertyTest::normalise).toList();
+            assertEquals(expected, seen);
+        });
     }
 
     /**
@@ -179,27 +179,30 @@ class SseFramingPropertyTest {
      * mid-line — must yield the identical event sequence, because the parser
      * reads lines, not chunks.
      */
-    @Property(tries = 300)
-    void isInsensitiveToChunkBoundaries(@ForAll("sseStreams") GeneratedStream stream,
-                                        @ForAll int splitSeed) {
-        var bytes = stream.wire().getBytes(StandardCharsets.UTF_8);
-        // A ByteArrayInputStream already hands the reader arbitrary slices via
-        // its read(byte[],int,int); force a pathological one-byte-at-a-time
-        // drip for odd seeds so the BufferedReader must re-assemble every line.
-        InputStream body = (splitSeed % 2 == 0)
-                ? new ByteArrayInputStream(bytes)
-                : new DrippingInputStream(bytes);
+    @Test
+    void isInsensitiveToChunkBoundaries() {
+        GeneratedInputs.forAll(300, inputs -> {
+            var stream = inputs.draw(() -> sseStream(inputs));
+            var drip = inputs.draw(inputs::bool);
+            var bytes = stream.wire().getBytes(StandardCharsets.UTF_8);
+            // A ByteArrayInputStream already hands the reader arbitrary slices via
+            // its read(byte[],int,int); force a pathological one-byte-at-a-time
+            // drip half the time so the BufferedReader must re-assemble every line.
+            InputStream body = drip
+                    ? new DrippingInputStream(bytes)
+                    : new ByteArrayInputStream(bytes);
 
-        var seen = new ArrayList<String>();
-        var session = new CollectingSession();
-        var completed = new TestClient(stubbing(200, body))
-                .callRunRound(request(), session, new AtomicBoolean(false),
-                        node -> seen.add(node.toString()));
+            var seen = new ArrayList<String>();
+            var session = new CollectingSession();
+            var completed = new TestClient(stubbing(200, body))
+                    .callRunRound(request(), session, new AtomicBoolean(false),
+                            node -> seen.add(node.toString()));
 
-        assertTrue(completed);
-        assertFalse(session.failed());
-        assertEquals(stream.expectedPayloads().stream()
-                .map(SseFramingPropertyTest::normalise).toList(), seen);
+            assertTrue(completed);
+            assertFalse(session.failed());
+            assertEquals(stream.expectedPayloads().stream()
+                    .map(SseFramingPropertyTest::normalise).toList(), seen);
+        });
     }
 
     /**
@@ -208,30 +211,28 @@ class SseFramingPropertyTest {
      * prefix of the events the untruncated stream would have produced. A parser
      * that emitted a partial or invented event here would corrupt the reply.
      */
-    @Property(tries = 300)
-    void truncationYieldsAPrefixAndNeverThrows(@ForAll("sseStreams") GeneratedStream stream,
-                                               @ForAll("cutRatio") int cutPercent) {
-        var full = stream.wire();
-        var cut = full.substring(0, full.length() * cutPercent / 100);
+    @Test
+    void truncationYieldsAPrefixAndNeverThrows() {
+        GeneratedInputs.forAll(300, inputs -> {
+            var stream = inputs.draw(() -> sseStream(inputs));
+            var cutPercent = inputs.draw(() -> inputs.intBetween(0, 100));
+            var full = stream.wire();
+            var cut = full.substring(0, full.length() * cutPercent / 100);
 
-        var seen = new ArrayList<String>();
-        var session = new CollectingSession();
-        // No exception may escape, whatever the cut lands mid-way through.
-        new TestClient(stubbing(200, cut)).callRunRound(
-                request(), session, new AtomicBoolean(false),
-                node -> seen.add(node.toString()));
+            var seen = new ArrayList<String>();
+            var session = new CollectingSession();
+            // No exception may escape, whatever the cut lands mid-way through.
+            new TestClient(stubbing(200, cut)).callRunRound(
+                    request(), session, new AtomicBoolean(false),
+                    node -> seen.add(node.toString()));
 
-        var expected = stream.expectedPayloads().stream()
-                .map(SseFramingPropertyTest::normalise).toList();
-        assertTrue(seen.size() <= expected.size(),
-                "truncation cannot produce MORE events than the full stream");
-        assertEquals(expected.subList(0, seen.size()), seen,
-                "the events seen must be an exact prefix of the full stream's events");
-    }
-
-    @Provide
-    Arbitrary<Integer> cutRatio() {
-        return Arbitraries.integers().between(0, 100);
+            var expected = stream.expectedPayloads().stream()
+                    .map(SseFramingPropertyTest::normalise).toList();
+            assertTrue(seen.size() <= expected.size(),
+                    "truncation cannot produce MORE events than the full stream");
+            assertEquals(expected.subList(0, seen.size()), seen,
+                    "the events seen must be an exact prefix of the full stream's events");
+        });
     }
 
     /**
@@ -240,32 +241,29 @@ class SseFramingPropertyTest {
      * valid SSE stream, which a parser that read the body before checking the
      * status would happily emit.
      */
-    @Property(tries = 200)
-    void nonSuccessStatusEmitsOneErrorAndNoEvents(
-            @ForAll("sseStreams") GeneratedStream stream,
-            @ForAll("errorStatus") int status) {
-        var seen = new ArrayList<String>();
-        var session = new CollectingSession();
+    @Test
+    void nonSuccessStatusEmitsOneErrorAndNoEvents() {
+        GeneratedInputs.forAll(200, inputs -> {
+            var stream = inputs.draw(() -> sseStream(inputs));
+            // Non-retryable so RetryPolicy.NONE cannot mask the assertion.
+            var status = inputs.draw(() -> inputs.oneOf(400, 401, 403, 404, 409, 422));
+            var seen = new ArrayList<String>();
+            var session = new CollectingSession();
 
-        var completed = new TestClient(stubbing(status, stream.wire()))
-                .callRunRound(request(), session, new AtomicBoolean(false),
-                        node -> seen.add(node.toString()));
+            var completed = new TestClient(stubbing(status, stream.wire()))
+                    .callRunRound(request(), session, new AtomicBoolean(false),
+                            node -> seen.add(node.toString()));
 
-        assertFalse(completed, "a non-2xx round must not report completion");
-        // NOTE: CollectingSession records the failure but does not override
-        // StreamingSession.hasErrored(), which therefore still reports false.
-        // failed()/failure() are this class's truthful predicates, so assert
-        // on those rather than on the un-overridden interface default.
-        assertTrue(session.failed(), "a non-2xx round must surface an error");
-        assertNotNull(session.failure(), "the surfaced error must carry a cause");
-        assertTrue(seen.isEmpty(),
-                "no event may be dispatched from a non-2xx body, even a well-framed one");
-    }
-
-    @Provide
-    Arbitrary<Integer> errorStatus() {
-        // Non-retryable so RetryPolicy.NONE cannot mask the assertion.
-        return Arbitraries.of(400, 401, 403, 404, 409, 422);
+            assertFalse(completed, "a non-2xx round must not report completion");
+            // NOTE: CollectingSession records the failure but does not override
+            // StreamingSession.hasErrored(), which therefore still reports false.
+            // failed()/failure() are this class's truthful predicates, so assert
+            // on those rather than on the un-overridden interface default.
+            assertTrue(session.failed(), "a non-2xx round must surface an error");
+            assertNotNull(session.failure(), "the surfaced error must carry a cause");
+            assertTrue(seen.isEmpty(),
+                    "no event may be dispatched from a non-2xx body, even a well-framed one");
+        });
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────
