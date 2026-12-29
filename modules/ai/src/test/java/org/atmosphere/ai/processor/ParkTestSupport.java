@@ -148,7 +148,9 @@ final class ParkTestSupport {
              * Asks, sends {@code "part A "}, waits for {@link #wakeHold}, then
              * sends {@code "part B "} and {@code "part C"} and completes.
              */
-            WAKE_IN_PARTS
+            WAKE_IN_PARTS,
+            /** Asks nothing: waits for {@link #wakeHold}, then streams the prompt to the model. */
+            HOLD_THEN_STREAM
         }
 
         static volatile Mode mode = Mode.PLAIN;
@@ -161,9 +163,9 @@ final class ParkTestSupport {
         static volatile CountDownLatch stopLoop = new CountDownLatch(1);
         static volatile CountDownLatch crashHold = new CountDownLatch(1);
         static volatile CountDownLatch crashed = new CountDownLatch(1);
-        /** Counted down once {@link Mode#WAKE_IN_PARTS} sent its first part. */
+        /** Counted down once {@link Mode#WAKE_IN_PARTS} sent its first part, or {@link Mode#HOLD_THEN_STREAM} waits. */
         static volatile CountDownLatch firstPartSent = new CountDownLatch(1);
-        /** What {@link Mode#WAKE_IN_PARTS} waits for before its other parts. */
+        /** What {@link Mode#WAKE_IN_PARTS} waits for before its other parts, and {@link Mode#HOLD_THEN_STREAM}. */
         static volatile CountDownLatch wakeHold = new CountDownLatch(1);
         /** How long the question {@link Mode#ASK_AFTER_END} asked took to end, in milliseconds. */
         static final AtomicReference<Long> ASK_MILLIS = new AtomicReference<>();
@@ -328,6 +330,15 @@ final class ParkTestSupport {
                     session.send("part B ");
                     session.send("part C");
                     session.complete();
+                }
+                case HOLD_THEN_STREAM -> {
+                    firstPartSent.countDown();
+                    try {
+                        wakeHold.await(30, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    session.stream(message);
                 }
                 default -> throw new IllegalStateException("unknown mode " + mode);
             }

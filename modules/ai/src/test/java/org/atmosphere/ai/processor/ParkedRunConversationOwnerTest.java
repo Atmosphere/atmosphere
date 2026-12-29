@@ -27,6 +27,8 @@ import org.atmosphere.ai.tool.DefaultToolRegistry;
 import org.atmosphere.config.managed.AnnotatedLifecycle;
 import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.AtmosphereResourceEvent;
+import org.atmosphere.cpr.AtmosphereResourceEventImpl;
+import org.atmosphere.cpr.AtmosphereResourceImpl;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -37,6 +39,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -369,6 +372,70 @@ class ParkedRunConversationOwnerTest {
 
         assertEquals(2, history(ALICE).size());
         assertEquals("alice", handler.trackingIdOwner(uuid));
+    }
+
+    /** Her lost connection's own run goes on: its end releases the conversation and the id, not the parked run's. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aParkedRunEndingWhileALostConnectionsRunGoesOnLeavesTheReleaseToThatRun(boolean restarted)
+            throws Exception {
+        var alice = parkFirstRunOf("alice");
+        gone(restarted, alice);
+        var node = nodeAfter(restarted);
+        loseConnectionWithARunGoing(node);
+
+        answer(node, node.opened(handler, "alice", UUID.randomUUID().toString()));
+
+        assertEquals("alice", handler.trackingIdOwner(uuid), "the id stays hers for the run going on");
+        assertEquals(2, history(ALICE).size(), "and so does the conversation");
+
+        ParkTestSupport.ParkingEndpoint.wakeHold.countDown();
+        DurableEndpointHarness.awaitThat(() -> handler.trackingIdOwner(uuid) == null, "the id is free");
+        assertEquals(2, runtime.calls.get(), "that run streamed");
+        assertTrue(store.values.isEmpty(), "cleared: " + store.values);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aLostConnectionsRunEndingFirstLeavesTheReleaseToTheParkedRun(boolean restarted) throws Exception {
+        var alice = parkFirstRunOf("alice");
+        gone(restarted, alice);
+        var node = nodeAfter(restarted);
+        loseConnectionWithARunGoing(node);
+
+        ParkTestSupport.ParkingEndpoint.wakeHold.countDown();
+        DurableEndpointHarness.awaitThat(() -> history(ALICE).size() == 2, "its turn is stored");
+        assertEquals("alice", handler.trackingIdOwner(uuid), "the id stays hers for the parked run");
+        runtime.calls.set(0);
+        answer(node, node.opened(handler, "alice", UUID.randomUUID().toString()));
+
+        DurableEndpointHarness.awaitThat(() -> handler.trackingIdOwner(uuid) == null, "the id is free");
+        assertTrue(store.values.isEmpty(), "cleared: " + store.values);
+    }
+
+    /** The parked run is the lost connection's only one: nothing else is left to release what it held. */
+    @Test
+    void theEndOfTheParkedRunOfALostConnectionReleasesTheConversationAndTheId() throws Exception {
+        var alice = parkFirstRunOf("alice");
+        handler.onStateChange(new AtmosphereResourceEventImpl((AtmosphereResourceImpl) alice, true, false));
+        first.config().resourcesFactory().remove(uuid);
+
+        answer(first, first.opened(handler, "alice", UUID.randomUUID().toString()));
+
+        DurableEndpointHarness.awaitThat(() -> handler.trackingIdOwner(uuid) == null, "the id is free");
+        assertTrue(store.values.isEmpty(), "cleared: " + store.values);
+    }
+
+    /** Alice is back under the id, prompts, and her connection drops: its run goes on for the reattach grace. */
+    private void loseConnectionWithARunGoing(DurableEndpointHarness node) throws Exception {
+        var back = node.opened(handler, "alice", uuid);
+        ParkTestSupport.ParkingEndpoint.mode = ParkTestSupport.ParkingEndpoint.Mode.HOLD_THEN_STREAM;
+        assertTrue(handler.dispatchPrompt(back, "and now?"));
+        assertTrue(ParkTestSupport.ParkingEndpoint.firstPartSent.await(10, TimeUnit.SECONDS), "its run goes");
+        ParkTestSupport.ParkingEndpoint.mode = ParkTestSupport.ParkingEndpoint.Mode.ASK_THEN_STREAM;
+        handler.onStateChange(new AtmosphereResourceEventImpl(back, true, false));
+        node.config().resourcesFactory().remove(uuid);
+        assertTrue(handler.liveConnection(uuid).isEmpty(), "her connection is gone");
     }
 
     private void endWhileTheOwnerIsBetweenTwoPolls(boolean restarted) throws Exception {

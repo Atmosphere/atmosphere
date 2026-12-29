@@ -1665,12 +1665,14 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     /**
      * What the tracking id {@code uuid} held here was released: the id is
      * free for any identity, unless a connection of its owner is live under
-     * it or being admitted, or its owner long-polls and is between two polls.
+     * it or being admitted, its owner long-polls and is between two polls, or
+     * the runs of a connection its owner lost go on: the last of them releases
+     * the conversation as its owner's, then the id.
      */
     private void releaseTrackingId(String uuid) {
         trackingIdOwners.computeIfPresent(uuid, (id, held) ->
                 held.admitting() > 0 || held.expiring() || liveConnections.containsKey(uuid)
-                        || longPollingClients.tracks(uuid) ? held : null);
+                        || longPollingClients.tracks(uuid) || deferredReleases.containsKey(uuid) ? held : null);
         releaseHoldIfUnused(uuid);
     }
 
@@ -2799,9 +2801,10 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
 
     /**
      * Whether a client goes on under the tracking id {@code uuid} here, so what
-     * the id holds is its own to leave: its connection is live or, the id being
-     * an identity's, one is being admitted, it long-polls and is between two
-     * polls, or a turn of it runs. The conversation and the id of an identity
+     * the id holds is its own to leave: its connection is live, or was lost and
+     * what it held waits for its runs to end ({@link #deferredReleases}) or,
+     * the id being an identity's, one is being admitted, it long-polls and is
+     * between two polls, or a turn of it runs. The conversation and the id of an identity
      * that then stops without a departure expire ({@link #expireTrackingId}).
      * Those of a client nobody authenticated do not: it goes on for as long as
      * its connection is live.
@@ -2811,8 +2814,14 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             return true;
         }
         var claim = trackingIdOwners.get(uuid);
-        return claim != null && (claim.admitting() > 0 || longPollingClients.tracks(uuid)
-                || AiStreamingSession.resourceHasActiveSessions(uuid));
+        if (claim != null && (claim.admitting() > 0 || longPollingClients.tracks(uuid)
+                || AiStreamingSession.resourceHasActiveSessions(uuid))) {
+            return true;
+        }
+        // Last: a departure defers its release once its runs are its sessions no more.
+        var deferred = deferredReleases.get(uuid);
+        // Back since the loss, it is released by the connection back, or expires.
+        return deferred != null && (!deferred.back() || claim != null);
     }
 
     /**
