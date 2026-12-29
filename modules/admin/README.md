@@ -90,6 +90,9 @@ The event feed streams `AdminEvent` instances over WebSocket — the dashboard e
 | `POST /api/admin/resources/{uuid}/resume` | Resume a suspended resource |
 | `POST /api/admin/tasks/{taskId}/cancel` | Cancel an A2A task |
 
+The broadcasters the framework keeps for itself, under `/__atmosphere/`, are listed but not written to:
+broadcast, unicast and destroy answer 404 for them, and the MCP tools `"success": false`.
+
 All write operations are recorded in the audit log.
 
 Every mutating endpoint passes through three gates (Correctness

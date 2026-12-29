@@ -19,6 +19,7 @@ import org.atmosphere.cpr.AtmosphereFramework;
 import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.Broadcaster;
 import org.atmosphere.cpr.BroadcasterFactory;
+import org.atmosphere.cpr.InternalChannels;
 import org.atmosphere.util.Utils;
 
 import org.slf4j.Logger;
@@ -167,6 +168,22 @@ public final class FrameworkController {
     // ── Write operations ──
 
     /**
+     * The live broadcaster an administrator may write to, or {@code null}. The
+     * channels the framework relays its own messages between nodes on
+     * ({@link InternalChannels}) are listed, but answered here as unknown: a
+     * message on one is trusted as another node's, which the right to broadcast
+     * to clients does not give, and destroying one stops its relay.
+     */
+    private static Broadcaster writable(BroadcasterFactory factory, String broadcasterId) {
+        if (InternalChannels.isInternal(broadcasterId)) {
+            logger.warn("Refused an admin write to reserved broadcaster {}", broadcasterId);
+            return null;
+        }
+        Broadcaster b = factory.lookup(broadcasterId, false);
+        return b == null || b.isDestroyed() ? null : b;
+    }
+
+    /**
      * Broadcast a message to all subscribers of a broadcaster.
      *
      * @return true if the broadcast was initiated
@@ -176,8 +193,8 @@ public final class FrameworkController {
         if (factory == null) {
             return false;
         }
-        Broadcaster b = factory.lookup(broadcasterId, false);
-        if (b == null || b.isDestroyed()) {
+        Broadcaster b = writable(factory, broadcasterId);
+        if (b == null) {
             return false;
         }
         b.broadcast(message);
@@ -194,8 +211,8 @@ public final class FrameworkController {
         if (factory == null) {
             return false;
         }
-        Broadcaster b = factory.lookup(broadcasterId, false);
-        if (b == null || b.isDestroyed()) {
+        Broadcaster b = writable(factory, broadcasterId);
+        if (b == null) {
             return false;
         }
         for (AtmosphereResource r : b.getAtmosphereResources()) {
@@ -217,8 +234,8 @@ public final class FrameworkController {
         if (factory == null) {
             return false;
         }
-        Broadcaster b = factory.lookup(broadcasterId, false);
-        if (b == null || b.isDestroyed()) {
+        Broadcaster b = writable(factory, broadcasterId);
+        if (b == null) {
             return false;
         }
         b.destroy();

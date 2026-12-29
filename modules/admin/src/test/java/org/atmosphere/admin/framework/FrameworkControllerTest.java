@@ -214,6 +214,27 @@ public class FrameworkControllerTest {
         assertFalse(ctrl.broadcast("/chat", "hello"));
     }
 
+    // ── internal channels ──
+
+    /** They carry the framework's own messages between nodes: listed, but not written to. */
+    @Test
+    public void testInternalChannelIsListedButNotWrittenTo() {
+        var id = "/__atmosphere/approvals";
+        var resource = mockResource("uuid-1", "WEBSOCKET", true, false);
+        var broadcaster = mockBroadcaster(id, false);
+        when(broadcaster.getAtmosphereResources()).thenReturn(List.of(resource));
+        when(factory.lookup(id, false)).thenReturn(broadcaster);
+        when(factory.lookupAll()).thenReturn(List.of(broadcaster));
+
+        assertFalse(controller.broadcast(id, "forged"));
+        assertFalse(controller.unicast(id, "uuid-1", "forged"));
+        assertFalse(controller.destroyBroadcaster(id));
+        verify(broadcaster, never()).broadcast("forged");
+        verify(broadcaster, never()).broadcast("forged", resource);
+        verify(broadcaster, never()).destroy();
+        assertEquals(id, controller.listBroadcasters().getFirst().get("id"));
+    }
+
     // ── unicast ──
 
     @Test
