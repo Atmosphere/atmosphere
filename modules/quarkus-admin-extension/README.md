@@ -46,7 +46,11 @@ Installed features: [atmosphere, atmosphere-admin, cdi, rest, rest-jackson, ...]
 - **`AdminResource`** — Jakarta REST `@Path("/api/admin")` resource with all endpoints
 - **`AdminProcessor`** — `@BuildStep` processor that registers CDI beans, reflection targets, and Jandex indexing
 - **Dashboard HTML** — served automatically from `META-INF/resources/admin/`
-- **Event stream** — `AdminEventHandler` registered as an Atmosphere handler at `/atmosphere/admin/events`
+- **Event stream** — `AdminEventHandler` registered as an Atmosphere handler at `/atmosphere/admin/events`. Everybody
+  receives it by default. With `atmosphere.admin.http-read-auth-required=true` a caller needs the value of
+  `atmosphere.admin.auth.token`, in the `X-Atmosphere-Auth` header or query parameter, or an identity of Quarkus
+  Security's, with the role when `atmosphere.admin.required-role` is set. Anybody else is answered `401` or `403` over
+  HTTP, and has its WebSocket closed. See [Event Stream](../admin/README.md#event-stream)
 
 ## REST API
 

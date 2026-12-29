@@ -21,7 +21,7 @@ Add this alongside your Atmosphere starter. The admin control plane auto-configu
 | `/atmosphere/admin/` | Real-time dashboard UI with live event feed |
 | `/api/admin/overview` | System overview JSON (status, connections, agents, tasks, runtime) |
 | `/api/admin/*` | Full REST API (63 endpoints across `AtmosphereAdminEndpoint`'s `@GetMapping` / `@PostMapping` / `@DeleteMapping` declarations) |
-| `/atmosphere/admin/events` | WebSocket event stream (via Atmosphere itself) |
+| `/atmosphere/admin/events` | [Event stream](#event-stream) (via Atmosphere itself) |
 | MCP tools | `atmosphere_overview`, `atmosphere_list_agents`, etc. |
 
 ## Packaging Matrix
@@ -90,7 +90,8 @@ The event feed streams `AdminEvent` instances over WebSocket — the dashboard e
 | `POST /api/admin/resources/{uuid}/resume` | Resume a suspended resource |
 | `POST /api/admin/tasks/{taskId}/cancel` | Cancel an A2A task |
 
-The broadcasters the framework keeps for itself, under `/__atmosphere/`, are listed but not written to:
+The broadcasters the framework keeps for itself, under `/__atmosphere/` (that of the
+[event stream](#event-stream) is one), are listed but not written to:
 broadcast, unicast and destroy answer 404 for them, and the MCP tools `"success": false`.
 
 All write operations are recorded in the audit log.
@@ -137,6 +138,10 @@ anonymous readers then receive `401`. Wired by
 (a JAX-RS `@Provider`) on Quarkus. Multi-tenant operators who
 expose `/api/admin/*` on a routable network flip this one flag.
 
+The [event stream](#event-stream) obeys this flag too, on every transport.
+Its events carry metadata (connection ids, broadcaster ids, transports,
+counts), so the content gates below do not apply to it.
+
 #### Default-deny content reads
 
 Some read endpoints carry **arbitrary user/model content**, not just
@@ -176,6 +181,8 @@ that role:
   from anonymous callers: the general one
   (`atmosphere.admin.http-read-auth-required=true`), the workspace one or the
   content one;
+- **on the [event stream](#event-stream)**, while
+  `atmosphere.admin.http-read-auth-required=true`;
 - **through the [MCP tools](#mcp-tools-ai-manages-ai)**, for the write and
   parked-run tools, and for the three tools that return recorded content as long
   as `atmosphere.admin.content-read-auth-required` is not `false`.
@@ -531,15 +538,33 @@ starter wires this automatically; resolution happens per run, so toggling
 the batch surface off falls back to the direct path with no restart of the
 runner.
 
-## WebSocket Event Stream
+## Event Stream
 
-Connect to `/atmosphere/admin/events` to receive real-time `AdminEvent` JSON:
+Connect to `/atmosphere/admin/events`, over WebSocket or any other transport of Atmosphere's, to receive real-time `AdminEvent` JSON:
 
 ```json
 {"type":"ResourceConnected","uuid":"abc123","transport":"WEBSOCKET","broadcaster":"/atmosphere/agent/ceo","timestamp":"..."}
 {"type":"MessageBroadcast","broadcasterId":"/atmosphere/agent/ceo","resourceCount":3,"timestamp":"..."}
-{"type":"AgentSessionStarted","agentName":"ceo","sessionId":"xyz789","timestamp":"..."}
 ```
+
+### Who receives it
+
+Everybody by default, as for the metadata reads of `/api/admin/*`. With `atmosphere.admin.http-read-auth-required=true` a caller needs what those reads need:
+
+- a token, in the `X-Atmosphere-Auth` header or, as a browser can set no header on a WebSocket or an `EventSource`, in the query parameter of that name: `/atmosphere/admin/events?X-Atmosphere-Auth=<token>`. On Spring Boot it is one the application's `TokenValidator` bean accepts, on Quarkus the value of `atmosphere.admin.auth.token`. A query string may end up in access logs;
+- or an identity of the container's (Spring Security, Quarkus Security), with the role when `atmosphere.admin.required-role` is set.
+
+A user whom an `AuthInterceptor` of the application signed in with another validator is not an administrator, and is refused.
+
+A caller with no such credentials is answered `401`, one without the role `403`; neither is subscribed or sent an event. That is the HTTP status over SSE, streaming and long-polling, where each poll is asked again. A WebSocket sees no status: the container has accepted the upgrade by the time Atmosphere refuses the caller, so the client's `onopen` may run before the connection is closed, with code 1000. A WebSocket or a stream already accepted stays open when its token expires. A credential that cannot be checked is refused.
+
+The dashboard page opens the stream without a token. With the flag on, its live events need an identity the browser sends by itself (a session cookie, HTTP Basic).
+
+An application that registers the handler itself, `framework.addAtmosphereHandler(AdminEventHandler.ADMIN_BROADCASTER_ID, new AdminEventHandler(), interceptors)`, serves every caller. `AdminEventHandler.register(framework, new AdminReadGate(settings))` registers it with the check, on the application's own `AdminReadGate.Settings`.
+
+### The broadcaster behind it
+
+The events are sent on the broadcaster `/__atmosphere/admin/events` (`AdminEventHandler.CHANNEL`), which no client can name: a gRPC or MCP topic, a request path or an admin write that does is refused. The broadcaster `/atmosphere/admin/events`, which exists for the path, carries no event, and what is broadcast to it reaches no client of the stream.
 
 ### Event Types
 
@@ -550,12 +575,8 @@ Connect to `/atmosphere/admin/events` to receive real-time `AdminEvent` JSON:
 | `BroadcasterCreated` | id |
 | `BroadcasterDestroyed` | id |
 | `MessageBroadcast` | broadcasterId, resourceCount |
-| `AgentSessionStarted` | agentName, sessionId |
-| `AgentSessionEnded` | agentName, sessionId, duration, messageCount |
-| `TaskStateChanged` | taskId, oldState, newState |
-| `AgentDispatched` | coordinationId, agentName, skill |
-| `AgentCompleted` | coordinationId, agentName, duration |
-| `ControlActionExecuted` | principal, action, target, success |
+
+`AdminEvent` also declares `AgentSessionStarted`, `AgentSessionEnded`, `TaskStateChanged`, `AgentDispatched`, `AgentCompleted` and `ControlActionExecuted`. Nothing sends them today.
 
 ## MCP Tools (AI-manages-AI)
 
@@ -605,6 +626,7 @@ atmosphere.admin.workflow.engine=plan      # Workflow engine: plan (default) or 
 | `McpController` | MCP tool/resource/prompt registry inspection |
 | `AdminEvent` | Sealed interface — 11 event types for real-time streaming |
 | `AdminEventHandler` | Atmosphere handler at `/atmosphere/admin/events` |
+| `AdminReadGate` | Decides who may open the event stream |
 | `AdminEventProducer` | Hooks into framework listeners, produces events |
 | `AdminMcpBridge` | Registers operations as MCP tools |
 | `ControlAuthorizer` | SPI for gating write operations and MCP content reads |
