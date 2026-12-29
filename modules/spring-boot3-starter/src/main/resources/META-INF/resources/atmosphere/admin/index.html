@@ -306,10 +306,12 @@ function readFailure(status) {
 async function loadDashboard() {
   const ov = await api('/overview');
   if (!ov) return;
-  if (streamRefused) {
-    // Refused as this read was, so served as it is.
-    streamRefused = false;
-    connectEventStream();
+  if (streamRefused && !(await streamRefusal(true))) {
+    // Another load may have connected meanwhile.
+    if (streamRefused) {
+      streamRefused = false;
+      connectEventStream();
+    }
   }
   setMarkup('stats-grid', joinMarkup([
     stat('Status', ov.status, ov.status === 'UP' ? 'up' : ''),
@@ -544,13 +546,15 @@ async function refreshDashboard() {
 }
 
 // Set while the server refuses the stream: loadDashboard() connects again once
-// its own read is served, at the latest on the 15 s tick after signing in.
+// it is served, at the latest on the 15 s tick after signing in.
 let streamRefused = false;
 
 function connectEventStream() {
   const indicator = document.getElementById('status-indicator');
   const feed = document.getElementById('event-feed');
   let ws;
+  const askedAt = Date.now();
+  let received = false;
   try {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     ws = new WebSocket(proto + '//' + location.host + '/atmosphere/admin/events');
@@ -567,6 +571,7 @@ function connectEventStream() {
     loadDashboard();
   };
   ws.onmessage = (e) => {
+    received = true;
     try {
       const ev = JSON.parse(e.data);
       const time = new Date().toLocaleTimeString();
@@ -580,8 +585,9 @@ function connectEventStream() {
   };
   ws.onclose = async () => {
     indicator.textContent = 'Event stream: disconnected (reconnecting...)';
-    const status = await overviewStatus();
-    if (status === 401 || status === 403) {
+    // A connection that lasted was served: only the reads can say it no longer is.
+    const status = await streamRefusal(!received && Date.now() - askedAt < 2000);
+    if (status) {
       showStreamRefused(status);
       return;
     }
@@ -590,13 +596,27 @@ function connectEventStream() {
 }
 
 // The browser does not say why a socket closed, and a refused one opens first:
-// the server refuses it once the upgrade is done. It refuses the stream when it
-// refuses this read, whose status says so. Null when no answer came.
-async function overviewStatus() {
+// the server refuses it once the upgrade is done. The status of an HTTP request
+// says so: 401 or 403, or null when nothing refuses the stream. It is refused when
+// the overview read is, and, asked of the stream itself, when what guards the
+// application's own connections refuses it.
+async function streamRefusal(askStream) {
+  const refused = (status) => status === 401 || status === 403 ? status : null;
+  return refused(await statusOf(API + '/overview'))
+    ?? (askStream ? refused(await statusOf('/atmosphere/admin/events?X-Atmosphere-Transport=sse')) : null);
+}
+
+// Null when no answer came in time. The body is not read: a stream's has no end.
+async function statusOf(url) {
+  const request = new AbortController();
+  const timer = setTimeout(() => request.abort(), 5000);
   try {
-    return (await fetch(API + '/overview', { signal: AbortSignal.timeout(5000) })).status;
+    return (await fetch(url, { signal: request.signal })).status;
   } catch(e) {
     return null;
+  } finally {
+    clearTimeout(timer);
+    request.abort();
   }
 }
 

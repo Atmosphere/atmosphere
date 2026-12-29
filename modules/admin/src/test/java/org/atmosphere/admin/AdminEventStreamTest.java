@@ -283,10 +283,12 @@ class AdminEventStreamTest {
     private void assertReceives(Socket client) throws Exception {
         client.written.setLength(0);
         framework.getBroadcasterFactory().lookup("/app/topic", true).broadcast("hello").get(5, TimeUnit.SECONDS);
-        for (int i = 0; i < 500 && !client.written.toString().contains("MessageBroadcast"); i++) {
+        // The event of an earlier broadcast can still come first.
+        var event = "\"broadcasterId\":\"/app/topic\"";
+        for (int i = 0; i < 500 && !client.written.toString().contains(event); i++) {
             Thread.sleep(10);
         }
-        assertTrue(client.written.toString().contains("\"broadcasterId\":\"/app/topic\""), client.written::toString);
+        assertTrue(client.written.toString().contains(event), client.written::toString);
     }
 
     private Broadcaster broadcaster(String id) {

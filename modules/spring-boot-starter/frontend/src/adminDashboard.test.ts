@@ -385,6 +385,25 @@ describe.each(DASHBOARDS)('admin dashboard (%s)', (_host, html) => {
     expect(d.sockets).toHaveLength(2)
   })
 
+  /** On Spring Boot a TokenValidator bean guards the connections, whatever the reads answer. */
+  it('says so when only the stream is refused, and connects once it is served', async () => {
+    vi.useFakeTimers()
+    let stream: Route = { status: 401, body: {} }
+    const d = boot(html, { '/overview': OVERVIEW, '/atmosphere/admin/events': () => stream })
+    await vi.advanceTimersByTimeAsync(0)
+    d.sockets[0].onopen?.()
+    d.sockets[0].onclose?.()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(indicator(d)).toBe('Event stream: access denied (HTTP 401)')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(d.sockets).toHaveLength(1)
+    expect(indicator(d)).toBe('Event stream: access denied (HTTP 401)')
+
+    stream = { status: 200, body: {} }
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(d.sockets).toHaveLength(2)
+  })
+
   it('keeps the events it received when a later connection is refused', async () => {
     vi.useFakeTimers()
     let overview: Route = OVERVIEW
