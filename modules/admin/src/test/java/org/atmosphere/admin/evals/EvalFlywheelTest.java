@@ -165,10 +165,9 @@ class EvalFlywheelTest {
         assertTrue(controller.observeLive("the question", "the answer", "alex").isEmpty());
 
         var entries = auditLog.entries();
-        assertEquals(List.of(run.id(), "live"),
+        assertEquals(List.of(run.id()),
                 entries.stream().map(ControlAuditLog.AuditEntry::target).toList());
         assertEquals("live turn scored (baseline=live passed=false judge=judge)", entries.getFirst().message());
-        assertEquals("live turn not scored", entries.getLast().message());
         for (var entry : entries) {
             assertEquals("alex", entry.principal());
             assertEquals("evals.write", entry.action());
@@ -177,17 +176,17 @@ class EvalFlywheelTest {
     }
 
     @Test
-    void aLiveTurnIsRecordedWithoutAScorerAndNotWhenDenied() {
+    void aLiveTurnThatIsNotScoredIsNotRecorded() {
         var auditLog = new ControlAuditLog(10);
         var unscored = new EvalController(new InMemoryEvalRunStore(), new InMemoryEvalDatasetStore(),
                 CoordinationJournal.NOOP, null, ALLOW, auditLog);
         assertTrue(unscored.observeLive("q", "a", "alex").isEmpty());
-        assertEquals(1, auditLog.entries().size());
+        assertEquals(0, auditLog.entries().size());
 
         var denied = new EvalController(new InMemoryEvalRunStore(), new InMemoryEvalDatasetStore(),
                 CoordinationJournal.NOOP, null, ControlAuthorizer.DENY_ALL, auditLog);
         assertThrows(SecurityException.class, () -> denied.observeLive("q", "a", "intruder"));
-        assertEquals(1, auditLog.entries().size());
+        assertEquals(0, auditLog.entries().size());
     }
 
     @Test

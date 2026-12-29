@@ -483,9 +483,9 @@ currently at version 1.
 
 `POST /api/admin/evals/score` (`{"prompt":"...","response":"..."}`, on the
 Spring Boot 4 starter like the rest of the eval API) hands a live turn to the
-application's `SampledLiveScorer` bean. Each allowed call is one entry of the
-audit log, whether the turn was sampled or not: who sent it and, when it was
-scored, the run's id, baseline and verdict, never the prompt or the response.
+application's `SampledLiveScorer` bean. A turn that is scored is one entry of the
+audit log: who sent it, the run's id, its baseline and verdict, never the prompt
+or the response. One that is not sampled changes nothing and leaves none.
 
 ### Running Evals
 
