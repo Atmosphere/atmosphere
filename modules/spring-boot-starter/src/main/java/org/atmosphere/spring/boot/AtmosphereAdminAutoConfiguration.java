@@ -468,11 +468,14 @@ public class AtmosphereAdminAutoConfiguration {
          * {@code atmosphere.admin.content-read-auth-required=false}.
          *
          * <p>Gated with them, for the same reason: the journal's tree view, an
-         * agent's rules, facts and stored conversations, the pending workflow
+         * agent's rules, facts and stored conversations, the workflow definitions
+         * (agent arguments, approval messages) and the pending workflow
          * approvals (tool arguments), eval runs and datasets (prompts and
          * answers) and A2A tasks (their status messages).</p>
          *
-         * <p>Deliberately NOT gated: {@code /governance/summary},
+         * <p>Deliberately NOT gated: {@code /workflow/plans} and its
+         * {@code verify} (the {@code @Orchestration} plans the application's
+         * own code declares), {@code /governance/summary},
          * {@code /governance/health}, {@code /governance/policies} (policy
          * metadata, no request content) and {@code /governance/commitments}
          * (Ed25519-signed records meant for external SIEM verification against
@@ -486,7 +489,7 @@ public class AtmosphereAdminAutoConfiguration {
             return uri != null
                     && uri.matches(".*/api/admin/(governance/decisions|audit|journal(/[^/]+(/(log|tree))?)?"
                             + "|tape/runs(/[^/]+/(steps|replay))?|ai/dev/inspector|ai/lineage"
-                            + "|agents/[^/]+/(rules|facts|conversation/[^/]+)|workflow/approvals"
+                            + "|agents/[^/]+/(rules|facts|conversation/[^/]+)|workflow(/(?!plans$)[^/]+)?"
                             + "|evals/(runs|dataset)(/[^/]+)?|tasks(/[^/]+)?)$");
         }
 

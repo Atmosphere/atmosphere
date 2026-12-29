@@ -50,7 +50,7 @@ class AdminReadGateRoutingHttpTest {
             "tape/runs/r1/replay", "ai/dev/inspector", "ai/lineage", "governance/decisions",
             "agents/shop/plan", "agents/shop/files", "agents/shop/files/content",
             "journal/c1/tree", "agents/shop/rules", "agents/shop/facts", "agents/shop/conversation/s1",
-            "workflow/approvals", "evals/runs", "evals/runs/r1", "evals/dataset", "evals/dataset/d1",
+            "workflow", "workflow/wf-1", "workflow/approvals", "evals/runs", "evals/runs/r1", "evals/dataset", "evals/dataset/d1",
             "tasks", "tasks/t1");
 
     @LocalServerPort
@@ -158,13 +158,17 @@ class AdminReadGateRoutingHttpTest {
             "/api/admin/metrics/all", "/api/admin/overview", "/api/admin/protocols",
             "/api/admin/resources", "/api/admin/rooms", "/api/admin/runtimes",
             "/api/admin/runtimes/active", "/api/admin/verifier/examples", "/api/admin/verifier/summary",
-            "/api/admin/workflow", "/api/admin/workflow/plans", "/api/admin/workflow/plans/{coordinator}/{name}/verify",
-            "/api/admin/workflow/{id}", "/api/admin/workspace/owners");
+            "/api/admin/workflow/plans", "/api/admin/workflow/plans/{coordinator}/{name}/verify",
+            "/api/admin/workspace/owners");
 
     @org.junit.jupiter.api.Test
     void theOpenReadPlaneStaysOpen() throws Exception {
         assertEquals(200, get("/api/admin/overview", null).statusCode());
         assertEquals(200, get("/api/admin/overview;x", null).statusCode());
+        // Beside the gated /workflow/{id}, and spelled like it.
+        for (var plans : List.of("workflow/plans", "workflow/plans;x", "workflow/plan%73", "workflow/plans/ops/p1/verify")) {
+            org.junit.jupiter.api.Assertions.assertNotEquals(401, get("/api/admin/" + plans, null).statusCode(), plans);
+        }
     }
 
     @org.junit.jupiter.api.Test

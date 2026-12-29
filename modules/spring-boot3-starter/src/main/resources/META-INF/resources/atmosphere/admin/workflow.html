@@ -118,6 +118,14 @@
     setStatus('Loading workflows…');
     try {
       const r = await fetch(API);
+      if (r.status === 404) {
+        renderNotServed();
+        return;
+      }
+      if (r.status === 401 || r.status === 403) {
+        await renderRefused(r.status);
+        return;
+      }
       if (!r.ok) throw new Error('GET ' + API + ' returned ' + r.status);
       loaded = await r.json();
       renderList(loaded);
@@ -125,6 +133,38 @@
     } catch (e) {
       setStatus('Failed to load workflows: ' + e.message, 'error');
     }
+  }
+
+  // The definitions are refused to an anonymous reader by default, before the
+  // request is routed: a host that ships this page without the routes (the
+  // Spring Boot 3 starter) answers the same 401. The plans beside them are open
+  // unless the application gates every admin read, so they tell which it is.
+  async function renderRefused(status) {
+    loaded = [];
+    const plans = await fetch(API + '/plans');
+    if (plans.status === 404) {
+      renderNotServed();
+      return;
+    }
+    if (plans.status === 401 || plans.status === 403) {
+      els.list.innerHTML = `<li class="empty">Access denied (HTTP ${status})</li>`;
+      setStatus(`This application refused the read (HTTP ${status}) before looking for the workflow API `
+        + '(' + API + '), which it may not serve. The Spring Boot 4 starter serves it: authenticate '
+        + 'the request. The Spring Boot 3 starter has none, and no credentials will load it.', 'error');
+      return;
+    }
+    els.list.innerHTML = `<li class="empty">Access denied (HTTP ${status}). This read returns workflow definitions `
+      + '(agent arguments, approval messages) and is default-deny: authenticate the request, or set '
+      + '<code>atmosphere.admin.content-read-auth-required=false</code> to open it.</li>';
+    setStatus('');
+  }
+
+  function renderNotServed() {
+    loaded = [];
+    els.list.innerHTML = '<li class="empty">Not available</li>';
+    els.newBtn.disabled = true;
+    setStatus('This application does not serve the workflow API (' + API + '): the Spring Boot 3 '
+      + 'starter has none. Use atmosphere-spring-boot-starter on Spring Boot 4.', 'error');
   }
 
   function renderList(items) {

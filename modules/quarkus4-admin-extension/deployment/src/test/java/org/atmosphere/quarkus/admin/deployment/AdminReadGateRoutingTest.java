@@ -58,6 +58,8 @@ public class AdminReadGateRoutingTest {
             "/api/admin/agents/a/rules", "/api/admin/agents/a/rules/", "/api/admin/agents/a/rules;x",
             "/api/admin/agents/a/facts", "/api/admin/agents/a/facts/", "/api/admin/agents/a/facts;x",
             "/api/admin/agents/a/conversation/s1", "/api/admin/agents/a/conversation/s1/", "/api/admin/agents/a/conversation/s1;x",
+            "/api/admin/workflow", "/api/admin/workflow/", "/api/admin/workflow;x",
+            "/api/admin/workflow/wf-1", "/api/admin/workflow/wf-1/", "/api/admin/workflow/wf-1;x",
             "/api/admin/workflow/approvals", "/api/admin/workflow/approvals/", "/api/admin/workflow/approvals;x",
             "/api/admin/tasks", "/api/admin/tasks/", "/api/admin/tasks;x",
             "/api/admin/tasks/t1", "/api/admin/tasks/t1/", "/api/admin/tasks/t1;x"})
@@ -71,7 +73,8 @@ public class AdminReadGateRoutingTest {
      * that a gated read is being served.
      */
     @ParameterizedTest
-    @ValueSource(strings = {"/api/admin/journal/a%2Fb/tree", "/api/admin/agents/a%2Fb/facts?userId=u"})
+    @ValueSource(strings = {"/api/admin/journal/a%2Fb/tree", "/api/admin/agents/a%2Fb/facts?userId=u",
+            "/api/admin/workflow/a%2Fb"})
     public void anEncodedSlashInAnIdIsStillTheGatedRead(String path) throws Exception {
         assertEquals(401, status(path), "anonymous GET " + path);
     }
@@ -80,6 +83,10 @@ public class AdminReadGateRoutingTest {
     public void theOpenReadPlaneStaysOpen() throws Exception {
         assertNotEquals(401, status("/api/admin/overview"), "a metadata read needs no credentials by default");
         assertNotEquals(401, status("/api/admin/overview/"));
+        // Beside the gated /workflow/{id}, and spelled like it.
+        for (var plans : new String[] {"plans", "plans/", "plans;x", "plan%73", "plans/ops/p1/verify"}) {
+            assertNotEquals(401, status("/api/admin/workflow/" + plans), plans);
+        }
     }
 
     private int status(String path) throws Exception {

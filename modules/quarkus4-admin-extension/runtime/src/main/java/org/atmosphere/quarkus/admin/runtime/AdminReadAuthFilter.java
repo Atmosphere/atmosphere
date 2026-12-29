@@ -181,11 +181,14 @@ public class AdminReadAuthFilter implements ContainerRequestFilter {
      * arbitrary user/model content — {@code /governance/decisions} (message +
      * response previews and session ids), {@code /audit} (message bodies +
      * principals), {@code /journal} (+ {@code /journal/{id}} and
-     * {@code /journal/{id}/log}, coordination content) and {@code /ai/lineage}
+     * {@code /journal/{id}/log}, coordination content), {@code /workflow}
+     * (+ {@code /workflow/{id}} and {@code /workflow/approvals}: agent
+     * arguments and approval messages) and {@code /ai/lineage}
      * (user and conversation ids per turn). Default-DENY (returns
      * true) unless a demo opts out with
      * {@code atmosphere.admin.content-read-auth-required=false}. Metadata
-     * surfaces ({@code governance/summary|health|policies|commitments}) are NOT
+     * surfaces ({@code governance/summary|health|policies|commitments}) and
+     * {@code workflow/plans}, the plans the application's code declares, are NOT
      * matched and stay on the open read plane.
      */
     private static boolean isSensitiveContentRead(String path) {
@@ -204,7 +207,7 @@ public class AdminReadAuthFilter implements ContainerRequestFilter {
         return path != null
                 && path.matches(".*api/admin/(governance/decisions|audit|journal(/[^/]+(/(log|tree))?)?"
                         + "|tape/runs(/[^/]+/(steps|replay))?|ai/dev/inspector|ai/lineage"
-                        + "|agents/[^/]+/(rules|facts|conversation/[^/]+)|workflow/approvals"
+                        + "|agents/[^/]+/(rules|facts|conversation/[^/]+)|workflow(/(?!plans$)[^/]+)?"
                         + "|evals/(runs|dataset)(/[^/]+)?|tasks(/[^/]+)?)$");
     }
 

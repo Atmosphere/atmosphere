@@ -197,6 +197,8 @@ test.describe('Admin REST API', () => {
       '/api/admin/journal',
       '/api/admin/tasks',
       '/api/admin/evals/runs',
+      '/api/admin/workflow',
+      '/api/admin/workflow/wf-1',
       '/api/admin/workflow/approvals',
     ]) {
       const res = await request.get(`${server.baseUrl}${path}`);

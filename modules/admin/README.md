@@ -147,6 +147,7 @@ opt-in read gate above — an anonymous reader gets `401` out of the box:
 | `GET /api/admin/audit` | broadcast/unicast message bodies + principals | `atmosphere.admin.content-read-auth-required` |
 | `GET /api/admin/journal`, `/journal/{id}`, `/journal/{id}/log`, `/journal/{id}/tree` | agent-to-agent coordination content | `atmosphere.admin.content-read-auth-required` |
 | `GET /api/admin/agents/{id}/rules`, `/facts`, `/conversation/{sessionId}` | an agent's rules, remembered facts and stored conversations | `atmosphere.admin.content-read-auth-required` |
+| `GET /api/admin/workflow`, `/workflow/{id}` | workflow definitions: agent arguments, approval messages | `atmosphere.admin.content-read-auth-required` |
 | `GET /api/admin/workflow/approvals` | pending tool approvals with their arguments | `atmosphere.admin.content-read-auth-required` |
 | `GET /api/admin/evals/runs`, `/evals/runs/{id}`, `/evals/dataset`, `/evals/dataset/{id}` | eval prompts and answers | `atmosphere.admin.content-read-auth-required` |
 | `GET /api/admin/tasks`, `/tasks/{id}` | A2A task status messages | `atmosphere.admin.content-read-auth-required` |
@@ -154,7 +155,7 @@ opt-in read gate above — an anonymous reader gets `401` out of the box:
 Governance **metadata** (`/governance/summary`, `/health`, `/policies`)
 and the Ed25519-signed `/governance/commitments` stream carry no user
 content and stay on the open read plane, as do `/flow`, `/flow/{id}`,
-`/evals/baselines` and `/workflow/plans`. A demo that wants the
+`/evals/baselines`, `/workflow/plans` and `/workflow/plans/{coordinator}/{name}/verify`. A demo that wants the
 corresponding console tabs without a token opts out explicitly — e.g.
 `atmosphere.admin.content-read-auth-required: false` — accepting that it
 exposes recorded prompt/response previews to anonymous callers. Enforced
@@ -324,8 +325,8 @@ edit / delete workflows from the UI at `/atmosphere/admin/workflow.html`,
 and run them and answer their approval gates over HTTP:
 
 ```bash
-curl http://localhost:8080/api/admin/workflow                  # list
-curl http://localhost:8080/api/admin/workflow/{id}             # one
+curl -H 'X-Atmosphere-Auth: <token>' http://localhost:8080/api/admin/workflow       # list
+curl -H 'X-Atmosphere-Auth: <token>' http://localhost:8080/api/admin/workflow/{id}  # one
 curl -X POST http://localhost:8080/api/admin/workflow \         # save
      -H 'Content-Type: application/json' -d '{…manifest…}'
 curl -X DELETE http://localhost:8080/api/admin/workflow/{id}    # delete
@@ -335,6 +336,10 @@ curl -H 'X-Atmosphere-Auth: <token>' http://localhost:8080/api/admin/workflow/ap
 curl -X POST http://localhost:8080/api/admin/workflow/approvals/{approvalId} \
      -H 'Content-Type: application/json' -d '{"approve":true}'  # answer one
 ```
+
+Listing and reading the definitions is
+[default-deny](#default-deny-content-reads), as their approvals are: the page
+names what to do when its read is refused.
 
 Save, delete, run and answering an approval route through
 `ControlAuthorizer` (`workflow.write`, `workflow.delete`, `workflow.run`,

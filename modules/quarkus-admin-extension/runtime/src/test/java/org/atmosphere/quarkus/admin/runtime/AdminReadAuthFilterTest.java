@@ -194,6 +194,9 @@ class AdminReadAuthFilterTest {
                 "/api/admin/agents/shop/facts",
                 "/api/admin/agents/shop/conversation/s1",
                 "/api/admin/workflow/approvals",
+                "/api/admin/workflow",
+                "/api/admin/workflow/wf-1",
+                "/api/admin/workflow/plans-2",
                 "/api/admin/evals/runs",
                 "/api/admin/evals/runs/r1",
                 "/api/admin/evals/dataset",
@@ -216,6 +219,8 @@ class AdminReadAuthFilterTest {
         for (var path : new String[]{
                 "/api/admin/governance/summary",
                 "/api/admin/governance/commitments",
+                "/api/admin/workflow/plans",
+                "/api/admin/workflow/plans/ops/onboarding/verify",
                 "/api/admin/ai/lineage/status",
                 "/api/admin/overview"}) {
             var ctx = mockReadRequest(path, null, null);

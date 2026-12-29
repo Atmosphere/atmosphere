@@ -7,6 +7,13 @@ import sb3Dashboard from '../../../spring-boot3-starter/src/main/resources/META-
 import quarkusDashboard from '../../../quarkus-admin-extension/runtime/src/main/resources/META-INF/resources/admin/index.html?raw'
 import sb4Evals from '../../src/main/resources/META-INF/resources/atmosphere/admin/evals.html?raw'
 import sb3Evals from '../../../spring-boot3-starter/src/main/resources/META-INF/resources/atmosphere/admin/evals.html?raw'
+import sb4Workflows from '../../src/main/resources/META-INF/resources/atmosphere/admin/workflow.html?raw'
+import sb3Workflows from '../../../spring-boot3-starter/src/main/resources/META-INF/resources/atmosphere/admin/workflow.html?raw'
+
+const WORKFLOW_PAGES: Array<[string, string]> = [
+  ['spring-boot-starter', sb4Workflows],
+  ['spring-boot3-starter', sb3Workflows],
+]
 
 const EVAL_PAGES: Array<[string, string]> = [
   ['spring-boot-starter', sb4Evals],
@@ -229,6 +236,72 @@ describe.each(EVAL_PAGES)('eval dashboard (%s)', (_host, html) => {
     expect(d.doc.querySelector('#baseline-table')!.textContent).toContain('smoke')
     expect(d.doc.querySelector('#runs-table')!.textContent).toContain('Access denied (HTTP 401)')
     expect(d.doc.getElementById('record-runs')!.hidden).toBe(false)
+  })
+})
+
+describe.each(WORKFLOW_PAGES)('workflow page (%s)', (_host, html) => {
+  const list = (d: Dashboard) => d.doc.getElementById('workflow-list')!.textContent
+  const status = (d: Dashboard) => d.doc.getElementById('status')!.textContent
+  const createButton = (d: Dashboard) => d.doc.getElementById('new-workflow') as HTMLButtonElement
+
+  /**
+   * Workflow definitions are default-deny: the list kept saying "Loading" and
+   * the page reported a failed GET, which says neither what was refused nor
+   * how to open it.
+   */
+  it.each([401, 403])('says a refused read of the definitions is one, and what opens it (%i)', async (code) => {
+    const d = boot(html, {
+      '/workflow/plans': { status: 503, body: { error: 'Workflow engine not wired' } },
+      '/workflow': { status: code, body: { error: 'Refused' } },
+    })
+    await settle()
+
+    expect(list(d)).toContain(`Access denied (HTTP ${code})`)
+    expect(list(d)).toContain('content-read-auth-required=false')
+    expect(list(d)).not.toContain('Loading')
+    expect(status(d)).toBe('')
+    expect(createButton(d).disabled).toBe(false)
+  })
+
+  /** The flag above would open nothing when the general gate refuses every read. */
+  it.each([401, 403])('says every admin read was refused, on a host that may serve none (%i)', async (code) => {
+    const d = boot(html, { '/workflow': { status: code, body: { error: 'Refused' } } })
+    await settle()
+
+    expect(list(d)).toBe(`Access denied (HTTP ${code})`)
+    expect(status(d)).toContain('may not serve')
+    expect(status(d)).toContain('Spring Boot 3 starter has none')
+  })
+
+  /** The Spring Boot 3 starter ships the page, not the routes, and refuses the read before routing it. */
+  it('says the workflow API is not served when it has no route, not to authenticate', async () => {
+    const d = boot(html, {
+      '/workflow/plans': { status: 404, body: { error: 'Not Found' } },
+      '/workflow': { status: 401, body: { error: 'Unauthorized' } },
+    })
+    await settle()
+
+    expect(list(d)).toBe('Not available')
+    expect(status(d)).toContain('does not serve the workflow API')
+    expect(status(d)).not.toContain('uthenticate')
+    expect(createButton(d).disabled).toBe(true)
+  })
+
+  it('takes a list it had loaded off the page when a later read is refused', async () => {
+    let refused = false
+    const d = boot(html, {
+      '/workflow/plans': { status: 200, body: [] },
+      '/workflow': () => refused
+        ? { status: 401, body: { error: 'Unauthorized' } }
+        : { status: 200, body: [{ id: 'wf-1', name: 'Escalation', nodes: [], edges: [], version: 1 }] },
+    })
+    await settle()
+    expect(list(d)).toContain('Escalation (v1)')
+
+    refused = true
+    await (d.win as unknown as { refresh: () => Promise<void> }).refresh()
+    expect(list(d)).not.toContain('Escalation')
+    expect(list(d)).toContain('Access denied (HTTP 401)')
   })
 })
 
