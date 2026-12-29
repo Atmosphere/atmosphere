@@ -255,6 +255,34 @@ document.querySelectorAll('.tab').forEach(tab => {
   });
 });
 
+// Markup. Broadcaster ids, connection ids, messages and agent names come from
+// clients, so a value is text unless this page built it as markup, with html`` or
+// joinMarkup(): both escape every value that is not a Markup already.
+class Markup {
+  constructor(source) { this.source = source; }
+}
+
+const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+
+function markupOf(value) {
+  if (value instanceof Markup) return value.source;
+  return String(value ?? '').replace(/[&<>"']/g, c => ESCAPES[c]);
+}
+
+function html(strings, ...values) {
+  return new Markup(strings.reduce((out, s, i) => out + markupOf(values[i - 1]) + s));
+}
+
+function joinMarkup(items, separator = '') {
+  return new Markup(items.map(markupOf).join(markupOf(separator)));
+}
+
+// The one place this page writes markup.
+function setMarkup(target, content) {
+  const el = typeof target === 'string' ? document.getElementById(target) : target;
+  el.innerHTML = markupOf(content);
+}
+
 // Fetch helpers. apiRead() keeps the HTTP status so a refused read is not
 // rendered as "nothing recorded"; api() is for reads where null is enough.
 async function apiRead(path) {
@@ -269,19 +297,21 @@ async function api(path) {
 // What a failed read renders instead of its empty state.
 function readFailure(status) {
   if (status === 401 || status === 403) {
-    return `<div class="empty">Access denied (HTTP ${status}). This read returns recorded content and is `
-      + 'default-deny: authenticate the request, or set '
-      + '<code>atmosphere.admin.content-read-auth-required=false</code> to open it.</div>';
+    return html`<div class="empty">Access denied (HTTP ${status}). This read returns recorded content and is default-deny: authenticate the request, or set <code>atmosphere.admin.content-read-auth-required=false</code> to open it.</div>`;
   }
-  return `<div class="empty">Could not load (HTTP ${status})</div>`;
+  return html`<div class="empty">Could not load (HTTP ${status})</div>`;
 }
 
 // Dashboard
 async function loadDashboard() {
   const ov = await api('/overview');
   if (!ov) return;
-  const grid = document.getElementById('stats-grid');
-  grid.innerHTML = [
+  if (streamRefused) {
+    // Refused as this read was, so served as it is.
+    streamRefused = false;
+    connectEventStream();
+  }
+  setMarkup('stats-grid', joinMarkup([
     stat('Status', ov.status, ov.status === 'UP' ? 'up' : ''),
     stat('Connections', ov.connections),
     stat('Broadcasters', ov.broadcasters),
@@ -289,59 +319,58 @@ async function loadDashboard() {
     stat('Sessions', ov.activeSessions || 0),
     stat('Tasks', ov.taskCount || 0),
     stat('AI Runtime', ov.aiRuntime || 'none', '', true),
-  ].join('');
+  ]));
 
   const bc = await api('/broadcasters');
-  document.getElementById('broadcasters-list').innerHTML = bc && bc.length
+  setMarkup('broadcasters-list', bc && bc.length
     ? tbl(['ID', 'Class', 'Resources'], bc.map(b => [b.id, b.className, b.resourceCount]))
-    : '<div class="empty">No broadcasters</div>';
+    : html`<div class="empty">No broadcasters</div>`);
 
   const res = await api('/resources');
-  document.getElementById('resources-list').innerHTML = res && res.length
+  setMarkup('resources-list', res && res.length
     ? tbl(['UUID', 'Transport', 'Broadcaster'], res.map(r => [
         r.uuid.substring(0,12) + '...', badge(r.transport, 'blue'), r.broadcaster]))
-    : '<div class="empty">No connected resources</div>';
+    : html`<div class="empty">No connected resources</div>`);
 }
 
 function stat(label, value, cls, small) {
-  return `<div class="stat"><div class="label">${label}</div><div class="value ${cls||''}" ${small?'style="font-size:16px"':''}>${value}</div></div>`;
+  return html`<div class="stat"><div class="label">${label}</div><div class="value ${cls}" ${small ? html`style="font-size:16px"` : ''}>${value}</div></div>`;
 }
 
 // Agents tab
 async function loadAgents() {
   const agents = await api('/agents');
-  document.getElementById('agents-list').innerHTML = agents && agents.length
+  setMarkup('agents-list', agents && agents.length
     ? tbl(['Name', 'Version', 'Path', 'Headless', 'Protocols'],
         agents.map(a => [a.name||'', a.version||'', a.path, a.headless ? badge('headless','yellow') : '',
-          a.protocols ? a.protocols.map(p => badge(p,'blue')).join(' ') : '']))
-    : '<div class="empty">No agents registered</div>';
+          a.protocols ? joinMarkup(a.protocols.map(p => badge(p,'blue')), ' ') : '']))
+    : html`<div class="empty">No agents registered</div>`);
 
   const rt = await api('/runtimes');
-  document.getElementById('runtimes-list').innerHTML = rt && rt.length
+  setMarkup('runtimes-list', rt && rt.length
     ? tbl(['Name', 'Priority', 'Available', 'Capabilities'],
         rt.map(r => [r.name, r.priority, r.isAvailable ? badge('yes','green') : badge('no','red'),
-          r.capabilities ? r.capabilities.map(c => badge(c,'blue')).join(' ') : '']))
-    : '<div class="empty">No AI runtimes</div>';
+          r.capabilities ? joinMarkup(r.capabilities.map(c => badge(c,'blue')), ' ') : '']))
+    : html`<div class="empty">No AI runtimes</div>`);
 
   const tools = await api('/mcp/tools');
-  document.getElementById('mcp-tools-list').innerHTML = tools && tools.length
+  setMarkup('mcp-tools-list', tools && tools.length
     ? tbl(['Name', 'Description', 'Params'],
         tools.map(t => [t.name, t.description || '', t.params ? t.params.length : 0]))
-    : '<div class="empty">No MCP tools</div>';
+    : html`<div class="empty">No MCP tools</div>`);
 }
 
 // Observability tab
 async function loadMetrics() {
   const m = await api('/metrics');
   if (!m || m.error) {
-    document.getElementById('metrics-grid').innerHTML =
-      '<div class="empty" style="grid-column:1/-1">Micrometer not on classpath — add micrometer-core to enable metrics</div>';
+    setMarkup('metrics-grid',
+      html`<div class="empty" style="grid-column:1/-1">Micrometer not on classpath — add micrometer-core to enable metrics</div>`);
     return;
   }
 
   // Top-level gauges
-  const grid = document.getElementById('metrics-grid');
-  grid.innerHTML = [
+  setMarkup('metrics-grid', joinMarkup([
     stat('Active Connections', m.connections?.active || 0),
     stat('Total Connections', m.connections?.total || 0),
     stat('Messages Broadcast', m.messages?.broadcast || 0),
@@ -350,10 +379,10 @@ async function loadMetrics() {
     stat('Active Broadcasters', m.activeBroadcasters || 0),
     stat('AI Sessions', m.ai?.activeSessions || 0),
     stat('AI Prompts', m.ai?.promptsTotal || 0),
-  ].join('');
+  ]));
 
   // Connections & Messages detail
-  document.getElementById('metrics-connections').innerHTML = tbl(
+  setMarkup('metrics-connections', tbl(
     ['Metric', 'Value'],
     [
       ['Active Connections', m.connections?.active || 0],
@@ -362,44 +391,44 @@ async function loadMetrics() {
       ['Messages Broadcast', m.messages?.broadcast || 0],
       ['Messages Delivered', m.messages?.delivered || 0],
       ['Active Rooms', m.rooms?.active || 0],
-    ]);
+    ]));
 
   // Broadcast Latency
   const lat = m.broadcastLatency || {};
-  document.getElementById('metrics-latency').innerHTML = lat.count != null
+  setMarkup('metrics-latency', lat.count != null
     ? tbl(['Metric', 'Value'], [
         ['Broadcast Count', lat.count],
         ['Mean (ms)', lat.meanMs],
         ['Max (ms)', lat.maxMs],
         ['Total Time (ms)', lat.totalTimeMs],
       ])
-    : '<div class="empty">No broadcast latency data yet</div>';
+    : html`<div class="empty">No broadcast latency data yet</div>`);
 
   // Cache
   const c = m.cache || {};
-  document.getElementById('metrics-cache').innerHTML = tbl(
+  setMarkup('metrics-cache', tbl(
     ['Metric', 'Value'],
     [
       ['Cache Size', c.size || 0],
       ['Cache Hits', c.hits || 0],
       ['Cache Misses', c.misses || 0],
       ['Cache Evictions', c.evictions || 0],
-    ]);
+    ]));
 
   // Backpressure
   const bp = m.backpressure || {};
   const bpDrops = bp.drops || 0;
   const bpDisc = bp.disconnects || 0;
-  document.getElementById('metrics-backpressure').innerHTML = tbl(
+  setMarkup('metrics-backpressure', tbl(
     ['Metric', 'Value'],
     [
       ['Drops', bpDrops === 0 ? badge('0', 'green') : badge(String(bpDrops), 'red')],
       ['Disconnects', bpDisc === 0 ? badge('0', 'green') : badge(String(bpDisc), 'red')],
-    ]);
+    ]));
 
   // AI Metrics
   const ai = m.ai || {};
-  document.getElementById('metrics-ai').innerHTML = tbl(
+  setMarkup('metrics-ai', tbl(
     ['Metric', 'Value'],
     [
       ['Active Sessions', ai.activeSessions || 0],
@@ -408,15 +437,15 @@ async function loadMetrics() {
       ['Errors', ai.errorsTotal === 0 || !ai.errorsTotal ? badge('0', 'green') : badge(String(ai.errorsTotal), 'red')],
       ['Prompt Latency (mean ms)', ai.promptLatencyMeanMs || '-'],
       ['Response Latency (mean ms)', ai.responseLatencyMeanMs || '-'],
-    ]);
+    ]));
 
   // All meters
   const all = await api('/metrics/all');
-  document.getElementById('metrics-all').innerHTML = all && all.length
+  setMarkup('metrics-all', all && all.length
     ? tbl(['Name', 'Type', 'Value'],
         all.map(m => [m.name, badge(m.type, 'blue'),
           m.value != null ? m.value : (m.count != null ? `count=${m.count}, mean=${m.meanMs}ms` : '-')]))
-    : '<div class="empty">No Atmosphere meters registered</div>';
+    : html`<div class="empty">No Atmosphere meters registered</div>`);
 }
 
 // Journal tab
@@ -428,11 +457,11 @@ async function loadJournal() {
   if (agent) qs += '&agent=' + encodeURIComponent(agent);
 
   const { ok, status, data: events } = await apiRead('/journal' + qs);
-  document.getElementById('journal-list').innerHTML = !ok ? readFailure(status) : events && events.length
+  setMarkup('journal-list', !ok ? readFailure(status) : events && events.length
     ? tbl(['Type', 'Coordination', 'Agent', 'Skill', 'Duration', 'Time'],
         events.map(e => [badge(e.type, typeColor(e.type)), (e.coordinationId||'').substring(0,8),
           e.agentName||e.coordinatorName||'', e.skill||'', e.duration||e.totalDuration||'', e.timestamp]))
-    : '<div class="empty">No journal events</div>';
+    : html`<div class="empty">No journal events</div>`);
 }
 
 function typeColor(t) {
@@ -467,11 +496,11 @@ async function doCancelTask() {
 
 async function loadAudit() {
   const { ok, status, data: entries } = await apiRead('/audit?limit=50');
-  document.getElementById('audit-list').innerHTML = !ok ? readFailure(status) : entries && entries.length
+  setMarkup('audit-list', !ok ? readFailure(status) : entries && entries.length
     ? tbl(['Time', 'Action', 'Target', 'Principal', 'Success'],
         entries.map(e => [new Date(e.timestamp).toLocaleTimeString(), badge(e.action,'blue'),
           e.target, e.principal, e.success ? badge('yes','green') : badge('no','red')]))
-    : '<div class="empty">No audit entries</div>';
+    : html`<div class="empty">No audit entries</div>`);
 }
 
 // Event stream via WebSocket (eating our own dog food)
@@ -514,10 +543,15 @@ async function refreshDashboard() {
   }
 }
 
+// Set while the server refuses the stream: loadDashboard() connects again once
+// its own read is served, at the latest on the 15 s tick after signing in.
+let streamRefused = false;
+
 function connectEventStream() {
   const indicator = document.getElementById('status-indicator');
   const feed = document.getElementById('event-feed');
   let ws;
+  let opened = false;
   try {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     ws = new WebSocket(proto + '//' + location.host + '/atmosphere/admin/events');
@@ -526,8 +560,9 @@ function connectEventStream() {
     return;
   }
   ws.onopen = () => {
+    opened = true;
     indicator.textContent = 'Event stream: connected';
-    feed.innerHTML = '';
+    setMarkup(feed, '');
     // The first loadDashboard() ran before this socket existed; count it now
     // rather than on the next 15 s refresh.
     loadDashboard();
@@ -538,16 +573,41 @@ function connectEventStream() {
       const time = new Date().toLocaleTimeString();
       const item = document.createElement('div');
       item.className = 'event-item';
-      item.innerHTML = `<span class="time">${time}</span><span class="type">${ev.type}</span><span>${formatEvent(ev)}</span>`;
+      setMarkup(item, html`<span class="time">${time}</span><span class="type">${ev.type}</span><span>${formatEvent(ev)}</span>`);
       feed.prepend(item);
       while (feed.children.length > 200) feed.removeChild(feed.lastChild);
       scheduleDashboardRefresh();
     } catch(err) { /* ignore non-JSON */ }
   };
-  ws.onclose = () => {
+  ws.onclose = async () => {
     indicator.textContent = 'Event stream: disconnected (reconnecting...)';
+    const status = opened ? null : await overviewStatus();
+    if (status === 401 || status === 403) {
+      showStreamRefused(status);
+      return;
+    }
     setTimeout(connectEventStream, 3000);
   };
+}
+
+// The browser does not say why a socket never opened. The server refuses the
+// stream when it refuses this read, whose status says so. Null when no answer
+// came.
+async function overviewStatus() {
+  try {
+    return (await fetch(API + '/overview', { signal: AbortSignal.timeout(5000) })).status;
+  } catch(e) {
+    return null;
+  }
+}
+
+function showStreamRefused(status) {
+  streamRefused = true;
+  document.getElementById('status-indicator').textContent = `Event stream: access denied (HTTP ${status})`;
+  const feed = document.getElementById('event-feed');
+  // Events received before the refusal stay listed.
+  if (feed.querySelector('.event-item')) return;
+  setMarkup(feed, html`<div class="empty">Access denied (HTTP ${status}). The event stream needs an authenticated caller: authenticate the request. It connects by itself once the server accepts it.</div>`);
 }
 
 function formatEvent(ev) {
@@ -565,14 +625,16 @@ function formatEvent(ev) {
   }
 }
 
-function clearEvents() { document.getElementById('event-feed').innerHTML = ''; }
+function clearEvents() { setMarkup('event-feed', ''); }
 
 // Helpers
 function tbl(headers, rows) {
-  return `<table><thead><tr>${headers.map(h=>'<th>'+h+'</th>').join('')}</tr></thead><tbody>${rows.map(r=>'<tr>'+r.map(c=>'<td>'+(c??'')+'</td>').join('')+'</tr>').join('')}</tbody></table>`;
+  const head = joinMarkup(headers.map(h => html`<th>${h}</th>`));
+  const body = joinMarkup(rows.map(r => html`<tr>${joinMarkup(r.map(c => html`<td>${c}</td>`))}</tr>`));
+  return html`<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
 }
 function badge(text, color) {
-  return `<span class="badge-sm badge-${color}">${text}</span>`;
+  return html`<span class="badge-sm badge-${color}">${text}</span>`;
 }
 
 // Flow — agent-to-agent graph renderer.
@@ -596,10 +658,10 @@ async function loadFlow() {
   const edges = graph.edges || [];
   status.textContent = nodes.length + ' nodes, ' + edges.length + ' edges';
   renderFlowSvg(nodes, edges);
-  document.getElementById('flow-edges').innerHTML = edges.length
+  setMarkup('flow-edges', edges.length
       ? tbl(['From', 'To', 'Dispatches', 'Successes', 'Failures', 'Avg ms'],
             edges.map(e => [e.from, e.to, e.dispatches, e.successes, e.failures, e.averageDurationMs]))
-      : '<div class="empty">No edges — journal may be empty or outside the lookback window</div>';
+      : html`<div class="empty">No edges — journal may be empty or outside the lookback window</div>`);
 }
 
 function renderFlowSvg(nodes, edges) {

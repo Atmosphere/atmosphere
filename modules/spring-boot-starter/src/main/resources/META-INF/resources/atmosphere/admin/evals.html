@@ -124,11 +124,11 @@
       const tr = document.createElement('tr');
       tr.innerHTML = `
         <td>${escapeHtml(row.baseline)}</td>
-        <td>${row.total}</td>
+        <td>${escapeHtml(row.total)}</td>
         <td>
           <span class="meter"><span class="meter-fill ${isGood ? 'good' : 'bad'}"
             style="width:${pct}%"></span></span>
-          ${pct}% (${row.passed}/${row.total})
+          ${pct}% (${escapeHtml(row.passed)}/${escapeHtml(row.total)})
         </td>
         <td>${row.lastVerdict === true ? '✓' : row.lastVerdict === false ? '✗' : '—'}</td>
         <td>${row.lastRunAt ? escapeHtml(row.lastRunAt) : '—'}</td>
@@ -165,7 +165,8 @@
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   async function refresh() {
