@@ -88,17 +88,48 @@ public class ControlAuditLogTest {
         assertEquals(50, log.entries(100).stream().filter(e -> "operator".equals(e.principal())).count());
     }
 
+    /** An authorizer may let anonymous callers act: what they did is not a refusal. */
+    @Test
+    public void anActionWithoutAPrincipalIsKeptLikeAnyOther() {
+        var log = new ControlAuditLog(1000);
+        log.record(null, "destroy_broadcaster", "/chat", true, null);
+        log.record(null, "disconnect", "gone", false, null);
+        for (var refusal : java.util.List.of("broadcast.denied", "broadcast.denied.flag",
+                "broadcast.denied.anonymous", "broadcast.denied.role")) {
+            for (var i = 0; i < 100; i++) {
+                log.record(i % 2 == 0 ? null : " ", refusal, "x-" + i, false, null);
+            }
+        }
+
+        assertEquals(java.util.List.of("destroy_broadcaster", "disconnect"),
+                log.entries().stream().map(ControlAuditLog.AuditEntry::action)
+                        .filter(action -> !action.contains(".denied")).toList());
+        assertEquals(52, log.entries().size());
+    }
+
+    @Test
+    public void actionsWithoutAPrincipalAreBounded() {
+        var log = new ControlAuditLog(100);
+        for (var i = 0; i < 300; i++) {
+            log.record(null, "broadcast", "/chat-" + i, true, null);
+            log.record(null, "broadcast.denied", "/chat-" + i, false, null);
+        }
+
+        assertEquals(105, log.entries().size());
+        assertEquals(100, log.entries().stream().filter(ControlAuditLog.AuditEntry::success).count());
+    }
+
     @Test
     public void entriesOfBothKindsAreReturnedInTheOrderTheyWereRecorded() {
         var log = new ControlAuditLog(100);
         log.record("a", "action1", "t", true, null);
-        log.record(null, "action2", "t", false, null);
+        log.record(null, "action2.denied", "t", false, null);
         log.record("b", "action3", "t", true, null);
-        log.record(null, "action4", "t", false, null);
+        log.record(null, "action4.denied", "t", false, null);
 
-        assertEquals(java.util.List.of("action1", "action2", "action3", "action4"),
+        assertEquals(java.util.List.of("action1", "action2.denied", "action3", "action4.denied"),
                 log.entries().stream().map(ControlAuditLog.AuditEntry::action).toList());
-        assertEquals(java.util.List.of("action3", "action4"),
+        assertEquals(java.util.List.of("action3", "action4.denied"),
                 log.entries(2).stream().map(ControlAuditLog.AuditEntry::action).toList());
     }
 

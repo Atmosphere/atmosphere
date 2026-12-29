@@ -27,24 +27,28 @@ import java.util.stream.Stream;
  * audit purposes. Follows the same pattern as
  * {@code InMemoryCoordinationJournal}.
  *
- * <p>Entries without a principal (the refusals of callers nobody
- * authenticated) are kept in a ring of their own, a twentieth of the size: any
- * client can produce them, and they evict only each other, never the record of
- * an authenticated caller's action. {@link #entries()} returns both, in the
- * order they were recorded.</p>
+ * <p>Refusals without a principal (those of callers nobody authenticated) are
+ * kept in a ring of their own, a twentieth of the size: any client can produce
+ * them, and they evict only each other, never the record of an action. A
+ * refusal is an unsuccessful entry whose action carries the {@code .denied}
+ * suffix the admin gives it, alone or followed by its reason
+ * ({@code broadcast.denied}, {@code broadcast.denied.flag}). Every other entry,
+ * that of an action an anonymous caller was let through to included, has the
+ * full bound. {@link #entries()} returns both, in the order they were
+ * recorded.</p>
  *
  * @since 4.0
  */
 public final class ControlAuditLog {
 
-    /** Entries without a principal get one slot for this many of the others. */
-    private static final int ENTRIES_PER_ANONYMOUS_ENTRY = 20;
+    /** Refusals without a principal get one slot for this many of the others. */
+    private static final int ENTRIES_PER_ANONYMOUS_REFUSAL = 20;
 
     private final ReentrantLock lock = new ReentrantLock();
-    private final ArrayDeque<Recorded> named = new ArrayDeque<>();
-    private final ArrayDeque<Recorded> anonymous = new ArrayDeque<>();
+    private final ArrayDeque<Recorded> actions = new ArrayDeque<>();
+    private final ArrayDeque<Recorded> anonymousRefusals = new ArrayDeque<>();
     private final int maxEntries;
-    private final int maxAnonymousEntries;
+    private final int maxAnonymousRefusals;
     private long recorded;
 
     /** An entry with its place in the order of recording, which its timestamp may share with others. */
@@ -66,14 +70,14 @@ public final class ControlAuditLog {
     }
 
     /**
-     * @param maxEntries how many entries of named callers are kept; a
-     *                   twentieth as many (at least one) are kept besides for
-     *                   calls without a principal
+     * @param maxEntries how many entries are kept, refusals without a
+     *                   principal aside; a twentieth as many (at least one) of
+     *                   those are kept besides
      */
     public ControlAuditLog(int maxEntries) {
         this.maxEntries = Math.max(0, maxEntries);
-        this.maxAnonymousEntries = maxEntries <= 0
-                ? 0 : Math.max(1, maxEntries / ENTRIES_PER_ANONYMOUS_ENTRY);
+        this.maxAnonymousRefusals = maxEntries <= 0
+                ? 0 : Math.max(1, maxEntries / ENTRIES_PER_ANONYMOUS_REFUSAL);
     }
 
     /**
@@ -81,9 +85,10 @@ public final class ControlAuditLog {
      */
     public void record(String principal, String action, String target,
                        boolean success, String message) {
-        var isAnonymous = principal == null || principal.isBlank();
-        var ring = isAnonymous ? anonymous : named;
-        var bound = isAnonymous ? maxAnonymousEntries : maxEntries;
+        var isAnonymousRefusal = (principal == null || principal.isBlank())
+                && !success && isRefusal(action);
+        var ring = isAnonymousRefusal ? anonymousRefusals : actions;
+        var bound = isAnonymousRefusal ? maxAnonymousRefusals : maxEntries;
         lock.lock();
         try {
             ring.addLast(new Recorded(recorded++, new AuditEntry(
@@ -101,13 +106,18 @@ public final class ControlAuditLog {
         }
     }
 
+    /** Whether {@code action} names a refusal: {@code <action>.denied} or {@code <action>.denied.<reason>}. */
+    private static boolean isRefusal(String action) {
+        return action != null && (action.endsWith(".denied") || action.contains(".denied."));
+    }
+
     /**
      * Return all audit entries, most recent last.
      */
     public List<AuditEntry> entries() {
         lock.lock();
         try {
-            return Stream.concat(named.stream(), anonymous.stream())
+            return Stream.concat(actions.stream(), anonymousRefusals.stream())
                     .sorted(Comparator.comparingLong(Recorded::sequence))
                     .map(Recorded::entry)
                     .toList();
