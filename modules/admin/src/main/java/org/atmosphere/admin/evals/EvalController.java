@@ -215,14 +215,21 @@ public final class EvalController {
      * Submit a completed live turn for sampled online scoring — the online half
      * of the flywheel. Returns the recorded verdict when the turn was sampled in
      * (and a scorer is configured), otherwise empty. Mutating; requires
-     * {@code evals.write}.
+     * {@code evals.write}, and recorded in the audit log whether the turn was
+     * scored or not, without its prompt or response.
      */
     public Optional<EvalRun> observeLive(String prompt, String response, String principal) {
         requireWrite("live", principal);
-        if (liveScorer == null) {
-            return Optional.empty();
-        }
-        return liveScorer.observe(prompt, response);
+        var scored = liveScorer == null
+                ? Optional.<EvalRun>empty() : liveScorer.observe(prompt, response);
+        // The verdict's notes are left out: a judge may quote the turn in them.
+        scored.ifPresentOrElse(
+                run -> audit("evals.write", run.id(), principal,
+                        "live turn scored (baseline=" + run.baseline()
+                                + " passed=" + run.passed()
+                                + " judge=" + run.judgeModel() + ")"),
+                () -> audit("evals.write", "live", principal, "live turn not scored"));
+        return scored;
     }
 
     /** Whether an online scorer is configured. */

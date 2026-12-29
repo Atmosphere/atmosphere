@@ -15,6 +15,7 @@
  */
 package org.atmosphere.admin.evals;
 
+import org.atmosphere.admin.ControlAuditLog;
 import org.atmosphere.admin.ControlAuthorizer;
 import org.atmosphere.coordinator.journal.CoordinationEvent;
 import org.atmosphere.coordinator.journal.CoordinationJournal;
@@ -147,6 +148,46 @@ class EvalFlywheelTest {
         assertFalse(run.passed());
         assertTrue(controller.liveScoringEnabled());
         assertEquals(1, controller.listRuns().size());
+    }
+
+    @Test
+    void anObservedLiveTurnIsRecordedWithoutItsContent() {
+        var runStore = new InMemoryEvalRunStore();
+        var draws = new java.util.ArrayDeque<>(List.of(0.0, 0.9));
+        var scorer = new SampledLiveScorer(0.5,
+                (p, r) -> new SampledLiveScorer.Verdict(false, 0.2, "wrong: " + p + " / " + r),
+                runStore, "live", "judge", draws::poll);
+        var auditLog = new ControlAuditLog(10);
+        var controller = new EvalController(runStore, new InMemoryEvalDatasetStore(),
+                CoordinationJournal.NOOP, scorer, ALLOW, auditLog);
+
+        var run = controller.observeLive("the question", "the answer", "alex").orElseThrow();
+        assertTrue(controller.observeLive("the question", "the answer", "alex").isEmpty());
+
+        var entries = auditLog.entries();
+        assertEquals(List.of(run.id(), "live"),
+                entries.stream().map(ControlAuditLog.AuditEntry::target).toList());
+        assertEquals("live turn scored (baseline=live passed=false judge=judge)", entries.getFirst().message());
+        assertEquals("live turn not scored", entries.getLast().message());
+        for (var entry : entries) {
+            assertEquals("alex", entry.principal());
+            assertEquals("evals.write", entry.action());
+            assertTrue(entry.success());
+        }
+    }
+
+    @Test
+    void aLiveTurnIsRecordedWithoutAScorerAndNotWhenDenied() {
+        var auditLog = new ControlAuditLog(10);
+        var unscored = new EvalController(new InMemoryEvalRunStore(), new InMemoryEvalDatasetStore(),
+                CoordinationJournal.NOOP, null, ALLOW, auditLog);
+        assertTrue(unscored.observeLive("q", "a", "alex").isEmpty());
+        assertEquals(1, auditLog.entries().size());
+
+        var denied = new EvalController(new InMemoryEvalRunStore(), new InMemoryEvalDatasetStore(),
+                CoordinationJournal.NOOP, null, ControlAuthorizer.DENY_ALL, auditLog);
+        assertThrows(SecurityException.class, () -> denied.observeLive("q", "a", "intruder"));
+        assertEquals(1, auditLog.entries().size());
     }
 
     @Test

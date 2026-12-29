@@ -481,6 +481,12 @@ relevant store — never edit or reorder an existing step — and update the
 expected version in `SqliteEvalStoreSchemaVersionTest`. Both eval schemas are
 currently at version 1.
 
+`POST /api/admin/evals/score` (`{"prompt":"...","response":"..."}`, on the
+Spring Boot 4 starter like the rest of the eval API) hands a live turn to the
+application's `SampledLiveScorer` bean. Each allowed call is one entry of the
+audit log, whether the turn was sampled or not: who sent it and, when it was
+scored, the run's id, baseline and verdict, never the prompt or the response.
+
 ### Running Evals
 
 `POST /api/admin/evals/run` replays the curated dataset against the live

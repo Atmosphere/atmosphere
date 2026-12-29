@@ -326,6 +326,34 @@ class AtmosphereAdminEndpointAuthzTest {
         assertEquals(3, admin.auditLog().entries().size());
     }
 
+    @Test
+    void anAllowedLiveTurnSentForScoringIsRecordedWithoutItsContent() throws Exception {
+        var runs = new org.atmosphere.admin.evals.InMemoryEvalRunStore();
+        var scorer = new org.atmosphere.admin.evals.SampledLiveScorer(1.0,
+                (prompt, response) -> new org.atmosphere.admin.evals.SampledLiveScorer.Verdict(
+                        true, 1.0, "about: " + prompt), runs);
+        var evals = new org.atmosphere.admin.evals.EvalController(runs,
+                new org.atmosphere.admin.evals.InMemoryEvalDatasetStore(), null, scorer,
+                ControlAuthorizer.REQUIRE_PRINCIPAL, admin.auditLog());
+        Mockito.when(admin.evalController()).thenReturn(evals);
+        Mockito.when(admin.authorizer()).thenReturn(ControlAuthorizer.REQUIRE_PRINCIPAL);
+        Principal alice = () -> "alice@example.com";
+
+        mockMvcGateOpen.perform(post("/api/admin/evals/score").principal(alice)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"prompt\":\"the question\",\"response\":\"the answer\"}"))
+                .andExpect(status().isOk());
+
+        assertEquals(1, admin.auditLog().entries().size());
+        var entry = admin.auditLog().entries().getLast();
+        assertEquals("alice@example.com", entry.principal());
+        assertEquals("evals.write", entry.action());
+        assertEquals(runs.list().getFirst().id(), entry.target());
+        assertTrue(entry.success());
+        assertFalse(entry.toString().contains("the question") || entry.toString().contains("the answer"),
+                entry.toString());
+    }
+
     private void assertAllowedWriteIsRecorded(String delete, String action, String target) throws Exception {
         Principal alice = () -> "alice@example.com";
         mockMvcGateOpen.perform(
