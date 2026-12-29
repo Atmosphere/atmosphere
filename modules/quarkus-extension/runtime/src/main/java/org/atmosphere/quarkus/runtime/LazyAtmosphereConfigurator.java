@@ -19,6 +19,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import io.quarkus.websockets.client.runtime.WebSocketPrincipal;
 import io.smallrye.common.vertx.ContextLocals;
 
 import jakarta.websocket.HandshakeResponse;
@@ -27,6 +28,7 @@ import jakarta.websocket.server.ServerEndpointConfig;
 
 import org.atmosphere.container.JSR356Endpoint;
 import org.atmosphere.cpr.AtmosphereFramework;
+import org.atmosphere.cpr.HandshakeRoles;
 import org.atmosphere.cpr.WebSocketProcessorFactory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -208,10 +210,25 @@ public class LazyAtmosphereConfigurator extends ServerEndpointConfig.Configurato
             ContextLocals.remove(HANDSHAKE);
             JSR356Endpoint e = new JSR356Endpoint(framework,
                     WebSocketProcessorFactory.getDefault().getWebSocketProcessor(framework));
-            e.handshakeRequest(request);
+            e.handshakeRequest(request, rolesOf(framework, request));
             return (T) e;
         }
         return super.getEndpointInstance(endpointClass);
+    }
+
+    /**
+     * The registered roles the caller of a handshake has. Quarkus's own
+     * {@code HandshakeRequest.isUserInRole} says no to every role, so the
+     * identity its principal carries is asked. Unlike other containers' the
+     * request can still be read here, and the framework is known only now.
+     */
+    private static HandshakeRoles.Granted rolesOf(AtmosphereFramework framework, HandshakeRequest request) {
+        if (request.getUserPrincipal() instanceof WebSocketPrincipal caller
+                && !caller.getSecurityIdentity().isAnonymous()) {
+            return framework.getAtmosphereConfig().handshakeRoles()
+                    .grantedTo(caller, caller.getSecurityIdentity()::hasRole);
+        }
+        return HandshakeRoles.Granted.NONE;
     }
 
     @Override
