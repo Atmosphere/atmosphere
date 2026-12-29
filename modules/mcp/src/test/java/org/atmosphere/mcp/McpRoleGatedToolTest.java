@@ -131,6 +131,33 @@ class McpRoleGatedToolTest {
         assertEquals(List.of(), askedAtAHandshake(framework));
     }
 
+    /** One tool that cannot say its role took the roles of all the others off every WebSocket. */
+    @Test
+    void aToolThatCannotSayItsRoleDoesNotTakeTheOthersDown() {
+        var tools = new McpRegistry();
+        var gated = registry.tool("gated").orElseThrow().handler();
+        tools.registerTool("before", "Asks for a role", List.of(), gated);
+        tools.registerTool("broken", "Cannot say", List.of(), new McpRegistry.RoleGatedToolHandler() {
+            @Override
+            public String requiredRole() {
+                throw new IllegalStateException("no configuration");
+            }
+
+            @Override
+            public Object execute(Map<String, Object> arguments, String principal) {
+                return "ran";
+            }
+
+            @Override
+            public Object refuse(Map<String, Object> arguments, String principal, String role) {
+                return "no";
+            }
+        });
+        tools.registerTool("after", "Asks for a role", List.of(), gated);
+
+        assertEquals(java.util.Set.of("admin"), tools.requiredRoles());
+    }
+
     private static List<String> askedAtAHandshake(org.atmosphere.cpr.AtmosphereFramework framework) {
         var asked = new java.util.ArrayList<String>();
         framework.getAtmosphereConfig().handshakeRoles().grantedTo(() -> "alice", asked::add);

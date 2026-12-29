@@ -942,7 +942,7 @@ public final class McpRegistry {
 
     /**
      * The roles the {@linkplain RoleGatedToolHandler role-gated} tools ask for
-     * now, blank ones left out.
+     * now, blank ones left out, and that of a tool which fails to say it.
      *
      * @since 4.0.84
      */
@@ -950,9 +950,14 @@ public final class McpRegistry {
         var roles = new java.util.LinkedHashSet<String>();
         for (var tool : tools.values()) {
             if (tool.handler() instanceof RoleGatedToolHandler gated) {
-                var role = gated.requiredRole();
-                if (role != null && !role.isBlank()) {
-                    roles.add(role);
+                try {
+                    var role = gated.requiredRole();
+                    if (role != null && !role.isBlank()) {
+                        roles.add(role);
+                    }
+                } catch (RuntimeException e) {
+                    logger.warn("Could not read the role the tool '{}' requires; the other tools' are kept",
+                            tool.name(), e);
                 }
             }
         }
