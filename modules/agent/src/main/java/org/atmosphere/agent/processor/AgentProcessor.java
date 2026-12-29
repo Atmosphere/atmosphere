@@ -1269,7 +1269,8 @@ public class AgentProcessor implements Processor<Object> {
                 // runs, as on the web path; a breach streams it, rendering the
                 // redirect.
                 var admission = pipeline != null
-                        ? pipeline.admitScope(context.threadId(), message)
+                        ? pipeline.admitScope(
+                                org.atmosphere.agui.runtime.AgUiHandler.conversationId(context), message)
                         : java.util.Optional.<org.atmosphere.ai.AiPipeline.AdmittedScope>empty();
                 try {
                     if (pipeline != null && admission.isEmpty()) {

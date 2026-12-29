@@ -54,7 +54,7 @@ public final class AgUiHandler implements AtmosphereHandler {
     private static final Logger logger = LoggerFactory.getLogger(AgUiHandler.class);
 
     /** What the key of an AG-UI thread's conversation starts with, before its thread id. */
-    static final String CONVERSATION_PREFIX = "agui:";
+    static final String CONVERSATION_PREFIX = "agui.";
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     /**
@@ -549,12 +549,22 @@ public final class AgUiHandler implements AtmosphereHandler {
             session.error(new IllegalStateException("No approval of this id is waiting in this thread"));
             return;
         }
-        // The thread id is the client's. As it is, it could be the tracking id
-        // another client's conversation is kept under in the same memory; no
-        // tracking id contains a colon.
         pipeline.execute(new org.atmosphere.ai.PipelineCaller(
-                        CONVERSATION_PREFIX + runContext.threadId(), null, runContext.threadId()),
+                        conversationId(runContext), null, runContext.threadId()),
                 message, session, metadata == null ? java.util.Map.of() : metadata);
+    }
+
+    /**
+     * The key a run's conversation is kept under. The thread id is the client's:
+     * as it is, it could be the tracking id another client's conversation is kept
+     * under in the same memory. No tracking id contains a dot, and the key can
+     * name a file wherever the thread id can.
+     *
+     * @param runContext the run
+     * @return the conversation id its pipeline runs under
+     */
+    public static String conversationId(RunContext runContext) {
+        return CONVERSATION_PREFIX + runContext.threadId();
     }
 
     /**

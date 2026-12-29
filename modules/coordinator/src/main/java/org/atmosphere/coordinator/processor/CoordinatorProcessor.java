@@ -1721,7 +1721,8 @@ public class CoordinatorProcessor implements Processor<Object> {
                 // The coordinator's scope admits the user's message before
                 // @Prompt runs; a breach streams it, rendering the redirect.
                 var admission = pipeline != null
-                        ? pipeline.admitScope(context.threadId(), message)
+                        ? pipeline.admitScope(
+                                org.atmosphere.agui.runtime.AgUiHandler.conversationId(context), message)
                         : java.util.Optional.<AiPipeline.AdmittedScope>empty();
                 try {
                     if (pipeline != null && admission.isEmpty()) {

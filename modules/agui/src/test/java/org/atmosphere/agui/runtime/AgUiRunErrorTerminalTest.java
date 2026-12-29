@@ -198,7 +198,7 @@ class AgUiRunErrorTerminalTest {
                         "TOOL_CALL_ARGS", "TOOL_CALL_RESULT", "TOOL_CALL_END", "TEXT_MESSAGE_END",
                         "RUN_FINISHED"), f.types(),
                 "both session types stream a prompt onto the AG-UI wire the same way");
-        org.mockito.Mockito.verify(pipeline).execute(new org.atmosphere.ai.PipelineCaller("agui:t1", null, "t1"), "weather?", f.session(), java.util.Map.of());
+        org.mockito.Mockito.verify(pipeline).execute(new org.atmosphere.ai.PipelineCaller("agui.t1", null, "t1"), "weather?", f.session(), java.util.Map.of());
         assertEquals(List.of("complete"), f.delegateCalls(), "the prompt did not bypass the AG-UI session");
     }
 

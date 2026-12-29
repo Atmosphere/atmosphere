@@ -17,17 +17,22 @@ package org.atmosphere.agent.processor;
 
 import org.atmosphere.a2a.runtime.TaskContext;
 import org.atmosphere.a2a.types.TaskState;
+import org.atmosphere.agui.runtime.AgUiHandler;
 import org.atmosphere.agui.runtime.RunContext;
 import org.atmosphere.ai.AgentExecutionContext;
 import org.atmosphere.ai.AgentRuntime;
 import org.atmosphere.ai.AiCapability;
 import org.atmosphere.ai.AiConfig;
 import org.atmosphere.ai.AiPipeline;
+import org.atmosphere.ai.AiRequest;
+import org.atmosphere.ai.InMemoryConversationMemory;
 import org.atmosphere.ai.StreamingSession;
 import org.atmosphere.ai.annotation.AgentScope;
 import org.atmosphere.ai.governance.scope.RuleBasedScopeGuardrail;
 import org.atmosphere.ai.governance.scope.ScopeConfig;
+import org.atmosphere.ai.governance.scope.ScopeGuardrail;
 import org.atmosphere.ai.governance.scope.ScopePolicy;
+import org.atmosphere.ai.llm.ChatMessage;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -96,6 +101,36 @@ class AgentProtocolScopeAdmissionTest {
                 "the synthesis quoting Java reaches the model, not the redirect");
     }
 
+    /** The scope judges the message in the conversation its turn runs in, not in one the thread id also names. */
+    @Test
+    void anAgUiMessageIsAdmittedInItsThreadsConversation() throws Exception {
+        var context = new RunContext("thread-1", "run-1",
+                List.of(Map.<String, Object>of("role", "user", "content", IN_SCOPE)), Map.of(), Map.of(), List.of());
+        var memory = new InMemoryConversationMemory(20);
+        memory.addMessage("thread-1", ChatMessage.user("somebody's"));
+        memory.addMessage(AgUiHandler.conversationId(context), ChatMessage.user("the thread's"));
+        var seen = new CopyOnWriteArrayList<String>();
+        var remembering = new AiPipeline(runtime, "You advise startups.", null, memory, null, List.of(),
+                List.of(scope(new ScopeGuardrail() {
+                    @Override
+                    public AgentScope.Tier tier() {
+                        return AgentScope.Tier.RULE_BASED;
+                    }
+
+                    @Override
+                    public Decision evaluate(AiRequest request, ScopeConfig config) {
+                        seen.add(request.conversationId() + request.history().stream()
+                                .map(ChatMessage::content).toList());
+                        return Decision.inScope(1);
+                    }
+                })), List.of(), null, null);
+
+        new AgentProcessor.AgUiAgentBridge(ceo, Ceo.class.getMethod("onPrompt", String.class, StreamingSession.class),
+                Map.of(), remembering).onAction(context, new PipelineSession(remembering, "unused"));
+
+        assertEquals(AgUiHandler.conversationId(context) + "[the thread's]", seen.get(0));
+    }
+
     private TaskContext a2a(String message) throws Exception {
         var bridge = new AgentProcessor.SkillBridge(null, ceo,
                 Ceo.class.getMethod("onPrompt", String.class, StreamingSession.class), Map.of());
@@ -117,11 +152,15 @@ class AgentProtocolScopeAdmissionTest {
     }
 
     private static ScopePolicy scope() {
+        return scope(new RuleBasedScopeGuardrail());
+    }
+
+    private static ScopePolicy scope(ScopeGuardrail guardrail) {
         return new ScopePolicy("scope::ceo", "test", "1.0",
                 new ScopeConfig("Startup advisory: market analysis and financial projections",
                         List.of(), AgentScope.Breach.POLITE_REDIRECT, REDIRECT,
                         AgentScope.Tier.RULE_BASED, 0.45, false, false, ""),
-                new RuleBasedScopeGuardrail());
+                guardrail);
     }
 
     /** An agent whose @Prompt streams a prompt quoting tool output. */
