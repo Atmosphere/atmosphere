@@ -207,7 +207,7 @@ public class AtmosphereAdminAutoConfiguration {
         @Override
         public boolean acceptsToken(String token) {
             return validator != null
-                    && validator.validate(token) instanceof org.atmosphere.auth.TokenValidator.Valid;
+                    && org.atmosphere.auth.TokenValidator.resultOf(validator, token) instanceof org.atmosphere.auth.TokenValidator.Valid;
         }
 
         @Override
@@ -346,7 +346,7 @@ public class AtmosphereAdminAutoConfiguration {
                 token = httpReq.getParameter("X-Atmosphere-Auth");
             }
             if (validator != null && token != null && !token.isBlank()
-                    && validator.validate(token)
+                    && org.atmosphere.auth.TokenValidator.resultOf(validator, token)
                             instanceof org.atmosphere.auth.TokenValidator.Valid valid) {
                 httpReq.setAttribute("org.atmosphere.auth.principal", valid.principal());
                 return valid.principal();
@@ -856,7 +856,7 @@ public class AtmosphereAdminAutoConfiguration {
         private static java.util.function.BiPredicate<org.atmosphere.auth.TokenValidator, String> tokenExemption(
                 org.atmosphere.auth.TokenValidator bean) {
             return (validator, token) -> bean != null && (validator == null || validator == bean || token != null
-                    && bean.validate(token) instanceof org.atmosphere.auth.TokenValidator.Valid);
+                    && org.atmosphere.auth.TokenValidator.resultOf(bean, token) instanceof org.atmosphere.auth.TokenValidator.Valid);
         }
     }
 

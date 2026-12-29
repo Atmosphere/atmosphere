@@ -127,6 +127,20 @@ class AdminEventStreamAccessTest {
         assertServed(Map.of(TOKEN, "admin-token"), "");
     }
 
+    /** A validator that throws, or that names nobody, vouches for no token. */
+    @Test
+    void aTokenTheValidatorCannotAnswerForIsRefused() throws Exception {
+        start(GATE_ON, NO_TRANSPORT_AUTH);
+        for (var token : List.of("malformed", "nobody")) {
+            assertRefused(Map.of(), "?" + TOKEN + "=" + token);
+            assertThat(status("sse", Map.of(TOKEN, token))).as(token).isEqualTo(401);
+            var read = http.send(HttpRequest.newBuilder(
+                    URI.create("http://localhost:" + port() + "/api/admin/overview"))
+                    .header(TOKEN, token).build(), HttpResponse.BodyHandlers.discarding());
+            assertThat(read.statusCode()).as("the HTTP read with " + token).isEqualTo(401);
+        }
+    }
+
     @Test
     void aSignedInCallerNeedsTheRole() throws Exception {
         start(GATE_ON, NO_TRANSPORT_AUTH, "atmosphere.admin.required-role=operator");
@@ -373,6 +387,9 @@ class AdminEventStreamAccessTest {
         public Result validate(String token) {
             if (token.equals("malformed")) {
                 throw new IllegalArgumentException("not a token");
+            }
+            if (token.equals("nobody")) {
+                return new Valid((java.security.Principal) null, Map.of());
             }
             return token.equals(accepted) ? new Valid("somebody")
                     : token.equals("expired-token") ? new Expired("expired") : new Invalid("unknown");

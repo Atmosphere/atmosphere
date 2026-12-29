@@ -142,7 +142,7 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
             return reject(r, "No authentication token provided");
         }
 
-        var result = validate(token);
+        var result = TokenValidator.resultOf(validator, token);
 
         return switch (result) {
             case TokenValidator.Valid valid -> {
@@ -225,25 +225,6 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
         return request.getParameter(queryParamName);
     }
 
-    /**
-     * What the validator says of {@code token}. The chain goes on with the next
-     * interceptor when one throws, so a validator that throws, or that answers
-     * nothing or nobody, rejects the token here.
-     */
-    private TokenValidator.Result validate(String token) {
-        try {
-            var result = validator.validate(token);
-            if (result != null && !(result instanceof TokenValidator.Valid valid && valid.principal() == null)) {
-                return result;
-            }
-            logger.warn("{} answered no result or no principal; the token is rejected", validator.getClass().getName());
-        } catch (Exception e) {
-            logger.warn("{} failed; the token is rejected: {}", validator.getClass().getName(), e.toString());
-            logger.debug("Token validation failure", e);
-        }
-        return new TokenValidator.Invalid("Token could not be validated");
-    }
-
     /** The token that replaces {@code expiredToken}; none when the refresher fails. */
     private Optional<String> refresh(String expiredToken) {
         try {
@@ -264,7 +245,7 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
             var newToken = refresh(expiredToken);
             if (newToken.isPresent()) {
                 // Re-validate the refreshed token
-                var revalidated = validate(newToken.get());
+                var revalidated = TokenValidator.resultOf(validator, newToken.get());
                 if (revalidated instanceof TokenValidator.Valid valid) {
                     authenticated(r, valid);
 

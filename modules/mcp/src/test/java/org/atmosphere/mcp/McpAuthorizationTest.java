@@ -16,7 +16,10 @@
 package org.atmosphere.mcp;
 
 import tools.jackson.databind.ObjectMapper;
+import org.atmosphere.auth.TokenValidator;
+import org.atmosphere.cpr.ApplicationConfig;
 import org.atmosphere.cpr.AtmosphereConfig;
+import org.atmosphere.cpr.AtmosphereRequest;
 import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.AtmosphereResponse;
 import org.atmosphere.mcp.runtime.McpAuthorization;
@@ -84,6 +87,35 @@ public class McpAuthorizationTest {
         assertTrue(challenge.contains("scope=\"mcp:read mcp:write\""), challenge);
         assertEquals(java.util.List.of("mcp:read", "mcp:write"),
                 auth.protectedResourceMetadata().get("scopes_supported"));
+    }
+
+    /** A validator that throws, or that answers nothing or nobody, authenticates no request. */
+    @Test
+    public void testBearerTokenItsValidatorCannotAnswerForIsNotAuthenticated() {
+        var config = configWith("https://mcp.example.com/mcp", "https://auth.example.com", null);
+        when(config.getInitParameter(ApplicationConfig.AUTH_TOKEN_VALIDATOR))
+                .thenReturn(FailingValidator.class.getName());
+        var auth = McpAuthorization.from(config);
+        for (var token : java.util.List.of("throws", "null", "nobody")) {
+            var request = mock(AtmosphereRequest.class);
+            when(request.getHeader("Authorization")).thenReturn("Bearer " + token);
+            assertFalse(auth.authenticate(request), token);
+        }
+        var request = mock(AtmosphereRequest.class);
+        when(request.getHeader("Authorization")).thenReturn("Bearer alice");
+        assertTrue(auth.authenticate(request));
+    }
+
+    public static class FailingValidator implements TokenValidator {
+        @Override
+        public Result validate(String token) {
+            return switch (token) {
+                case "throws" -> throw new IllegalArgumentException("malformed");
+                case "null" -> null;
+                case "nobody" -> new Valid((java.security.Principal) null, java.util.Map.of());
+                default -> new Valid(token);
+            };
+        }
     }
 
     @Test

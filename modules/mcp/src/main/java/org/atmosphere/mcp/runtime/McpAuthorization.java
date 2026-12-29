@@ -144,7 +144,7 @@ public final class McpAuthorization {
         if (bearer == null) {
             return false;
         }
-        if (validator.validate(bearer) instanceof TokenValidator.Valid valid) {
+        if (TokenValidator.resultOf(validator, bearer) instanceof TokenValidator.Valid valid) {
             request.setAttribute(FrameworkConfig.AUTH_PRINCIPAL, valid.principal());
             request.setAttribute(FrameworkConfig.AUTH_CLAIMS, valid.claims());
             request.setAttribute(FrameworkConfig.AUTH_VALIDATOR, validator);

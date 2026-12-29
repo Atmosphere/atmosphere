@@ -553,7 +553,7 @@ function connectEventStream() {
   const indicator = document.getElementById('status-indicator');
   const feed = document.getElementById('event-feed');
   let ws;
-  const askedAt = Date.now();
+  let openedAt = null;
   let received = false;
   try {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -563,6 +563,7 @@ function connectEventStream() {
     return;
   }
   ws.onopen = () => {
+    openedAt = Date.now();
     indicator.textContent = 'Event stream: connected';
     // Events received on an earlier connection stay listed: this one may be refused yet.
     if (!feed.querySelector('.event-item')) setMarkup(feed, '');
@@ -586,7 +587,7 @@ function connectEventStream() {
   ws.onclose = async () => {
     indicator.textContent = 'Event stream: disconnected (reconnecting...)';
     // A connection that lasted was served: only the reads can say it no longer is.
-    const status = await streamRefusal(!received && Date.now() - askedAt < 2000);
+    const status = await streamRefusal(!received && (openedAt === null || Date.now() - openedAt < 2000));
     if (status) {
       showStreamRefused(status);
       return;

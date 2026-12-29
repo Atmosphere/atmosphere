@@ -15,6 +15,8 @@
  */
 package org.atmosphere.auth;
 
+import org.slf4j.LoggerFactory;
+
 import java.security.Principal;
 import java.util.Map;
 
@@ -31,12 +33,37 @@ public interface TokenValidator {
     /**
      * Validate the given token string. Answer {@link Invalid} for a token that
      * cannot be read; one this method throws on, or answers {@code null} for, is
-     * rejected by the {@link org.atmosphere.interceptor.AuthInterceptor} too.
+     * rejected too: see {@link #resultOf}.
      *
      * @param token the raw token extracted from the request (header or query param)
      * @return a {@link Result} indicating the outcome
      */
     Result validate(String token);
+
+    /**
+     * What {@code validator} says of {@code token}, for whoever decides on it. A
+     * validator that throws, or that answers nothing or nobody, cannot vouch for
+     * the token: it is {@link Invalid}.
+     *
+     * @param validator the validator to ask
+     * @param token     the raw token
+     * @return its result, never {@code null}; a {@link Valid} one has a principal
+     * @since 4.0.84
+     */
+    static Result resultOf(TokenValidator validator, String token) {
+        var logger = LoggerFactory.getLogger(TokenValidator.class);
+        try {
+            var result = validator.validate(token);
+            if (result != null && !(result instanceof Valid valid && valid.principal() == null)) {
+                return result;
+            }
+            logger.warn("{} answered no result or no principal; the token is rejected", validator.getClass().getName());
+        } catch (Exception e) {
+            logger.warn("{} failed; the token is rejected: {}", validator.getClass().getName(), e.toString());
+            logger.debug("Token validation failure", e);
+        }
+        return new Invalid("Token could not be validated");
+    }
 
     /**
      * The result of token validation.
