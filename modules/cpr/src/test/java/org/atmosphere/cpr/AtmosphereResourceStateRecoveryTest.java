@@ -118,6 +118,29 @@ public class AtmosphereResourceStateRecoveryTest {
         assertEquals(0, recovery.states().get(r.uuid()).ids().size());
     }
 
+    /** The state is kept by the uuid a client names, and another client may name it on another path. */
+    @Test
+    public void anInternalChannelIsNotRestored() throws Exception {
+        recovery.configure(config);
+        var channel = config.getBroadcasterFactory().lookup("/__atmosphere/admin/events", true);
+        var room = config.getBroadcasterFactory().lookup("/room", true);
+        // The end of a connection that timed out: its subscriptions are kept.
+        r.suspend();
+        channel.addAtmosphereResource(r);
+        room.addAtmosphereResource(r);
+        r.resume();
+        channel.removeAtmosphereResource(r);
+        room.removeAtmosphereResource(r);
+
+        var other = config.resourcesFactory().create(config, r.uuid());
+        other.setBroadcaster(config.getBroadcasterFactory().lookup("/elsewhere", true));
+        recovery.inspect(other);
+        other.suspend();
+
+        assertTrue(room.getAtmosphereResources().contains(other), "an application's broadcaster is");
+        assertTrue(channel.getAtmosphereResources().isEmpty());
+    }
+
     @Test
     public void restorePartialStateTest() throws ServletException, IOException {
         recovery.configure(config);

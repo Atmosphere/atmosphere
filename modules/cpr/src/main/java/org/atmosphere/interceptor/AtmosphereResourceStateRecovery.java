@@ -26,6 +26,7 @@ import org.atmosphere.cpr.Broadcaster;
 import org.atmosphere.cpr.BroadcasterCache;
 import org.atmosphere.cpr.BroadcasterFactory;
 import org.atmosphere.cpr.BroadcasterListenerAdapter;
+import org.atmosphere.cpr.InternalChannels;
 import org.atmosphere.util.ExecutorsFactory;
 import org.atmosphere.util.Utils;
 import org.slf4j.Logger;
@@ -198,6 +199,11 @@ public class AtmosphereResourceStateRecovery implements AtmosphereInterceptor {
     public final class B extends BroadcasterListenerAdapter {
         @Override
         public void onAddAtmosphereResource(Broadcaster b, AtmosphereResource r) {
+            if (InternalChannels.isInternal(b.getID())) {
+                // The state is found by the uuid a client names, on whatever path it asks for:
+                // it gives nobody a channel that only the path which subscribed it may.
+                return;
+            }
 
             BroadcasterTracker t = states.get(r.uuid());
             if (t == null) {
