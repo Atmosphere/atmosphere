@@ -19,11 +19,16 @@ import org.atmosphere.admin.AtmosphereAdmin;
 import org.atmosphere.admin.ControlAuditLog;
 import org.atmosphere.admin.ControlAuthorizer;
 import org.atmosphere.auth.TokenValidator;
+import org.atmosphere.cpr.Action;
 import org.atmosphere.cpr.ApplicationConfig;
 import org.atmosphere.cpr.AtmosphereConfig;
 import org.atmosphere.cpr.AtmosphereRequest;
 import org.atmosphere.cpr.AtmosphereResource;
+import org.atmosphere.cpr.AtmosphereResourceImpl;
+import org.atmosphere.cpr.AtmosphereResponse;
 import org.atmosphere.cpr.FrameworkConfig;
+import org.atmosphere.cpr.HeaderConfig;
+import org.atmosphere.interceptor.AuthInterceptor;
 import org.atmosphere.mcp.registry.McpRegistry;
 import org.atmosphere.mcp.runtime.McpAuthorization;
 import org.atmosphere.mcp.runtime.McpProtocolHandler;
@@ -95,6 +100,18 @@ class AdminMcpRequiredRoleTest {
             assertThat(call(context, "atmosphere_audit_log", withBearerToken("bob", UserTokens.class)))
                     .contains(LACKS_ROLE).doesNotContain("recorded content");
             assertThat(call(context, "atmosphere_audit_log", withBearerToken("operator", OperatorTokens.class)))
+                    .contains("recorded content");
+        });
+    }
+
+    /** An application can sign its users in with one validator, and its operators with the bean. */
+    @Test
+    void aTokenAnInterceptorAcceptedStandsInForTheRoleWhenItsValidatorIsTheBeans() {
+        var bean = new OperatorTokens();
+        runner.withBean(TokenValidator.class, () -> bean).run(context -> {
+            assertThat(call(context, "atmosphere_audit_log", withInterceptedToken("bob", new UserTokens())))
+                    .contains(LACKS_ROLE).doesNotContain("recorded content");
+            assertThat(call(context, "atmosphere_audit_log", withInterceptedToken("operator", bean)))
                     .contains("recorded content");
         });
     }
@@ -197,6 +214,23 @@ class AdminMcpRequiredRoleTest {
         var config = mock(AtmosphereConfig.class);
         when(config.getInitParameter(ApplicationConfig.AUTH_TOKEN_VALIDATOR)).thenReturn(validator.getName());
         assertThat(McpAuthorization.from(config).authenticate(request)).isTrue();
+        attributes.forEach((key, value) -> when(request.getAttribute(key)).thenReturn(value));
+        return request;
+    }
+
+    /** A request an {@code AuthInterceptor} built with {@code validator} let through. */
+    private static AtmosphereRequest withInterceptedToken(String name, TokenValidator validator) {
+        var request = mock(AtmosphereRequest.class);
+        var attributes = new HashMap<String, Object>();
+        doAnswer(set -> attributes.put(set.getArgument(0), set.getArgument(1)))
+                .when(request).setAttribute(anyString(), any());
+        when(request.getHeader(HeaderConfig.X_ATMOSPHERE_AUTH)).thenReturn(name);
+        var resource = mock(AtmosphereResourceImpl.class);
+        when(resource.getRequest()).thenReturn(request);
+        when(resource.getRequest(false)).thenReturn(request);
+        when(resource.getResponse()).thenReturn(mock(AtmosphereResponse.class));
+        when(resource.uuid()).thenReturn("intercepted");
+        assertThat(new AuthInterceptor(validator).inspect(resource)).isEqualTo(Action.CONTINUE);
         attributes.forEach((key, value) -> when(request.getAttribute(key)).thenReturn(value));
         return request;
     }

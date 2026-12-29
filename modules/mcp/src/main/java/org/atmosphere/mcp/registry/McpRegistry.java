@@ -102,14 +102,14 @@ public final class McpRegistry {
          * without the role. When it may not, it is asked for the role like a
          * caller of the container, which gives none to a caller it does not know.
          *
-         * @param bearerValidator the class of the {@code TokenValidator} the MCP
-         *                        endpoint itself validated the caller's bearer
-         *                        token with, the one its init-param names;
-         *                        {@code null} when the caller was authenticated
-         *                        before it reached the endpoint
+         * @param validator the class of the {@code TokenValidator} that accepted
+         *                  the caller's token, in the {@code AuthInterceptor} or
+         *                  at the MCP endpoint itself; {@code null} when
+         *                  something else set its principal, such as a filter of
+         *                  the application
          * @return {@code true} unless overridden
          */
-        default boolean exemptsTokenCaller(Class<?> bearerValidator) {
+        default boolean exemptsTokenCaller(Class<?> validator) {
             return true;
         }
 

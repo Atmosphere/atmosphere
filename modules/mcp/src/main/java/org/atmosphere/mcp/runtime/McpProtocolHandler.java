@@ -907,7 +907,7 @@ public final class McpProtocolHandler {
                                      McpRegistry.RoleGatedToolHandler gated, String role) {
         if (request.getAttribute(FrameworkConfig.AUTH_PRINCIPAL) != null) {
             if (gated.exemptsTokenCaller(
-                    request.getAttribute(McpAuthorization.BEARER_VALIDATOR) instanceof Class<?> c ? c : null)) {
+                    request.getAttribute(FrameworkConfig.AUTH_VALIDATOR) instanceof Class<?> c ? c : null)) {
                 return false;
             }
         } else {

@@ -91,7 +91,7 @@ public final class AdminMcpBridge {
     public AdminMcpBridge(AtmosphereAdmin admin, McpRegistry registry,
                            ControlAuthorizer authorizer, ControlAuthorizer contentReadAuthorizer,
                            Supplier<String> requiredRole) {
-        this(admin, registry, authorizer, contentReadAuthorizer, requiredRole, bearerValidator -> true);
+        this(admin, registry, authorizer, contentReadAuthorizer, requiredRole, validator -> true);
     }
 
     /**
@@ -183,8 +183,8 @@ public final class AdminMcpBridge {
             }
 
             @Override
-            public boolean exemptsTokenCaller(Class<?> bearerValidator) {
-                return tokenExemption.test(bearerValidator);
+            public boolean exemptsTokenCaller(Class<?> validator) {
+                return tokenExemption.test(validator);
             }
 
             @Override

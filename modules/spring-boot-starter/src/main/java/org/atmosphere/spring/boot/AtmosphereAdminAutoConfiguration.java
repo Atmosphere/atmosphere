@@ -810,14 +810,14 @@ public class AtmosphereAdminAutoConfiguration {
          * Which token callers the required role is not asked of: those whose
          * token the HTTP admin accepts too. It validates tokens with the
          * {@code TokenValidator} bean only ({@link AdminApiAuthFilter}), so
-         * there are none without that bean, and a bearer token the MCP endpoint
-         * validated itself, with the validator its init-param names, counts
-         * only when that is the bean's class.
+         * there are none without that bean, and a token another validator
+         * accepted, one an {@code AuthInterceptor} or the MCP endpoint was given,
+         * counts only when it is of the bean's class.
          */
         private static java.util.function.Predicate<Class<?>> tokenExemption(
                 org.atmosphere.auth.TokenValidator bean) {
-            return bearerValidator -> bean != null && (bearerValidator == null
-                    || bearerValidator == org.springframework.aop.support.AopUtils.getTargetClass(bean));
+            return validator -> bean != null && (validator == null || validator == bean.getClass()
+                    || validator == org.springframework.aop.support.AopUtils.getTargetClass(bean));
         }
     }
 
