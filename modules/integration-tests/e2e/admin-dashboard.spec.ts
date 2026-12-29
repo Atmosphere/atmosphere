@@ -293,10 +293,36 @@ test.describe('Admin Dashboard UI', () => {
     await expect(page.getByText('/__atmosphere/admin/events')).toBeVisible({ timeout: 10_000 });
   });
 
-  test('event stream indicator shows connected', async ({ page }) => {
+  test('event stream connects and lists the events it receives', async ({ page, request }) => {
     await injectAuthToken(page);
     await page.goto(`${server.baseUrl}/atmosphere/admin/`);
-    await expect(page.getByText('Event stream: connected')).toBeVisible({ timeout: 15_000 });
+    // A refused stream opens before it is closed, so "connected" alone would not
+    // tell the two apart: an event listed in the feed does.
+    await expect(async () => {
+      const res = await request.post(`${server.baseUrl}/api/admin/broadcasters/broadcast`, {
+        headers: { 'X-Atmosphere-Auth': AUTH_TOKEN },
+        data: { broadcasterId: '/atmosphere/ai-chat', message: 'dashboard feed test' },
+      });
+      expect(res.ok()).toBeTruthy();
+      await expect(page.locator('#event-feed .event-item', { hasText: 'MessageBroadcast' }).first())
+        .toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 20_000 });
+    await expect(page.locator('#status-indicator')).toHaveText('Event stream: connected');
+  });
+
+  test('event stream refused without a token says so and does not reconnect', async ({ page }) => {
+    let sockets = 0;
+    page.on('websocket', (ws) => {
+      if (ws.url().includes('/atmosphere/admin/events')) sockets++;
+    });
+    await page.goto(`${server.baseUrl}/atmosphere/admin/`);
+    const indicator = page.locator('#status-indicator');
+    await expect(indicator).toHaveText('Event stream: access denied (HTTP 401)', { timeout: 15_000 });
+    // The page reconnects 3 s after a connection it lost: past that, a refused one stays closed.
+    await page.waitForTimeout(5_000);
+    await expect(indicator).toHaveText('Event stream: access denied (HTTP 401)');
+    expect(sockets).toBe(1);
+    await expect(page.locator('#event-feed .event-item')).toHaveCount(0);
   });
 
   // The former quarantine reason was a strict-mode collision on the literal
