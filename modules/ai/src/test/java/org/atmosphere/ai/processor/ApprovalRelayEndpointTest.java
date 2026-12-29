@@ -292,7 +292,9 @@ class ApprovalRelayEndpointTest {
             nodeA.receives(approve(id) + " {not json");
             nodeA.assertStillWaiting(alice);
 
-            var warnings = appender.list.stream().filter(e -> e.getLevel() == Level.WARN).toList();
+            // Not the one about this channel staying on the node, logged when the relay was installed.
+            var warnings = appender.list.stream().filter(e -> e.getLevel() == Level.WARN
+                    && !e.getFormattedMessage().contains("no cluster transport")).toList();
             assertEquals(1, warnings.size(), warnings.toString());
             assertFalse(warnings.get(0).getFormattedMessage().contains(id), "it names no approval");
 

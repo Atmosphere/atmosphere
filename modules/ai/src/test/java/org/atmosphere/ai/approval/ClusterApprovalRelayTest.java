@@ -141,6 +141,53 @@ class ClusterApprovalRelayTest {
         assertEquals(0, bus.listeners.size(), "an application that does not turn it on registers nothing");
     }
 
+    /** The two relays are turned on by one knob: each says that its channel does not leave the node. */
+    @Test
+    void installingOnAChannelWithNoClusterTransportWarns() {
+        var config = application(new CapturingBroadcaster(), "true");
+        assertEquals(1, warnings(ClusterApprovalRelay.class, () -> ClusterApprovalRelay.forApplication(config))
+                .stream().filter(m -> m.contains("no cluster transport")).count());
+        assertEquals(java.util.List.of(), warnings(ClusterApprovalRelay.class,
+                () -> ClusterApprovalRelay.forApplication(config)), "once per application");
+
+        var framework = new org.atmosphere.cpr.AtmosphereFramework();
+        frameworks.add(framework);
+        org.atmosphere.ai.AiEnvironment.create(framework.getAtmosphereConfig(),
+                key -> org.atmosphere.ai.AiConfig.APPROVAL_CLUSTER_RELAY_PROPERTY.equals(key) ? "true" : null);
+        assertEquals(1, warnings(org.atmosphere.ai.human.ClusterHumanInputRelay.class,
+                () -> org.atmosphere.ai.human.ClusterHumanInputRelay.forApplication(framework.getAtmosphereConfig()))
+                .stream().filter(m -> m.contains("no cluster transport")).count());
+    }
+
+    @Test
+    void installingOnAClusteredChannelDoesNotWarn() {
+        var framework = new org.atmosphere.cpr.AtmosphereFramework();
+        frameworks.add(framework);
+        var config = framework.getAtmosphereConfig();
+        org.atmosphere.ai.AiEnvironment.create(config,
+                key -> org.atmosphere.ai.AiConfig.APPROVAL_CLUSTER_RELAY_PROPERTY.equals(key) ? "true" : null);
+        config.getBroadcasterFactory().lookup(ClusterApprovalRelay.CHANNEL, true).getBroadcasterConfig()
+                .addFilter(org.mockito.Mockito.mock(org.atmosphere.cpr.ClusterBroadcastFilter.class));
+
+        assertEquals(java.util.List.of(), warnings(ClusterApprovalRelay.class,
+                () -> ClusterApprovalRelay.forApplication(config)));
+    }
+
+    private static java.util.List<String> warnings(Class<?> source, Runnable action) {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(source);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            action.run();
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+        return appender.list.stream().filter(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN)
+                .map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage).toList();
+    }
+
     @Test
     void nonApprovalTrafficIsNeverRelayed() {
         var bus = new CapturingBroadcaster();

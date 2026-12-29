@@ -21,8 +21,8 @@ import org.atmosphere.cpr.AtmosphereConfig;
 import org.atmosphere.cpr.Broadcaster;
 import org.atmosphere.cpr.BroadcasterFactory;
 import org.atmosphere.cpr.BroadcasterListenerAdapter;
-import org.atmosphere.cpr.ClusterBroadcastFilter;
 import org.atmosphere.cpr.Deliver;
+import org.atmosphere.cpr.InternalChannels;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -76,7 +76,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *   <li><b>Trusted channel.</b> The holding node trusts the answerer the
  *       receiving node names: enable it only where the cluster bus is
  *       trusted, as for approvals. A message on the channel that is not a
- *       well-formed relayed answer is dropped.</li>
+ *       well-formed relayed answer is dropped. The framework lets no client
+ *       name the channel ({@link InternalChannels}).</li>
  * </ul>
  *
  * @since 4.0
@@ -85,8 +86,8 @@ public final class ClusterHumanInputRelay {
 
     private static final Logger logger = LoggerFactory.getLogger(ClusterHumanInputRelay.class);
 
-    /** Dedicated broadcaster id, beside the approval relay's. */
-    public static final String CHANNEL = "/__atmosphere/human-inputs";
+    /** Dedicated broadcaster id, beside the approval relay's: no client may name it ({@link InternalChannels}). */
+    public static final String CHANNEL = InternalChannels.PREFIX + "human-inputs";
 
     /** Where an application keeps its relay, or {@link Boolean#FALSE} when it has none. */
     static final String PROPERTY = ClusterHumanInputRelay.class.getName();
@@ -160,7 +161,7 @@ public final class ClusterHumanInputRelay {
             created.close();
             return Optional.empty();
         }
-        if (nodeLocal(broadcaster)) {
+        if (InternalChannels.isNodeLocal(broadcaster)) {
             logger.warn("Cluster human input relay installed on {}, but its broadcaster ({}) has no cluster "
                     + "transport (no cluster broadcaster, no ClusterBroadcastFilter): answers relay only to this "
                     + "node, and an answer to a question pending on another node is not recorded there",
@@ -170,20 +171,6 @@ public final class ClusterHumanInputRelay {
                     CHANNEL);
         }
         return Optional.of(created);
-    }
-
-    /**
-     * Whether {@code broadcaster}, as it is now, carries nothing to other
-     * nodes: one of the runtime's own broadcasters with no
-     * {@link ClusterBroadcastFilter}. A cluster broadcaster (Redis, Kafka, ...)
-     * lives outside the runtime's package; a filter added later is not seen.
-     */
-    static boolean nodeLocal(Broadcaster broadcaster) {
-        if (!Broadcaster.class.getPackageName().equals(broadcaster.getClass().getPackageName())) {
-            return false;
-        }
-        var config = broadcaster.getBroadcasterConfig();
-        return config == null || config.filters().stream().noneMatch(ClusterBroadcastFilter.class::isInstance);
     }
 
     /**

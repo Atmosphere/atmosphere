@@ -74,7 +74,7 @@ class ClusterHumanInputRelayTest {
             config = framework.getAtmosphereConfig();
             channel = config.getBroadcasterFactory().lookup(ClusterHumanInputRelay.CHANNEL, true);
         }
-        assertTrue(ClusterHumanInputRelay.nodeLocal(channel), "the runtime's own broadcaster, alone");
+        assertTrue(org.atmosphere.cpr.InternalChannels.isNodeLocal(channel), "the runtime's own broadcaster, alone");
 
         channel.getBroadcasterConfig().addFilter(new org.atmosphere.cpr.ClusterBroadcastFilter() {
             @Override
@@ -103,7 +103,7 @@ class ClusterHumanInputRelayTest {
                 return new BroadcastAction(message);
             }
         });
-        assertFalse(ClusterHumanInputRelay.nodeLocal(channel), "with a cluster filter");
+        assertFalse(org.atmosphere.cpr.InternalChannels.isNodeLocal(channel), "with a cluster filter");
     }
 
     @Test

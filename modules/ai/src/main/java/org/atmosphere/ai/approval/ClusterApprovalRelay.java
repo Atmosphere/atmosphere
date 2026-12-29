@@ -24,6 +24,7 @@ import org.atmosphere.cpr.Broadcaster;
 import org.atmosphere.cpr.BroadcasterFactory;
 import org.atmosphere.cpr.BroadcasterListenerAdapter;
 import org.atmosphere.cpr.Deliver;
+import org.atmosphere.cpr.InternalChannels;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -87,7 +88,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *       ({@link #forApplication}), and the framework's shutdown removes it. Two
  *       applications in one JVM each have their own relay, or none. With no
  *       cluster broadcaster configured the broadcast stays node-local, so the
- *       relay degrades to the single-node behaviour rather than failing.</li>
+ *       relay degrades to the single-node behaviour rather than failing;
+ *       installing it on such a channel logs a WARN.</li>
  *   <li><b>One application.</b> A relay resolves approvals of its own
  *       application only, never those of another application in the JVM.
  *       Applications that share a cluster bus also share this channel, and
@@ -99,6 +101,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *   <li><b>Trusted channel.</b> An approval message can carry reviewer-edited
  *       tool arguments, and the holding node trusts the answerer the receiving
  *       node names: enable the relay only where the cluster bus is trusted.
+ *       The framework lets no client name the channel ({@link InternalChannels}).
  *       A malformed payload from the run's owner keeps
  *       {@link ApprovalRegistry}'s fail-closed deny (Invariant #6).</li>
  *   <li><b>The receiving node is not told</b> how the holding node took the
@@ -120,10 +123,11 @@ public final class ClusterApprovalRelay {
     private static final Logger logger = LoggerFactory.getLogger(ClusterApprovalRelay.class);
 
     /**
-     * Dedicated broadcaster id. Prefixed like the approval wire protocol so it
-     * cannot collide with an application's own channel names.
+     * Dedicated broadcaster id, under the prefix the framework reserves
+     * ({@link InternalChannels}): it is no application's channel, and no client
+     * may name it.
      */
-    public static final String CHANNEL = "/__atmosphere/approvals";
+    public static final String CHANNEL = InternalChannels.PREFIX + "approvals";
 
     /** Where an application keeps its relay, or {@link Boolean#FALSE} when it has none. */
     static final String PROPERTY = ClusterApprovalRelay.class.getName();
@@ -201,7 +205,14 @@ public final class ClusterApprovalRelay {
             created.close();
             return Optional.empty();
         }
-        logger.info("Cluster approval relay installed on {}: approvals may be answered on any node", CHANNEL);
+        if (InternalChannels.isNodeLocal(broadcaster)) {
+            logger.warn("Cluster approval relay installed on {}, but its broadcaster ({}) has no cluster "
+                    + "transport (no cluster broadcaster, no ClusterBroadcastFilter): answers relay only to this "
+                    + "node, and an answer to an approval pending on another node is not recorded there",
+                    CHANNEL, broadcaster.getClass().getName());
+        } else {
+            logger.info("Cluster approval relay installed on {}: approvals may be answered on any node", CHANNEL);
+        }
         return Optional.of(created);
     }
 

@@ -544,7 +544,8 @@ the application's AI endpoints install `ClusterApprovalRelay` on their first req
 node cannot resolve is published, with the answerer that node authenticated (principal, connection,
 roles), on the `/__atmosphere/approvals` channel of the application's broadcaster factory, and the
 node that holds the approval resolves it. It needs a cluster broadcaster (Redis, Kafka or
-`ClusterBroadcastFilter`) to leave the node, and the application's shutdown removes it.
+`ClusterBroadcastFilter`) to leave the node (installed on a channel with none, it logs a WARN), and the
+application's shutdown removes it.
 
 The holding node takes the answer only from the run's principal, checked before anything is
 resolved: an answer from anyone else, malformed or not, neither approves nor denies, is logged there
@@ -555,6 +556,14 @@ grant nothing here. The holding node trusts the answerer the receiving node name
 on only where the cluster bus is trusted. Each application in a JVM has its own relay or none, and a
 relay resolves its own application's approvals only; applications sharing one cluster bus share the
 channel and compare principals by name, so give applications with separate user bases separate buses.
+
+Broadcaster ids under `/__atmosphere/` are reserved to the framework (`InternalChannels` in
+`atmosphere-runtime`): a client cannot publish to, subscribe to or create one. A request path under it
+is answered 404, a gRPC topic with an error, an MCP or ADK tool's `topic` as an invalid argument; an
+admin broadcast, unicast or destroy finds no such broadcaster, though the admin list shows it, and
+`MetaBroadcaster` patterns such as `/*` do not match it. `BroadcasterFactory.lookup` itself refuses
+nothing: application code that looks a broadcaster up by a value a client sent checks
+`InternalChannels.isInternal(id)` first.
 
 *Rolling upgrade.* Earlier versions published the bare `/__approval/...` message, which names no
 answerer. It is dropped (one WARN per application), and those versions ignore what newer nodes publish.
@@ -569,7 +578,7 @@ with the answerer that node authenticated (principal, connection, roles), on
 as an answer from that answerer, checking who may answer as for any answer (an `anonymous` run's
 question, answerable only on the connection that asked it, is refused there). A relayed answer is
 never published again, and the receiving node is not told how it was taken: its client sees the run
-go on, or not. Installing the relay on a channel with no cluster transport logs a WARN. With the
+go on, or not. Installing the relay on a channel with no cluster transport logs a WARN here too. With the
 relay off, such an answer is not recorded: the client gets an error frame with `code` `UNKNOWN`.
 Only an answer sent to an AI endpoint (`@AiEndpoint`, over WebSocket, SSE, streaming or
 long-polling) is relayed or answered with that error; an answer through an `AiPipeline` (A2A, AG-UI,
