@@ -16,12 +16,15 @@
 package org.atmosphere.spring.boot;
 
 import org.atmosphere.admin.AdminEventHandler;
+import org.atmosphere.auth.TokenValidator;
 import org.atmosphere.cpr.ApplicationConfig;
 import org.atmosphere.cpr.AtmosphereFramework;
 import org.atmosphere.cpr.BroadcasterListener;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.support.DefaultListableBeanFactory;
+import org.springframework.mock.env.MockEnvironment;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -56,7 +59,8 @@ class AtmosphereAdminLifecycleStopTest {
 
     @Test
     void stopRemovesTheAdminHandlerEvenWhenListenerRemovalFails() {
-        var lifecycle = new AtmosphereAdminAutoConfiguration().atmosphereAdminLifecycle(framework);
+        var lifecycle = new AtmosphereAdminAutoConfiguration().atmosphereAdminLifecycle(framework,
+                new DefaultListableBeanFactory().getBeanProvider(TokenValidator.class), new MockEnvironment());
         lifecycle.start();
         assertTrue(lifecycle.isRunning(), "precondition: admin lifecycle must start on an initialized framework");
 

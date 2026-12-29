@@ -20,6 +20,7 @@ import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerRequestFilter;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.Provider;
+import org.atmosphere.admin.AdminReadGate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -227,13 +228,13 @@ public class AdminReadAuthFilter implements ContainerRequestFilter {
         // Token-header path — works on Vert.x without servlet context.
         String header = ctx.getHeaderString("X-Atmosphere-Auth");
         if (header != null && !header.isBlank()) {
-            String configured = resolveConfiguredToken();
-            if (configured != null && !configured.isBlank()
-                    && constantTimeEquals(header, configured)) {
-                return true;
-            }
+            return isAdminToken(header, resolveConfiguredToken());
         }
         return false;
+    }
+
+    private static boolean isAdminToken(String token, String configured) {
+        return configured != null && !configured.isBlank() && constantTimeEquals(token, configured);
     }
 
     private static String resolveConfiguredToken() {
@@ -255,5 +256,34 @@ public class AdminReadAuthFilter implements ContainerRequestFilter {
             result |= a.charAt(i) ^ b.charAt(i);
         }
         return result == 0;
+    }
+
+    /**
+     * What this filter asks a read for when the general read gate is on, for the
+     * admin event stream. Configuration that cannot be read is not taken for
+     * configuration that is not there: it throws, and the gate refuses.
+     */
+    static final class GateSettings implements AdminReadGate.Settings {
+
+        @Override
+        public boolean authRequired() {
+            return Boolean.parseBoolean(property("atmosphere.admin.http-read-auth-required"));
+        }
+
+        @Override
+        public boolean acceptsToken(String token) {
+            return isAdminToken(token, property("atmosphere.admin.auth.token"));
+        }
+
+        @Override
+        public String requiredRole() {
+            var role = property("atmosphere.admin.required-role");
+            return role == null || role.isBlank() ? null : role.trim();
+        }
+
+        private static String property(String name) {
+            return org.eclipse.microprofile.config.ConfigProvider.getConfig()
+                    .getOptionalValue(name, String.class).orElse(null);
+        }
     }
 }

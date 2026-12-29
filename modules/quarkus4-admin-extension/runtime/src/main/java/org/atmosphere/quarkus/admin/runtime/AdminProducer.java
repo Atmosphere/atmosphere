@@ -25,6 +25,7 @@ import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import org.atmosphere.admin.AdminEventHandler;
 import org.atmosphere.admin.AdminEventProducer;
+import org.atmosphere.admin.AdminReadGate;
 import org.atmosphere.admin.AtmosphereAdmin;
 import org.atmosphere.admin.ControlAuthorizer;
 import org.atmosphere.cpr.AtmosphereFramework;
@@ -131,13 +132,9 @@ public class AdminProducer {
                     + "fine-grained role / tenant checks.");
         }
 
-        // Register the admin event WebSocket handler
-        var handler = new AdminEventHandler();
-        var interceptors = new java.util.LinkedList<org.atmosphere.cpr.AtmosphereInterceptor>();
-        org.atmosphere.annotation.AnnotationUtil
-                .defaultManagedServiceInterceptors(framework, interceptors);
-        framework.addAtmosphereHandler(
-                AdminEventHandler.ADMIN_BROADCASTER_ID, handler, interceptors);
+        // The admin event stream, for whom the HTTP reads are for. What it
+        // registers goes with the framework.
+        AdminEventHandler.register(framework, new AdminReadGate(new AdminReadAuthFilter.GateSettings()));
 
         // Install the event producer
         var producer = new AdminEventProducer(framework);

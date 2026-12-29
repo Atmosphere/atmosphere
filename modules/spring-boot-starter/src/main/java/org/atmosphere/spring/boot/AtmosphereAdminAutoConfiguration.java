@@ -18,6 +18,7 @@ package org.atmosphere.spring.boot;
 import org.atmosphere.admin.AdminEventHandler;
 import org.atmosphere.admin.AdminEventProducer;
 import org.atmosphere.admin.AdminMcpBridge;
+import org.atmosphere.admin.AdminReadGate;
 import org.atmosphere.admin.AtmosphereAdmin;
 import org.atmosphere.admin.ControlAuthorizer;
 import org.atmosphere.admin.a2a.TaskController;
@@ -133,22 +134,21 @@ public class AtmosphereAdminAutoConfiguration {
     @Bean
     @ConditionalOnBean(AtmosphereAdmin.class)
     public org.springframework.context.SmartLifecycle atmosphereAdminLifecycle(
-            AtmosphereFramework framework) {
+            AtmosphereFramework framework,
+            org.springframework.beans.factory.ObjectProvider<org.atmosphere.auth.TokenValidator>
+                    validatorProvider,
+            org.springframework.core.env.Environment env) {
+        var gate = new AdminReadGate(new ReadGateSettings(validatorProvider.getIfAvailable(), env));
         return new org.springframework.context.SmartLifecycle() {
             private volatile boolean running;
             private volatile AdminEventProducer producer;
+            private volatile org.atmosphere.cpr.HandshakeRoles.Registration handshakeRoles;
 
             @Override
             public void start() {
                 if (running) return; // idempotent
                 try {
-                    var handler = new AdminEventHandler();
-                    java.util.List<org.atmosphere.cpr.AtmosphereInterceptor> interceptors =
-                            new java.util.LinkedList<>();
-                    org.atmosphere.annotation.AnnotationUtil
-                            .defaultManagedServiceInterceptors(framework, interceptors);
-                    framework.addAtmosphereHandler(
-                            AdminEventHandler.ADMIN_BROADCASTER_ID, handler, interceptors);
+                    handshakeRoles = AdminEventHandler.register(framework, gate);
                     producer = new AdminEventProducer(framework);
                     producer.install();
                     running = true;
@@ -163,6 +163,11 @@ public class AtmosphereAdminAutoConfiguration {
             @Override
             public void stop() {
                 running = false;
+                var roles = handshakeRoles;
+                handshakeRoles = null;
+                if (roles != null) {
+                    roles.close();
+                }
                 // Each step runs even when an earlier one fails, so a broken
                 // uninstall cannot leave the admin handler mounted.
                 var current = producer;
@@ -187,6 +192,44 @@ public class AtmosphereAdminAutoConfiguration {
             @Override
             public int getPhase() { return Integer.MAX_VALUE - 2; }
         };
+    }
+
+    /** What {@link AdminApiAuthFilter} asks an HTTP read for when the general read gate is on. */
+    private record ReadGateSettings(org.atmosphere.auth.TokenValidator validator,
+                                    org.springframework.core.env.Environment env)
+            implements AdminReadGate.Settings {
+
+        @Override
+        public boolean authRequired() {
+            return readAuthRequired(env);
+        }
+
+        @Override
+        public boolean acceptsToken(String token) {
+            return validator != null
+                    && validator.validate(token) instanceof org.atmosphere.auth.TokenValidator.Valid;
+        }
+
+        @Override
+        public boolean acceptsTokensOf(Class<?> other) {
+            return isClassOf(validator, other);
+        }
+
+        @Override
+        public String requiredRole() {
+            return AtmosphereAdminAutoConfiguration.requiredRole(env);
+        }
+    }
+
+    /** Whether {@code validator} is the class of {@code bean}, itself or behind a proxy. */
+    private static boolean isClassOf(org.atmosphere.auth.TokenValidator bean, Class<?> validator) {
+        return bean != null && (validator == bean.getClass()
+                || validator == org.springframework.aop.support.AopUtils.getTargetClass(bean));
+    }
+
+    private static boolean readAuthRequired(org.springframework.core.env.Environment env) {
+        return Boolean.parseBoolean(
+                env.getProperty("atmosphere.admin.http-read-auth-required", "false"));
     }
 
     @Bean
@@ -419,8 +462,7 @@ public class AtmosphereAdminAutoConfiguration {
         }
 
         private boolean isReadAuthRequired() {
-            return Boolean.parseBoolean(
-                    env.getProperty("atmosphere.admin.http-read-auth-required", "false"));
+            return readAuthRequired(env);
         }
 
         /**
@@ -819,8 +861,7 @@ public class AtmosphereAdminAutoConfiguration {
          */
         private static java.util.function.Predicate<Class<?>> tokenExemption(
                 org.atmosphere.auth.TokenValidator bean) {
-            return validator -> bean != null && (validator == null || validator == bean.getClass()
-                    || validator == org.springframework.aop.support.AopUtils.getTargetClass(bean));
+            return validator -> bean != null && (validator == null || isClassOf(bean, validator));
         }
     }
 
