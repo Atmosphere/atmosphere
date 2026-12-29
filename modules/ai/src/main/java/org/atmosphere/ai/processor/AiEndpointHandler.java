@@ -1206,26 +1206,53 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     /**
      * The memory as {@code turn} uses it: its connection's identity's, or
      * nobody's. A parked run driven again without its connection uses it as
-     * the identity its first drive's connection was, and adds nothing to it
-     * once another identity holds the tracking id here.
+     * the identity its first drive's connection was, and neither reads nor
+     * adds to it while another holds the tracking id ({@link #anotherHolds}),
+     * whether the memory stores owners or not.
      */
     private AiConversationMemory memoryOf(TurnStart turn) {
-        if (memory == null || !memory.storesOwners()) {
-            return memory;
+        if (memory == null) {
+            return null;
         }
         if (turn.detached()) {
             var owner = turn.memoryOwner();
             return new OwnedConversationMemory(memory, owner, id -> {
-                var claim = trackingIdOwners.get(id);
-                if (claim == null || java.util.Objects.equals(ownerDigest(claim.owner()), owner)) {
+                if (!anotherHolds(id, owner)) {
                     return false;
                 }
-                logger.warn("Conversation {} is another's now: a parked run's message was not added to it", id);
+                logger.warn("Conversation {} is another's now: a parked run neither reads nor adds to it", id);
                 return true;
             });
         }
+        if (!memory.storesOwners()) {
+            return memory;
+        }
         var owner = connectionOwner(turn.run());
         return owner == null ? memory : new OwnedConversationMemory(memory, owner.digest());
+    }
+
+    /**
+     * Whether the tracking id {@code uuid} is another's than {@code owner}'s
+     * on this node, at whichever AI endpoint of the application it is in use.
+     */
+    private boolean anotherHolds(String uuid, String owner) {
+        return ApplicationEndpoints.of(durableConfig).flatMap(all -> all.endpointOf(uuid)).orElse(this)
+                .heldHereByAnother(uuid, owner);
+    }
+
+    /**
+     * Whether the tracking id {@code uuid} is another's than {@code owner}'s
+     * at this endpoint: another identity claimed it, or it is in use
+     * ({@link #usesTrackingId}) and nobody claimed it, as the connection of an
+     * identity does before anything is kept for it. It is then the one of a
+     * connection nobody authenticated.
+     */
+    private boolean heldHereByAnother(String uuid, String owner) {
+        // Before the claim is read: the identity of what is in use claimed the id first.
+        var used = usesTrackingId(uuid);
+        var claim = trackingIdOwners.get(uuid);
+        return claim != null ? !java.util.Objects.equals(ownerDigest(claim.owner()), owner)
+                : used && owner != null;
     }
 
     /** Whose a connection is: {@code digest} is {@code null} for nobody's. */
@@ -1245,10 +1272,11 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * taken for its principal's, and starts without what that version, which
      * stored no owners, stored in its conversation, as an identity that takes
      * a tracking id does: that is anyone's who names the id. It is dropped,
-     * unless a connection is here under the id, which may go on with it.
+     * unless a connection is here under the id, a long-polling client between
+     * two polls included, which may go on with it.
      */
     private String memoryOwnerOf(org.atmosphere.ai.resume.EffectRecord.PromptSeed seed, String memoryKey) {
-        if (memory == null || !memory.storesOwners() || memoryKey == null) {
+        if (memory == null || memoryKey == null) {
             return null;
         }
         if (seed.memoryOwner() != null) {
@@ -1256,7 +1284,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         }
         try {
             var config = durableConfig;
-            if (config != null && config.resourcesFactory().findResource(memoryKey).isEmpty()) {
+            if (memory.storesOwners() && config != null && !usesTrackingId(memoryKey)
+                    && config.resourcesFactory().findResource(memoryKey).isEmpty()) {
                 new OwnedConversationMemory(memory, null).clear(memoryKey);
             }
         } catch (RuntimeException e) {
@@ -2723,7 +2752,10 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * when no connection by that id is here) and no other run held here goes
      * on with it. A run that shares it clears it when it ends in turn. Only
      * what is stored as the run's owner's ({@code memoryOwner}), or as the
-     * identity's that left the conversation kept, is cleared.
+     * identity's that left the conversation kept, is cleared. While another
+     * holds the id ({@link #anotherHolds}) the id stays theirs; what the run
+     * stored as they were being admitted is cleared even so, as their
+     * departure would not clear it.
      */
     private void releaseKeptMemory(String runId, String memoryKey, String memoryOwner, boolean restored) {
         if (memoryKey == null || memory == null) {
@@ -2732,6 +2764,7 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         var config = durableConfig;
         boolean left;
         boolean gone;
+        boolean another;
         synchronized (keptMemoryLock) {
             if (parkedRunGoesOnWith(memoryKey, runId)) {
                 logger.debug("Conversation memory {} kept: another parked run goes on with it", memoryKey);
@@ -2739,20 +2772,24 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
             }
             // A connection back under the id owns the conversation: its own departure clears it.
             left = keptMemory.remove(memoryKey) && !liveConnections.containsKey(memoryKey);
-            gone = left
-                    || (restored && config != null && config.resourcesFactory().findResource(memoryKey).isEmpty());
+            another = anotherHolds(memoryKey, memoryOwner);
+            gone = left || (restored && !another && config != null
+                    && config.resourcesFactory().findResource(memoryKey).isEmpty());
         }
-        if (gone) {
+        if (gone || another) {
             try {
-                if (memory.storesOwners()) {
+                // Nothing stored is nothing to clear: another's first message may be on its way.
+                if (memory.storesOwners() && (!another || memory.stored(memoryKey).isPresent())) {
                     new OwnedConversationMemory(memory, memoryOwner).clear(memoryKey);
                 }
-                if (left || !memory.storesOwners()) {
+                if (left || (gone && !memory.storesOwners())) {
                     memoryOfHolder(memoryKey).clear(memoryKey);
                 }
             } catch (RuntimeException e) {
                 logger.warn("Conversation memory {} could not be cleared ({})", memoryKey, e.toString());
             }
+        }
+        if (gone) {
             releaseTrackingId(memoryKey);
         }
     }

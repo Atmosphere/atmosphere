@@ -15,16 +15,23 @@
  */
 package org.atmosphere.ai.processor;
 
+import org.atmosphere.ai.AiConversationMemory;
+import org.atmosphere.ai.AiMetrics;
+import org.atmosphere.ai.InMemoryConversationMemory;
 import org.atmosphere.ai.PersistentConversationMemory;
 import org.atmosphere.ai.human.HumanDesk;
 import org.atmosphere.ai.llm.ChatMessage;
 import org.atmosphere.ai.resume.DurableRuns;
 import org.atmosphere.ai.resume.ParkedRuns;
+import org.atmosphere.ai.tool.DefaultToolRegistry;
+import org.atmosphere.config.managed.AnnotatedLifecycle;
 import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.AtmosphereResourceEvent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 import java.util.List;
@@ -32,6 +39,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -54,6 +62,8 @@ class ParkedRunConversationOwnerTest {
     private DurableEndpointHarness first;
     private DurableEndpointHarness second;
     private AiEndpointHandler handler;
+    /** What each node deployed keeps conversations in. */
+    private java.util.function.Supplier<AiConversationMemory> memory = () -> new PersistentConversationMemory(store);
     private String questionId;
     private String runId;
 
@@ -204,13 +214,122 @@ class ParkedRunConversationOwnerTest {
         assertNull(handler.trackingIdOwner(uuid));
     }
 
+    /** An anonymous connection holds no id, but is there: the run neither locks it out nor leaves anything. */
+    @Test
+    void theTurnIsNotAddedUnderAnIdAnAnonymousConnectionTookSince() throws Exception {
+        parkFirstRunOf("alice");
+        restart();
+        var anonymous = second.opened(handler, null, uuid);
+
+        answer(second, second.opened(handler, "alice", UUID.randomUUID().toString()));
+
+        assertTrue(store.values.isEmpty(), "nothing is stored under the id: " + store.values);
+        promptAgain(anonymous);
+        DurableEndpointHarness.awaitThat(() -> history(null).size() == 2, "its own turn is stored as nobody's");
+        leave(anonymous);
+        assertTrue(store.values.isEmpty(), "cleared: " + store.values);
+        second.opened(handler, null, uuid);
+    }
+
+    @Test
+    void theTurnIsNotAddedUnderTheIdOfAnAnonymousLongPollingClientBetweenTwoPolls() throws Exception {
+        parkFirstRunOf("alice");
+        restart();
+        second.polled(handler, null, uuid);
+        var saved = new java.util.concurrent.atomic.AtomicBoolean();
+        store.beforeSave.set(() -> saved.set(true));
+
+        answer(second, second.opened(handler, "alice", UUID.randomUUID().toString()));
+
+        assertFalse(saved.get(), "nothing was stored under the id, not even until the run ended");
+        second.opened(handler, null, uuid);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"bob", ""})
+    void theTurnIsNotAddedUnderAnIdInUseAtAnotherEndpoint(String user) throws Exception {
+        parkFirstRunOf("alice");
+        restart();
+        var endpoint = ParkTestSupport.ParkingEndpoint.class;
+        var other = new AiEndpointHandler(new ParkTestSupport.ParkingEndpoint(),
+                endpoint.getDeclaredMethod("onPrompt", ParkTestSupport.PARAMETERS), 30_000L, "", "/ai/other",
+                runtime, List.of(), memory.get(), AnnotatedLifecycle.scan(endpoint), new DefaultToolRegistry(),
+                List.of(), List.of(), AiMetrics.NOOP, List.of(), null, Map.of());
+        other.init(second.config());
+        try {
+            second.opened(other, user.isEmpty() ? null : user, uuid);
+
+            answer(second, second.opened(handler, "alice", UUID.randomUUID().toString()));
+
+            assertTrue(store.values.isEmpty(), "nothing is stored under the id: " + store.values);
+        } finally {
+            other.destroy();
+        }
+    }
+
+    /** Let in as the turn was being stored, the connection starts with nothing: the run's end clears the turn. */
+    @ParameterizedTest
+    @ValueSource(strings = {"bob", ""})
+    void aTurnStoredAsAnotherConnectionIsLetInIsClearedAsTheRunEnds(String user) throws Exception {
+        parkFirstRunOf("alice");
+        restart();
+        var other = new java.util.concurrent.atomic.AtomicReference<AtmosphereResource>();
+        store.beforeSave.set(() -> {
+            try {
+                other.set(second.opened(handler, user.isEmpty() ? null : user, uuid));
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+
+        answer(second, second.opened(handler, "alice", UUID.randomUUID().toString()));
+
+        assertNotNull(other.get(), "the connection was let in");
+        assertFalse(store.values.containsKey("atmosphere.owner/" + uuid), "nothing of Alice's is left: " + store.values);
+        assertEquals(user.isEmpty() ? null : user, handler.trackingIdOwner(uuid));
+        promptAgain(other.get());
+        var owner = AiEndpointHandler.ownerDigest(user.isEmpty() ? null : user);
+        DurableEndpointHarness.awaitThat(() -> history(owner).size() == 2, "its own turn is stored");
+    }
+
+    /** A memory that stores no owners cannot tell whose a conversation is: the id's holder does. */
+    @ParameterizedTest
+    @ValueSource(strings = {"bob", ""})
+    void theRunNeitherReadsNorAddsToTheConversationOfAnotherInAMemoryWithoutOwners(String user) throws Exception {
+        var inMemory = new InMemoryConversationMemory();
+        memory = () -> inMemory;
+        parkFirstRunOf("alice");
+        restart();
+        second.polled(handler, user.isEmpty() ? null : user, uuid);
+        inMemory.addMessage(uuid, ChatMessage.user("another's"));
+
+        answer(second, second.opened(handler, "alice", UUID.randomUUID().toString()));
+
+        assertEquals(List.of(0), runtime.histories.stream().map(List::size).toList());
+        assertEquals(List.of(ChatMessage.user("another's")), inMemory.getHistory(uuid));
+        assertEquals(user.isEmpty() ? null : user, handler.trackingIdOwner(uuid));
+    }
+
+    @Test
+    void aRunParkedByAnOlderVersionDropsNothingOfAnAnonymousClientBetweenTwoPolls() throws Exception {
+        journal.dropMemoryOwner = true;
+        parkFirstRunOf("alice");
+        restart();
+        second.polled(handler, null, uuid);
+        new PersistentConversationMemory(store).addMessage(uuid, ChatMessage.user("nobody's"));
+
+        answer(second, second.opened(handler, "alice", UUID.randomUUID().toString()));
+
+        assertEquals(List.of(ChatMessage.user("nobody's")), history(null));
+    }
+
     private void leave(AtmosphereResource connection) throws Exception {
         var event = mock(AtmosphereResourceEvent.class);
         when(event.getResource()).thenReturn(connection);
         when(event.isClosedByClient()).thenReturn(true);
         handler.onStateChange(event);
         // As the end of a connection does.
-        first.config().resourcesFactory().remove(uuid);
+        connection.getAtmosphereConfig().resourcesFactory().remove(uuid);
     }
 
     private DurableEndpointHarness node(String name) {
@@ -220,7 +339,7 @@ class ParkedRunConversationOwnerTest {
     private AiEndpointHandler deploy(DurableEndpointHarness node) throws Exception {
         ParkTestSupport.installTimers(node);
         return node.deploy(ParkTestSupport.ParkingEndpoint.class, ParkTestSupport.PARAMETERS, runtime,
-                new PersistentConversationMemory(store), Map.of(HumanDesk.class, HumanDesk.of(node.config())),
+                memory.get(), Map.of(HumanDesk.class, HumanDesk.of(node.config())),
                 30_000L);
     }
 

@@ -234,8 +234,31 @@ final class DurableEndpointHarness implements AutoCloseable {
      * endpoint's. What it is written is recorded.
      */
     AtmosphereResourceImpl opened(AiEndpointHandler handler, String user, String uuid) throws Exception {
+        var r = open(handler, user, uuid, "websocket");
+        assertTrue(r.isSuspended(), "the endpoint must have admitted the connection");
+        return r;
+    }
+
+    /**
+     * A long-polling client of {@code user} ({@code null} for nobody) under the
+     * tracking id {@code uuid}, between two polls: its poll was suspended by
+     * {@code handler} and has returned.
+     */
+    void polled(AiEndpointHandler handler, String user, String uuid) throws Exception {
+        var poll = open(handler, user, uuid, "long-polling");
+        assertTrue(poll.isSuspended(), "the endpoint must have admitted the poll");
+        poll.resume();
+        assertTrue(handler.liveConnection(uuid).isEmpty(), "no poll is suspended");
+        // As the end of its request does.
+        config.resourcesFactory().remove(uuid);
+        assertTrue(handler.usesTrackingId(uuid), "the client is between two polls");
+    }
+
+    /** A connection {@code handler} was asked to open, admitted or not. */
+    AtmosphereResourceImpl open(AiEndpointHandler handler, String user, String uuid, String transport)
+            throws Exception {
         var request = new AtmosphereRequestImpl.Builder().method("GET").pathInfo(PATH)
-                .headers(new java.util.HashMap<>(Map.of(HeaderConfig.X_ATMOSPHERE_TRANSPORT, "websocket",
+                .headers(new java.util.HashMap<>(Map.of(HeaderConfig.X_ATMOSPHERE_TRANSPORT, transport,
                         HeaderConfig.X_ATMOSPHERE_TRACKING_ID, uuid)))
                 .build();
         if (user != null) {
@@ -244,7 +267,6 @@ final class DurableEndpointHarness implements AutoCloseable {
         var r = new AtmosphereResourceImpl(config, room, request, AtmosphereResponseImpl.newInstance(),
                 mock(BlockingIOCometSupport.class), new Recorder());
         handler.onRequest(r);
-        assertTrue(r.isSuspended(), "the endpoint must have admitted the connection");
         return r;
     }
 

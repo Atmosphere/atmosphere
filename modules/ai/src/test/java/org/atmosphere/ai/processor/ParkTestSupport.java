@@ -640,6 +640,8 @@ final class ParkTestSupport {
     /** A conversation store that outlives a node, as a shared Redis or SQLite one does. */
     static final class ConversationStore implements org.atmosphere.ai.ConversationPersistence {
         final java.util.Map<String, String> values = new ConcurrentHashMap<>();
+        /** Run once, before the next {@link #save}. */
+        final AtomicReference<Runnable> beforeSave = new AtomicReference<>();
 
         @Override
         public Optional<String> load(String conversationId) {
@@ -648,6 +650,10 @@ final class ParkTestSupport {
 
         @Override
         public void save(String conversationId, String data) {
+            var hook = beforeSave.getAndSet(null);
+            if (hook != null) {
+                hook.run();
+            }
             values.put(conversationId, data);
         }
 

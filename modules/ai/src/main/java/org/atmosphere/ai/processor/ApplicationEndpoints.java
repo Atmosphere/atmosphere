@@ -143,6 +143,13 @@ final class ApplicationEndpoints {
         return current != null && current.endpoint() != asking && endpoints.contains(current.endpoint());
     }
 
+    /** The endpoint the tracking id {@code uuid} is in use at; empty when it is in use at none. */
+    Optional<AiEndpointHandler> endpointOf(String uuid) {
+        var current = held.get(uuid);
+        return current != null && endpoints.contains(current.endpoint())
+                ? Optional.of(current.endpoint()) : Optional.empty();
+    }
+
     /**
      * Release the ids {@code endpoint} holds and keeps nothing under, taken
      * longer ago than {@code olderThanNanos}: a connection being admitted

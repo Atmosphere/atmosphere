@@ -29,10 +29,10 @@ import java.util.function.Predicate;
  * conversation is, and one that is another's is neither read, added to nor
  * cleared.
  *
- * @param memory the endpoint's memory, which stores owners
+ * @param memory the endpoint's memory, which stores owners, or not when only {@code taken} is to be asked
  * @param owner  whose the connection is ({@link AiEndpointHandler#ownerDigest}); {@code null} for nobody's
- * @param taken  whether another identity holds the id a message is about to be added under: what a run going on
- *               without its connection says is then dropped, as it would make the conversation {@code owner}'s
+ * @param taken  whether another holds the id of a conversation: a run going on without its connection then reads
+ *               nothing of it, and what it says is dropped, as it would make the conversation {@code owner}'s
  */
 record OwnedConversationMemory(AiConversationMemory memory, String owner, Predicate<String> taken)
         implements AiConversationMemory {
@@ -43,12 +43,12 @@ record OwnedConversationMemory(AiConversationMemory memory, String owner, Predic
 
     @Override
     public List<ChatMessage> getHistory(String conversationId) {
-        return memory.getHistory(conversationId, owner);
+        return getHistory(conversationId, owner);
     }
 
     @Override
     public List<ChatMessage> getHistory(String conversationId, String owner) {
-        return memory.getHistory(conversationId, owner);
+        return taken.test(conversationId) ? List.of() : memory.getHistory(conversationId, owner);
     }
 
     @Override
