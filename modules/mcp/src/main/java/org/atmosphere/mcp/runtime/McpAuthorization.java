@@ -20,6 +20,7 @@ import org.atmosphere.cpr.AtmosphereConfig;
 import org.atmosphere.cpr.AtmosphereRequest;
 import org.atmosphere.cpr.ApplicationConfig;
 import org.atmosphere.cpr.FrameworkConfig;
+import org.atmosphere.cpr.HeaderConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -141,10 +142,22 @@ public final class McpAuthorization {
         if (validator.validate(bearer) instanceof TokenValidator.Valid valid) {
             request.setAttribute(FrameworkConfig.AUTH_PRINCIPAL, valid.principal());
             request.setAttribute(FrameworkConfig.AUTH_CLAIMS, valid.claims());
-            request.setAttribute(FrameworkConfig.AUTH_VALIDATOR, validator.getClass());
+            request.setAttribute(FrameworkConfig.AUTH_VALIDATOR, validator);
             return true;
         }
         return false; // Invalid or Expired
+    }
+
+    /**
+     * The token the request carries: the one an {@code AuthInterceptor} reads, or
+     * else the bearer token this endpoint reads. {@code null} when it has neither.
+     */
+    static String presentedToken(AtmosphereRequest request) {
+        var token = request.getHeader(HeaderConfig.X_ATMOSPHERE_AUTH);
+        if (token == null || token.isBlank()) {
+            token = request.getParameter(HeaderConfig.X_ATMOSPHERE_AUTH);
+        }
+        return token == null || token.isBlank() ? bearerToken(request) : token;
     }
 
     /** Extract the RFC 6750 {@code Authorization: Bearer <token>} value, or {@code null}. */

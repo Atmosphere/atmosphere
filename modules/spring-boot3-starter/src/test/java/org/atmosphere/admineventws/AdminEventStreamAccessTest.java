@@ -29,6 +29,7 @@ import org.atmosphere.grpc.AtmosphereGrpcServer;
 import org.atmosphere.grpc.proto.AtmosphereMessage;
 import org.atmosphere.grpc.proto.AtmosphereServiceGrpc;
 import org.atmosphere.grpc.proto.MessageType;
+import org.atmosphere.interceptor.AuthInterceptor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -172,6 +173,27 @@ class AdminEventStreamAccessTest {
         start(GATE_ON);
         assertServed(Map.of(), "?" + TOKEN + "=expired-token");
         assertRefused(Map.of(), "?" + TOKEN + "=unknown");
+    }
+
+    /** The application signs its users in with a validator of the bean's class, for another issuer. */
+    @Test
+    void aUserOfAnotherValidatorOfTheBeansClassIsRefused() throws Exception {
+        start(GATE_ON, NO_TRANSPORT_AUTH, "test.users=true");
+        var read = http.send(HttpRequest.newBuilder(
+                URI.create("http://localhost:" + port() + "/api/admin/broadcasters"))
+                .header(TOKEN, "user-token").build(), HttpResponse.BodyHandlers.discarding());
+        assertThat(read.statusCode()).as("the HTTP read").isEqualTo(401);
+        assertRefused(Map.of(), "?" + TOKEN + "=user-token");
+        assertThat(status("sse", Map.of(TOKEN, "user-token"))).isEqualTo(401);
+    }
+
+    /** A validator bean guards the whole transport unless that is turned off: README, "Who receives it". */
+    @Test
+    void byDefaultAValidatorBeanAsksForATokenBeforeTheGate() throws Exception {
+        start("atmosphere.admin.required-role=operator");
+        assertRefused(Map.of(), "");
+        assertRefused(basic("olga"), "");
+        assertServed(Map.of(), "?" + TOKEN + "=admin-token");
     }
 
     @Test
@@ -344,6 +366,14 @@ class AdminEventStreamAccessTest {
         }
     }
 
+    private record Issuer(String accepted) implements TokenValidator {
+        @Override
+        public Result validate(String token) {
+            return token.equals(accepted) ? new Valid("somebody")
+                    : token.equals("expired-token") ? new Expired("expired") : new Invalid("unknown");
+        }
+    }
+
     @SpringBootApplication
     @EnableWebSecurity
     static class TestApp {
@@ -351,11 +381,15 @@ class AdminEventStreamAccessTest {
         @Bean
         @ConditionalOnProperty(name = "test.validator", matchIfMissing = true)
         TokenValidator tokenValidator() {
-            return token -> switch (token) {
-                case "admin-token" -> new TokenValidator.Valid("admin");
-                case "expired-token" -> new TokenValidator.Expired("expired");
-                default -> new TokenValidator.Invalid("unknown");
-            };
+            return new Issuer("admin-token");
+        }
+
+        @Bean
+        @ConditionalOnProperty("test.users")
+        AuthInterceptor applicationUsers(AtmosphereFramework framework) {
+            var interceptor = new AuthInterceptor(new Issuer("user-token"));
+            framework.interceptor(interceptor);
+            return interceptor;
         }
 
         @Bean

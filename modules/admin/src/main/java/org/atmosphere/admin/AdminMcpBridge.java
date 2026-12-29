@@ -15,6 +15,7 @@
  */
 package org.atmosphere.admin;
 
+import org.atmosphere.auth.TokenValidator;
 import org.atmosphere.mcp.registry.McpRegistry;
 import org.atmosphere.mcp.registry.McpRegistry.ParamEntry;
 import org.slf4j.Logger;
@@ -22,7 +23,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.Map;
-import java.util.function.Predicate;
+import java.util.function.BiPredicate;
 import java.util.function.Supplier;
 
 /**
@@ -50,7 +51,7 @@ public final class AdminMcpBridge {
     private final ControlAuthorizer authorizer;
     private final ControlAuthorizer contentReadAuthorizer;
     private final Supplier<String> requiredRole;
-    private final Predicate<Class<?>> tokenExemption;
+    private final BiPredicate<TokenValidator, String> tokenExemption;
 
     /** A bridge whose write tools and content reads are gated by one authorizer. */
     public AdminMcpBridge(AtmosphereAdmin admin, McpRegistry registry,
@@ -91,7 +92,7 @@ public final class AdminMcpBridge {
     public AdminMcpBridge(AtmosphereAdmin admin, McpRegistry registry,
                            ControlAuthorizer authorizer, ControlAuthorizer contentReadAuthorizer,
                            Supplier<String> requiredRole) {
-        this(admin, registry, authorizer, contentReadAuthorizer, requiredRole, validator -> true);
+        this(admin, registry, authorizer, contentReadAuthorizer, requiredRole, (validator, token) -> true);
     }
 
     /**
@@ -111,7 +112,7 @@ public final class AdminMcpBridge {
      */
     public AdminMcpBridge(AtmosphereAdmin admin, McpRegistry registry,
                            ControlAuthorizer authorizer, ControlAuthorizer contentReadAuthorizer,
-                           Supplier<String> requiredRole, Predicate<Class<?>> tokenExemption) {
+                           Supplier<String> requiredRole, BiPredicate<TokenValidator, String> tokenExemption) {
         this.requiredRole = requiredRole;
         this.tokenExemption = tokenExemption;
         this.admin = admin;
@@ -183,8 +184,8 @@ public final class AdminMcpBridge {
             }
 
             @Override
-            public boolean exemptsTokenCaller(Class<?> validator) {
-                return tokenExemption.test(validator);
+            public boolean exemptsTokenCaller(TokenValidator validator, String token) {
+                return tokenExemption.test(validator, token);
             }
 
             @Override

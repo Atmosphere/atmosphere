@@ -15,6 +15,7 @@
  */
 package org.atmosphere.admin;
 
+import org.atmosphere.auth.TokenValidator;
 import org.atmosphere.cpr.Action;
 import org.atmosphere.cpr.AtmosphereInterceptor;
 import org.atmosphere.cpr.AtmosphereInterceptorAdapter;
@@ -69,11 +70,11 @@ public final class AdminReadGate {
 
         /**
          * Whether {@code validator}, which accepted the token of a request that
-         * an {@link AuthInterceptor} let through, is the one the HTTP admin API
-         * validates tokens with. That token may be another than the request's: an
-         * expired one is refreshed.
+         * an {@link AuthInterceptor} let through, is the very one the HTTP admin
+         * API validates tokens with: another of its class may accept other users.
+         * That token may be another than the request's: an expired one is refreshed.
          */
-        default boolean acceptsTokensOf(Class<?> validator) {
+        default boolean acceptsTokensOf(TokenValidator validator) {
             return false;
         }
 
@@ -113,7 +114,7 @@ public final class AdminReadGate {
 
     private boolean hasAdminToken(AtmosphereRequest request) {
         if (request.getAttribute(FrameworkConfig.AUTH_PRINCIPAL) instanceof Principal
-                && request.getAttribute(FrameworkConfig.AUTH_VALIDATOR) instanceof Class<?> validator
+                && request.getAttribute(FrameworkConfig.AUTH_VALIDATOR) instanceof TokenValidator validator
                 && settings.acceptsTokensOf(validator)) {
             return true;
         }

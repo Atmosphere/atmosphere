@@ -201,9 +201,9 @@ public interface FrameworkConfig {
      */
     String AUTH_CLAIMS = "org.atmosphere.auth.claims";
     /**
-     * Request attribute holding the {@code Class} of the {@link org.atmosphere.auth.TokenValidator}
-     * that accepted the token {@link #AUTH_PRINCIPAL} comes from. An application can have several,
-     * for different users. Absent when something else authenticated the request.
+     * Request attribute holding the {@link org.atmosphere.auth.TokenValidator} that accepted
+     * the token {@link #AUTH_PRINCIPAL} comes from. An application can have several, of one class
+     * even, for different users. Absent when something else authenticated the request.
      */
     String AUTH_VALIDATOR = "org.atmosphere.auth.validator";
     /**

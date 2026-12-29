@@ -18,6 +18,7 @@ package org.atmosphere.mcp.runtime;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import org.atmosphere.auth.TokenValidator;
 import org.atmosphere.cpr.AtmosphereConfig;
 import org.atmosphere.cpr.AtmosphereFramework;
 import org.atmosphere.cpr.AtmosphereResource;
@@ -920,21 +921,22 @@ public final class McpProtocolHandler {
      */
     private static boolean lacksRole(org.atmosphere.cpr.AtmosphereRequest request,
                                      McpRegistry.RoleGatedToolHandler gated, String role) {
-        if (request.getAttribute(FrameworkConfig.AUTH_PRINCIPAL) != null) {
-            if (gated.exemptsTokenCaller(
-                    request.getAttribute(FrameworkConfig.AUTH_VALIDATOR) instanceof Class<?> c ? c : null)) {
-                return false;
-            }
-        } else {
-            var principal = request.getUserPrincipal();
-            if (principal == null || principal.getName() == null || principal.getName().isBlank()) {
-                return false;
-            }
-        }
         try {
+            if (request.getAttribute(FrameworkConfig.AUTH_PRINCIPAL) != null) {
+                var validator = request.getAttribute(FrameworkConfig.AUTH_VALIDATOR)
+                        instanceof TokenValidator v ? v : null;
+                if (gated.exemptsTokenCaller(validator, McpAuthorization.presentedToken(request))) {
+                    return false;
+                }
+            } else {
+                var principal = request.getUserPrincipal();
+                if (principal == null || principal.getName() == null || principal.getName().isBlank()) {
+                    return false;
+                }
+            }
             return !request.isUserInRole(role);
         } catch (RuntimeException e) {
-            logger.debug("Could not ask the container for the role of an MCP caller; refusing it", e);
+            logger.debug("Could not check the role of an MCP caller; refusing it", e);
             return true;
         }
     }

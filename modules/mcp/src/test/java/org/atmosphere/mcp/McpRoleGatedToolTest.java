@@ -38,7 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Predicate;
+import java.util.function.BiPredicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -64,7 +64,7 @@ class McpRoleGatedToolTest {
 
     private final LinkedBlockingQueue<String> outcomes = new LinkedBlockingQueue<>();
     private String requiredRole = "admin";
-    private Predicate<Class<?>> tokenExemption;
+    private BiPredicate<TokenValidator, String> tokenExemption;
     private McpRegistry registry;
     private McpProtocolHandler handler;
     private AtmosphereRequest request;
@@ -80,9 +80,9 @@ class McpRoleGatedToolTest {
             }
 
             @Override
-            public boolean exemptsTokenCaller(Class<?> bearerValidator) {
-                return tokenExemption != null ? tokenExemption.test(bearerValidator)
-                        : McpRegistry.RoleGatedToolHandler.super.exemptsTokenCaller(bearerValidator);
+            public boolean exemptsTokenCaller(TokenValidator validator, String token) {
+                return tokenExemption != null ? tokenExemption.test(validator, token)
+                        : McpRegistry.RoleGatedToolHandler.super.exemptsTokenCaller(validator, token);
             }
 
             @Override
@@ -202,7 +202,7 @@ class McpRoleGatedToolTest {
     @ParameterizedTest
     @ValueSource(strings = {"", ",\"task\":{}", STATELESS})
     void aTokenCallerTheToolDoesNotExemptNeedsTheRole(String params) throws Exception {
-        tokenExemption = bearerValidator -> false;
+        tokenExemption = (validator, token) -> false;
         Principal token = () -> "bob";
         when(request.getAttribute(FrameworkConfig.AUTH_PRINCIPAL)).thenReturn(token);
         assertEquals("refused bob without admin", call(params));
@@ -217,12 +217,12 @@ class McpRoleGatedToolTest {
         assertEquals("ran for alice", call(params));
     }
 
-    /** The tool learns which validator accepted a bearer token the endpoint validated itself. */
+    /** The tool learns the bearer token, and which validator accepted it, of a caller the endpoint validated itself. */
     @Test
     void theValidatorOfABearerTokenIsToldToTheTool() throws Exception {
-        var asked = new ArrayList<Class<?>>();
-        tokenExemption = bearerValidator -> {
-            asked.add(bearerValidator);
+        var asked = new ArrayList<String>();
+        tokenExemption = (validator, token) -> {
+            asked.add(validator.getClass().getSimpleName() + " " + token);
             return true;
         };
         var attributes = new HashMap<String, Object>();
@@ -236,7 +236,18 @@ class McpRoleGatedToolTest {
         attributes.forEach((name, value) -> when(request.getAttribute(name)).thenReturn(value));
 
         assertEquals("ran for bob", call(""));
-        assertEquals(List.of(AnyToken.class), asked);
+        assertEquals(List.of("AnyToken bob"), asked);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", ",\"task\":{}", STATELESS})
+    void aTokenThatCannotBeCheckedDoesNotStandInForTheRole(String params) throws Exception {
+        tokenExemption = (validator, token) -> {
+            throw new IllegalStateException("no key");
+        };
+        Principal token = () -> "bob";
+        when(request.getAttribute(FrameworkConfig.AUTH_PRINCIPAL)).thenReturn(token);
+        assertEquals("refused bob without admin", call(params));
     }
 
     /** Accepts every token, as the caller of that name. */

@@ -199,7 +199,7 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
     private void authenticated(AtmosphereResource r, TokenValidator.Valid valid) {
         r.getRequest().setAttribute(FrameworkConfig.AUTH_PRINCIPAL, valid.principal());
         r.getRequest().setAttribute(FrameworkConfig.AUTH_CLAIMS, valid.claims());
-        r.getRequest().setAttribute(FrameworkConfig.AUTH_VALIDATOR, validator.getClass());
+        r.getRequest().setAttribute(FrameworkConfig.AUTH_VALIDATOR, validator);
         r.getRequest().setAttribute(AUTHENTICATED_BY, this);
         if (r.getRequest().getAttribute(FrameworkConfig.REJECTED_REQUEST) == this) {
             r.getRequest().removeAttribute(FrameworkConfig.REJECTED_REQUEST);

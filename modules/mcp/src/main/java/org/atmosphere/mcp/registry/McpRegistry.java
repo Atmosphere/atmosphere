@@ -108,14 +108,16 @@ public final class McpRegistry {
          * without the role. When it may not, it is asked for the role like a
          * caller of the container, which gives none to a caller it does not know.
          *
-         * @param validator the class of the {@code TokenValidator} that accepted
-         *                  the caller's token, in the {@code AuthInterceptor} or
+         * @param validator the {@code TokenValidator} that accepted the
+         *                  caller's token, in the {@code AuthInterceptor} or
          *                  at the MCP endpoint itself; {@code null} when
          *                  something else set its principal, such as a filter of
          *                  the application
+         * @param token     the token the request carries; {@code null} when it has
+         *                  none where the framework looks for one
          * @return {@code true} unless overridden
          */
-        default boolean exemptsTokenCaller(Class<?> validator) {
+        default boolean exemptsTokenCaller(org.atmosphere.auth.TokenValidator validator, String token) {
             return true;
         }
 

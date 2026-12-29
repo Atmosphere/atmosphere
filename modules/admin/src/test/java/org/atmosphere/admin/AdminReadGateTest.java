@@ -16,6 +16,7 @@
 package org.atmosphere.admin;
 
 import org.atmosphere.admin.AdminReadGate.Decision;
+import org.atmosphere.auth.TokenValidator;
 import org.atmosphere.cpr.AtmosphereRequestImpl;
 import org.atmosphere.cpr.FrameworkConfig;
 import org.atmosphere.cpr.HeaderConfig;
@@ -31,10 +32,15 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 /** Whom {@link AdminReadGate} admits. */
 class AdminReadGateTest {
 
-    /** The class of the validator the HTTP admin API uses, and of an application's own. */
-    private static final class AdminValidator { }
+    /** The validator the HTTP admin API uses. An application can have another of its class. */
+    private static final TokenValidator ADMINS = new Issuer("good");
 
-    private static final class UserValidator { }
+    private record Issuer(String accepted) implements TokenValidator {
+        @Override
+        public Result validate(String token) {
+            return accepted.equals(token) ? new Valid(token) : new Invalid("unknown");
+        }
+    }
 
     private boolean required = true;
     private String role;
@@ -55,8 +61,8 @@ class AdminReadGateTest {
         }
 
         @Override
-        public boolean acceptsTokensOf(Class<?> validator) {
-            return validator == AdminValidator.class;
+        public boolean acceptsTokensOf(TokenValidator validator) {
+            return validator == ADMINS;
         }
 
         @Override
@@ -86,7 +92,7 @@ class AdminReadGateTest {
         return decide(b -> b.userInRole(List.of(roles)::contains).userPrincipal(() -> name));
     }
 
-    private Decision signedInBy(Class<?> validator) {
+    private Decision signedInBy(TokenValidator validator) {
         var request = new AtmosphereRequestImpl.Builder().build();
         request.setAttribute(FrameworkConfig.AUTH_PRINCIPAL, (Principal) () -> "somebody");
         if (validator != null) {
@@ -136,8 +142,8 @@ class AdminReadGateTest {
 
     @Test
     void aPrincipalAnotherValidatorVouchesForIsAnEndUsers() {
-        assertEquals(Decision.ADMITTED, signedInBy(AdminValidator.class));
-        assertEquals(Decision.UNAUTHENTICATED, signedInBy(UserValidator.class));
+        assertEquals(Decision.ADMITTED, signedInBy(ADMINS));
+        assertEquals(Decision.UNAUTHENTICATED, signedInBy(new Issuer("user")));
         assertEquals(Decision.UNAUTHENTICATED, signedInBy(null), "nor when nobody is said to vouch for it");
     }
 

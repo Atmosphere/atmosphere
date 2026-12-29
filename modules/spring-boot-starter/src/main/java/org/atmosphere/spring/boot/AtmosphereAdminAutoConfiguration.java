@@ -211,20 +211,14 @@ public class AtmosphereAdminAutoConfiguration {
         }
 
         @Override
-        public boolean acceptsTokensOf(Class<?> other) {
-            return isClassOf(validator, other);
+        public boolean acceptsTokensOf(org.atmosphere.auth.TokenValidator other) {
+            return validator == other;
         }
 
         @Override
         public String requiredRole() {
             return AtmosphereAdminAutoConfiguration.requiredRole(env);
         }
-    }
-
-    /** Whether {@code validator} is the class of {@code bean}, itself or behind a proxy. */
-    private static boolean isClassOf(org.atmosphere.auth.TokenValidator bean, Class<?> validator) {
-        return bean != null && (validator == bean.getClass()
-                || validator == org.springframework.aop.support.AopUtils.getTargetClass(bean));
     }
 
     private static boolean readAuthRequired(org.springframework.core.env.Environment env) {
@@ -857,11 +851,12 @@ public class AtmosphereAdminAutoConfiguration {
          * {@code TokenValidator} bean only ({@link AdminApiAuthFilter}), so
          * there are none without that bean, and a token another validator
          * accepted, one an {@code AuthInterceptor} or the MCP endpoint was given,
-         * counts only when it is of the bean's class.
+         * counts only when the bean accepts it too.
          */
-        private static java.util.function.Predicate<Class<?>> tokenExemption(
+        private static java.util.function.BiPredicate<org.atmosphere.auth.TokenValidator, String> tokenExemption(
                 org.atmosphere.auth.TokenValidator bean) {
-            return validator -> bean != null && (validator == null || isClassOf(bean, validator));
+            return (validator, token) -> bean != null && (validator == null || validator == bean || token != null
+                    && bean.validate(token) instanceof org.atmosphere.auth.TokenValidator.Valid);
         }
     }
 

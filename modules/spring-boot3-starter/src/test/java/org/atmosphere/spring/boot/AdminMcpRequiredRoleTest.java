@@ -116,6 +116,18 @@ class AdminMcpRequiredRoleTest {
         });
     }
 
+    /** One class can validate the tokens of two populations, each with its own issuer or key. */
+    @Test
+    void aTokenAnotherValidatorOfTheBeansClassAcceptedDoesNotStandInForTheRole() {
+        runner.withBean(TokenValidator.class, () -> new Issuer("operator")).run(context -> {
+            assertThat(call(context, "atmosphere_audit_log", withInterceptedToken("bob", new Issuer("bob"))))
+                    .contains(LACKS_ROLE).doesNotContain("recorded content");
+            // The HTTP admin takes that token, whoever validated it here.
+            assertThat(call(context, "atmosphere_audit_log", withInterceptedToken("operator", new Issuer("operator"))))
+                    .contains("recorded content");
+        });
+    }
+
     @Test
     void theRoleIsAskedBesideTheApplicationsAuthorizer() {
         runner.withBean(ControlAuthorizer.class, () -> ControlAuthorizer.REQUIRE_PRINCIPAL).run(context ->
@@ -240,6 +252,13 @@ class AdminMcpRequiredRoleTest {
         @Override
         public Result validate(String token) {
             return new Valid(token);
+        }
+    }
+
+    private record Issuer(String accepted) implements TokenValidator {
+        @Override
+        public Result validate(String token) {
+            return accepted.equals(token) ? new Valid(token) : new Invalid("another issuer's");
         }
     }
 
