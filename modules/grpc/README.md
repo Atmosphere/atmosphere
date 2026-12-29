@@ -38,6 +38,14 @@ atmosphere:
     port: 9090
 ```
 
+### Topics
+
+A message's `topic` is the id of a broadcaster. A client may name any broadcaster of the application,
+rooms and endpoint paths included, except the ones the framework keeps for itself, under
+`/__atmosphere/`: a message of a stream that names one is not handled and is answered with an `ERROR`
+message for that topic (the stream goes on), and a `Subscribe` or `Send` call fails with
+`PERMISSION_DENIED`.
+
 ## Key Classes
 
 | Class | Purpose |

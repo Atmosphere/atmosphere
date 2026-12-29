@@ -40,13 +40,14 @@ class GrpcIntegrationTest {
     private io.grpc.Server server;
     private ManagedChannel clientChannel;
     private GrpcProcessor processor;
+    private AtmosphereFramework framework;
     private final CopyOnWriteArrayList<String> handlerMessages = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<GrpcChannel> openedChannels = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<GrpcChannel> closedChannels = new CopyOnWriteArrayList<>();
 
     @BeforeEach
     void setUp() throws Exception {
-        var framework = new AtmosphereFramework();
+        framework = new AtmosphereFramework();
         framework.init();
 
         var handler = new GrpcHandlerAdapter() {
@@ -447,5 +448,120 @@ class GrpcIntegrationTest {
         } finally {
             broadcasterLogger.detachAppender(appender);
         }
+    }
+
+    // --- the framework's internal channels ---------------------------------
+
+    private static final String CHANNEL = "/__atmosphere/approvals";
+
+    /** What the channel's broadcaster was given, as a relay listens to it. */
+    private CopyOnWriteArrayList<Object> channelTraffic() {
+        var seen = new CopyOnWriteArrayList<Object>();
+        framework.getBroadcasterFactory().lookup(CHANNEL, true)
+                .addBroadcasterListener(new org.atmosphere.cpr.BroadcasterListenerAdapter() {
+                    @Override
+                    public void onMessage(org.atmosphere.cpr.Broadcaster b, org.atmosphere.cpr.Deliver deliver) {
+                        seen.add(deliver.getMessage());
+                    }
+                });
+        return seen;
+    }
+
+    private static final class Recorder implements StreamObserver<AtmosphereMessage> {
+        final CopyOnWriteArrayList<AtmosphereMessage> messages = new CopyOnWriteArrayList<>();
+        final java.util.concurrent.CompletableFuture<Throwable> error = new java.util.concurrent.CompletableFuture<>();
+
+        @Override
+        public void onNext(AtmosphereMessage message) {
+            messages.add(message);
+        }
+
+        @Override
+        public void onError(Throwable t) {
+            error.complete(t);
+        }
+
+        @Override
+        public void onCompleted() {
+            error.complete(null);
+        }
+    }
+
+    private static AtmosphereMessage message(MessageType type, String topic) {
+        return AtmosphereMessage.newBuilder().setType(type).setTopic(topic).setPayload("forged").build();
+    }
+
+    @Test
+    void aStreamCannotPublishToSubscribeToOrLeaveAnInternalChannel() {
+        var traffic = channelTraffic();
+        var recorder = new Recorder();
+        var request = AtmosphereServiceGrpc.newStub(clientChannel).stream(recorder);
+
+        request.onNext(message(MessageType.MESSAGE, CHANNEL));
+        request.onNext(message(MessageType.SUBSCRIBE, CHANNEL));
+        request.onNext(message(MessageType.UNSUBSCRIBE, CHANNEL));
+
+        assertEquals(java.util.List.of(), traffic);
+        assertTrue(handlerMessages.isEmpty(), "nor is it handed to the application");
+        assertTrue(framework.getBroadcasterFactory().lookup(CHANNEL, false).getAtmosphereResources().isEmpty());
+        assertEquals(java.util.List.of(MessageType.ERROR, MessageType.ERROR, MessageType.ERROR),
+                recorder.messages.stream().map(AtmosphereMessage::getType).toList());
+        assertEquals(CHANNEL, recorder.messages.get(0).getTopic());
+
+        request.onNext(message(MessageType.SUBSCRIBE, "/chat"));
+        assertEquals(MessageType.ACK, recorder.messages.get(3).getType(), "the stream goes on");
+        request.onCompleted();
+    }
+
+    @Test
+    void aSubscribeCannotCreateAnInternalChannel() {
+        var request = AtmosphereServiceGrpc.newStub(clientChannel).stream(new Recorder());
+        request.onNext(message(MessageType.SUBSCRIBE, "/__atmosphere/anything"));
+        org.junit.jupiter.api.Assertions.assertNull(
+                framework.getBroadcasterFactory().lookup("/__atmosphere/anything", false));
+        request.onCompleted();
+    }
+
+    @Test
+    void theSubscribeCallRefusesAnInternalChannel() throws Exception {
+        channelTraffic();
+        var recorder = new Recorder();
+        AtmosphereServiceGrpc.newStub(clientChannel).subscribe(message(MessageType.SUBSCRIBE, CHANNEL), recorder);
+
+        assertEquals(java.util.List.of(), recorder.messages);
+        assertEquals(io.grpc.Status.Code.PERMISSION_DENIED,
+                io.grpc.Status.fromThrowable(recorder.error.get(5, TimeUnit.SECONDS)).getCode());
+        assertTrue(processor.getChannels().isEmpty(), "and leaves no connection behind");
+        assertTrue(framework.getBroadcasterFactory().lookup(CHANNEL, false).getAtmosphereResources().isEmpty());
+    }
+
+    @Test
+    void theSendCallRefusesAnInternalChannel() throws Exception {
+        var traffic = channelTraffic();
+        var request = AtmosphereServiceGrpc.newStub(clientChannel).stream(new Recorder());
+        var recorder = new Recorder();
+        AtmosphereServiceGrpc.newStub(clientChannel).send(message(MessageType.MESSAGE, CHANNEL).toBuilder()
+                .setTrackingId(openedChannels.get(0).uuid()).build(), recorder);
+
+        assertEquals(java.util.List.of(), traffic);
+        assertEquals(java.util.List.of(), recorder.messages, "not acknowledged");
+        assertEquals(io.grpc.Status.Code.PERMISSION_DENIED,
+                io.grpc.Status.fromThrowable(recorder.error.get(5, TimeUnit.SECONDS)).getCode());
+        request.onCompleted();
+    }
+
+    /** Topics are matched exactly: a topic that only looks like the channel is another broadcaster. */
+    @Test
+    void aSpellingVariantReachesAnotherBroadcaster() {
+        var traffic = channelTraffic();
+        var request = AtmosphereServiceGrpc.newStub(clientChannel).stream(new Recorder());
+        for (var topic : java.util.List.of("//__atmosphere/approvals", "/__ATMOSPHERE/approvals",
+                "/%5F_atmosphere/approvals", "__atmosphere/approvals", " /__atmosphere/approvals")) {
+            request.onNext(message(MessageType.SUBSCRIBE, topic));
+            request.onNext(message(MessageType.MESSAGE, topic));
+        }
+        assertEquals(java.util.List.of(), traffic);
+        assertTrue(framework.getBroadcasterFactory().lookup(CHANNEL, false).getAtmosphereResources().isEmpty());
+        request.onCompleted();
     }
 }

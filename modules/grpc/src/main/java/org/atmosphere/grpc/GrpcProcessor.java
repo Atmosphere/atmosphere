@@ -25,6 +25,7 @@ import org.atmosphere.cpr.AtmosphereResourceImpl;
 import org.atmosphere.cpr.AtmosphereResponseImpl;
 import org.atmosphere.cpr.Broadcaster;
 import org.atmosphere.cpr.HeaderConfig;
+import org.atmosphere.cpr.InternalChannels;
 import org.atmosphere.grpc.proto.AtmosphereMessage;
 import org.atmosphere.grpc.proto.MessageType;
 import org.atmosphere.handler.AbstractReflectorAtmosphereHandler;
@@ -42,6 +43,9 @@ import java.util.concurrent.ConcurrentHashMap;
 public class GrpcProcessor {
 
     private static final Logger logger = LoggerFactory.getLogger(GrpcProcessor.class);
+
+    /** What a client that names a channel of the framework's own is told. */
+    static final String RESERVED_TOPIC = "Topic is reserved";
 
     private final AtmosphereFramework framework;
     private final GrpcHandler handler;
@@ -99,7 +103,16 @@ public class GrpcProcessor {
         return channel;
     }
 
+    /**
+     * Handles one message of the client. One whose topic names a channel the
+     * framework keeps for itself ({@link InternalChannels}) is not handled at
+     * all: the client gets an {@code ERROR} for that topic, and its stream goes on.
+     */
     public void onMessage(GrpcChannel channel, AtmosphereMessage message) {
+        if (InternalChannels.isInternal(message.getTopic())) {
+            refuse(channel, message);
+            return;
+        }
         switch (message.getType()) {
             case SUBSCRIBE -> handleSubscribe(channel, message);
             case UNSUBSCRIBE -> handleUnsubscribe(channel, message);
@@ -182,6 +195,21 @@ public class GrpcProcessor {
                     broadcaster.broadcast(message.getBinaryPayload().toByteArray());
                 }
             }
+        }
+    }
+
+    private void refuse(GrpcChannel channel, AtmosphereMessage message) {
+        logger.debug("Channel {} refused {} on reserved topic {}", channel.uuid(), message.getType(),
+                message.getTopic());
+        try {
+            channel.sendRaw(AtmosphereMessage.newBuilder()
+                    .setType(MessageType.ERROR)
+                    .setTopic(message.getTopic())
+                    .setTrackingId(channel.uuid())
+                    .setPayload(RESERVED_TOPIC)
+                    .build());
+        } catch (Exception e) {
+            logger.warn("Failed to send ERROR to channel {}", channel.uuid(), e);
         }
     }
 

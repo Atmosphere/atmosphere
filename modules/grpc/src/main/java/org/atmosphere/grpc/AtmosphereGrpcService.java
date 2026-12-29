@@ -16,6 +16,7 @@
 package org.atmosphere.grpc;
 
 import io.grpc.stub.StreamObserver;
+import org.atmosphere.cpr.InternalChannels;
 import org.atmosphere.grpc.proto.AtmosphereMessage;
 import org.atmosphere.grpc.proto.AtmosphereServiceGrpc;
 import org.atmosphere.grpc.proto.MessageType;
@@ -77,6 +78,9 @@ public class AtmosphereGrpcService extends AtmosphereServiceGrpc.AtmosphereServi
 
     @Override
     public void subscribe(AtmosphereMessage request, StreamObserver<AtmosphereMessage> responseObserver) {
+        if (refused(request, responseObserver)) {
+            return;
+        }
         var channel = processor.open(responseObserver);
 
         // Force the message type to SUBSCRIBE regardless of what the client sent
@@ -100,6 +104,9 @@ public class AtmosphereGrpcService extends AtmosphereServiceGrpc.AtmosphereServi
 
     @Override
     public void send(AtmosphereMessage request, StreamObserver<AtmosphereMessage> responseObserver) {
+        if (refused(request, responseObserver)) {
+            return;
+        }
         var trackingId = request.getTrackingId();
         var channel = processor.getChannel(trackingId);
 
@@ -128,5 +135,16 @@ public class AtmosphereGrpcService extends AtmosphereServiceGrpc.AtmosphereServi
             responseObserver.onError(io.grpc.Status.INTERNAL
                     .withDescription(e.getMessage()).asRuntimeException());
         }
+    }
+
+    /** Fails a call whose topic names a channel the framework keeps for itself. */
+    private static boolean refused(AtmosphereMessage request, StreamObserver<AtmosphereMessage> responseObserver) {
+        if (!InternalChannels.isInternal(request.getTopic())) {
+            return false;
+        }
+        logger.debug("Refused a call on reserved topic {}", request.getTopic());
+        responseObserver.onError(io.grpc.Status.PERMISSION_DENIED
+                .withDescription(GrpcProcessor.RESERVED_TOPIC).asRuntimeException());
+        return true;
     }
 }
