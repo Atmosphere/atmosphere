@@ -97,9 +97,16 @@ on:
 
 jobs:
   prove-gate:
-    name: Prove every check bites
+    name: Prove every check bites (${{ matrix.shard }})
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 30
+    # The whole gate runs once per case, so the cases are dealt out to parallel
+    # jobs. The index and the total come from the matrix itself: a shard added
+    # to or removed from the list below cannot leave a case in no job.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
 
     steps:
     - uses: actions/checkout@v7
@@ -121,6 +128,8 @@ jobs:
       run: python3 scripts/lib/source_scan.py --self-test
 
     - name: Prove every check fails on a violation
+      env:
+        PROVE_GATE_SHARD: ${{ strategy.job-index }}/${{ strategy.job-total }}
       run: ./scripts/lib/prove_gate.sh
 
   prove-doc-gates:

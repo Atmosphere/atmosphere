@@ -18,6 +18,9 @@
 # here asserts the EXPECTED check's own message, never merely a non-zero exit.
 #
 # Usage: scripts/lib/prove_gate.sh [case-name ...]     (default: all)
+#
+# PROVE_GATE_SHARD=<index>/<total> (index from 0) runs every total-th case only,
+# so that CI spreads the suite over parallel jobs: each case runs in exactly one.
 
 set -uo pipefail
 
@@ -45,9 +48,20 @@ AI_MEMORY=modules/ai/src/main/java/org/atmosphere/ai/memory/LongTermMemories.jav
 
 PASSED=0; FAILED=0; RESULTS=""
 
-# The cases named on the command line; none named runs them all.
+SHARD="${PROVE_GATE_SHARD:-0/1}"
+if ! [[ "$SHARD" =~ ^(0|[1-9][0-9]*)/([1-9][0-9]*)$ ]] || [ "${SHARD%/*}" -ge "${SHARD#*/}" ]; then
+    echo "prove_gate.sh: PROVE_GATE_SHARD must be <index>/<total>, index from 0 (was: $SHARD)" >&2
+    exit 2
+fi
+CASE_NUMBER=0
+
+# The cases named on the command line; none named runs them all. Called once
+# per case, which is what deals the cases out to the shards.
 SELECTED=("$@")
 selected() {
+    local number=$CASE_NUMBER
+    CASE_NUMBER=$((CASE_NUMBER+1))
+    [ $((number % ${SHARD#*/})) -eq "${SHARD%/*}" ] || return 1
     [ "${#SELECTED[@]}" -eq 0 ] && return 0
     local s
     for s in "${SELECTED[@]}"; do
@@ -449,3 +463,7 @@ printf "%b" "$RESULTS"
 echo "-------------------------"
 echo "  bites: $PASSED   no-op: $FAILED"
 [ "$FAILED" -eq 0 ] || exit 1
+if [ "$PASSED" -eq 0 ]; then
+    echo "prove_gate.sh: no case ran (shard $SHARD, cases named: ${SELECTED[*]:-all})" >&2
+    exit 2
+fi
