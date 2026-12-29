@@ -90,7 +90,7 @@ class AdminEventStreamAccessTest {
         }
         context = SpringApplication.run(TestApp.class, all.toArray(String[]::new));
         framework = context.getBean(AtmosphereFramework.class);
-        framework.getBroadcasterFactory().lookup(AdminEventHandler.CHANNEL, true)
+        framework.getBroadcasterFactory().lookup(AdminEventHandler.CHANNEL, false)
                 .addBroadcasterListener(new BroadcasterListenerAdapter() {
                     @Override
                     public void onAddAtmosphereResource(Broadcaster b, AtmosphereResource r) {
@@ -151,6 +151,11 @@ class AdminEventStreamAccessTest {
         awaitSubscribers(1);
         cause("/app/sse");
         assertThat(event.get(10, TimeUnit.SECONDS)).contains("/app/sse");
+        // The server learns that the client left when it writes; the shutdown would wait for it otherwise.
+        for (var i = 0; subscribers() > 0 && i < 200; i++) {
+            cause("/app/sse");
+            Thread.sleep(50);
+        }
     }
 
     /** The interceptor of the validator bean refreshes a token the gate would not accept by itself. */
@@ -164,6 +169,10 @@ class AdminEventStreamAccessTest {
     @Test
     void anAnonymousWebSocketIsServedWhileTheGateIsOff() throws Exception {
         start(NO_TRANSPORT_AUTH, "atmosphere.admin.required-role=operator");
+        var broadcasters = http.send(HttpRequest.newBuilder(
+                URI.create("http://localhost:" + port() + "/api/admin/broadcasters")).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(broadcasters.body()).as("listed with nobody connected").contains('"' + AdminEventHandler.CHANNEL + '"');
         assertServed(Map.of(), "");
     }
 
@@ -189,7 +198,7 @@ class AdminEventStreamAccessTest {
         var before = served.get();
         var client = new Client();
         connect(client, headers, query);
-        // Not enough by itself: the idle timeout a fixture of this module sets closes a served one.
+        // Not enough by itself: an idle timeout, as a fixture of the Boot 4 starter sets, closes a served one.
         assertThat(client.closed.get(10, TimeUnit.SECONDS)).isEqualTo(WebSocket.NORMAL_CLOSURE);
         assertThat(served).as("connections served").hasValue(before);
         assertNobodyIsSubscribed();

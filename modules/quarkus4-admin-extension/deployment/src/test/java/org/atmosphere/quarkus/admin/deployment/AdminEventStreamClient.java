@@ -58,12 +58,18 @@ final class AdminEventStreamClient {
         assertEquals(200, overview.statusCode());
     }
 
-    /** The WebSocket server, as an application on this container declares it, and a user store. */
+    /** The WebSocket server, as an application on the servlet container declares it, and a user store. */
     static List<Dependency> serverDependencies() {
-        var version = System.getProperty("quarkus.version", "4.0.1");
-        return List.of(new ArtifactDependency("io.quarkus", "quarkus-websockets-deployment", null, "jar", version),
-                new ArtifactDependency("io.quarkus", "quarkus-elytron-security-properties-file-deployment",
-                        null, "jar", version));
+        return List.of(deployment("quarkus-websockets-deployment"), userStore().get(0));
+    }
+
+    static List<Dependency> userStore() {
+        return List.of(deployment("quarkus-elytron-security-properties-file-deployment"));
+    }
+
+    private static Dependency deployment(String artifactId) {
+        return new ArtifactDependency("io.quarkus", artifactId, null, "jar",
+                System.getProperty("quarkus.version", "4.0.1"));
     }
 
     static Map<String, String> basic(String user) {
