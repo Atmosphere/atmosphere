@@ -208,6 +208,10 @@ public abstract class AsynchronousProcessor implements AsyncSupport<AtmosphereRe
 
         if (resource.transport() == AtmosphereResource.TRANSPORT.WEBSOCKET && !Utils.webSocketEnabled(req) && !Utils.isRunningTest()) {
             logger.warn("Transport not matching webSocketEnabled. Ending request for {}", resource.uuid());
+            if (resource.webSocket() != null) {
+                // No interceptor saw this connection: its processor must not take it for one that was served.
+                res.setStatus(400);
+            }
             return Action.CANCELLED;
         }
 

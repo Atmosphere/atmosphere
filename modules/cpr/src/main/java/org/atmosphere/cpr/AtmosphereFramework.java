@@ -1070,6 +1070,12 @@ public class AtmosphereFramework {
 
         if (!skip || req.getAttribute(WEBSOCKET_SUSPEND) == null) {
             Map<String, String> headers = configureQueryStringAsRequest(req);
+            if (req.getAttribute(WEBSOCKET_SUSPEND) != null) {
+                // A WebSocket's request is an upgrade, whatever its query string says.
+                headers.keySet().removeIf(name -> name.equalsIgnoreCase("Connection")
+                        || name.equalsIgnoreCase("Upgrade")
+                        || name.equalsIgnoreCase(HeaderConfig.X_ATMOSPHERE_TRANSPORT));
+            }
             String body = headers.remove(ATMOSPHERE_POST_BODY);
             if (body != null && body.isEmpty()) {
                 body = null;

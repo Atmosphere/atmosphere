@@ -175,4 +175,37 @@ public class WebSocketHandshakeIdentityTest {
             }
         }
     }
+
+    /** See {@link HandshakeOutsideJUnit} for why it runs in a JVM of its own. */
+    @Timeout(value = 90, unit = TimeUnit.SECONDS)
+    @Test
+    public void aQueryStringDoesNotTakeAWebSocketAroundItsInterceptors() throws Exception {
+        var classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
+        var withoutJUnit = java.util.Arrays.stream(classpath.split(java.io.File.pathSeparator))
+                .filter(entry -> !entry.contains("junit"))
+                .collect(java.util.stream.Collectors.joining(java.io.File.pathSeparator));
+        var output = java.nio.file.Files.createTempFile("handshake", ".log");
+        try {
+            var builder = new ProcessBuilder(java.nio.file.Path.of(System.getProperty("java.home"), "bin", "java")
+                    .toString(), HandshakeOutsideJUnit.class.getName())
+                    .redirectErrorStream(true).redirectOutput(output.toFile());
+            builder.environment().put("CLASSPATH", withoutJUnit);
+            var process = builder.start();
+            try {
+                assertTrue(process.waitFor(80, TimeUnit.SECONDS), "it ends");
+            } finally {
+                process.destroyForcibly();
+            }
+            var log = java.nio.file.Files.readString(output);
+            var expected = new java.util.ArrayList<String>();
+            for (var query : HandshakeOutsideJUnit.QUERIES) {
+                expected.add("RESULT " + query + " anonymous []");
+                expected.add("RESULT " + query + " alice [alice]");
+            }
+            expected.add("RESULT no-upgrade anonymous [] closed");
+            assertEquals(expected, log.lines().filter(line -> line.startsWith("RESULT ")).toList(), log);
+        } finally {
+            java.nio.file.Files.deleteIfExists(output);
+        }
+    }
 }

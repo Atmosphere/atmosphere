@@ -107,6 +107,9 @@ never sees it. Neither does it see one `AuthInterceptor` rejected while
 `org.atmosphere.auth.disconnectOnFailure` is `false`, and what a rejected request or frame
 carries is not broadcast.
 
+The query string of a WebSocket does not change that it is one: `X-Atmosphere-Transport`,
+`Connection` and `Upgrade` parameters are ignored there.
+
 ## GraalVM Native Image
 
 Native support is not one switch: reflective registration and annotation discovery
