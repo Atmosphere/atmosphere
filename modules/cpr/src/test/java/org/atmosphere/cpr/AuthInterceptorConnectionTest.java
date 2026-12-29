@@ -157,6 +157,40 @@ class AuthInterceptorConnectionTest {
         assertEquals(1, auth.authenticatedCount(), "a connection is, and a request beside it changes nothing");
     }
 
+    /** An interceptor with grounds of its own refuses a request whose token was accepted. */
+    @Test
+    void aRequestTurnedAwayAfterItsTokenWasAcceptedLeavesNothingAndNoOtherConnectionAlone() throws Exception {
+        start(true, new AtmosphereInterceptorAdapter() {
+            @Override
+            public Action inspect(AtmosphereResource r) {
+                return r.getRequest().getHeader("X-Refused") == null ? Action.CONTINUE
+                        : AuthInterceptor.turnAway(this, r, 403, "Forbidden");
+            }
+
+            @Override
+            public PRIORITY priority() {
+                return org.atmosphere.interceptor.InvokationOrder.FIRST_BEFORE_DEFAULT;
+            }
+        });
+        var auth = server.framework.interceptors().stream().filter(AuthInterceptor.class::isInstance)
+                .map(AuthInterceptor.class::cast).findFirst().orElseThrow();
+        for (var transport : List.of(HeaderConfig.LONG_POLLING_TRANSPORT, HeaderConfig.SSE_TRANSPORT)) {
+            assertEquals(403, server.http("GET", transport, Map.of(HeaderConfig.X_ATMOSPHERE_AUTH, "alice",
+                    "X-Refused", "true", HeaderConfig.X_ATMOSPHERE_TRACKING_ID, "refused-" + transport)));
+            assertFalse(server.last().isSuspended(), transport);
+        }
+        assertEquals(0, auth.authenticatedCount());
+
+        var alice = server.open(PATH, ALICE);
+        var connection = alice.resource();
+        assertEquals(403, server.http("GET", HeaderConfig.SSE_TRANSPORT,
+                Map.of(HeaderConfig.X_ATMOSPHERE_AUTH, "alice", "X-Refused", "true")));
+        var refused = server.open(PATH, Map.of(HeaderConfig.X_ATMOSPHERE_AUTH, "alice", "X-Refused", "true"));
+        assertTrue(refused.closed);
+        assertEquals(1, auth.authenticatedCount(), "the connection both named");
+        server.assertHolds(alice, connection);
+    }
+
     /** Every poll ends by being resumed, which drops its listeners: the client may come back under another uuid. */
     @Test
     void anAuthenticatedPollThatWasResumedIsNotCounted() throws Exception {

@@ -20,6 +20,7 @@ import org.atmosphere.auth.TokenValidator;
 import org.atmosphere.cpr.Action;
 import org.atmosphere.cpr.ApplicationConfig;
 import org.atmosphere.cpr.AtmosphereConfig;
+import org.atmosphere.cpr.AtmosphereInterceptor;
 import org.atmosphere.cpr.AtmosphereInterceptorAdapter;
 import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.AtmosphereResourceEvent;
@@ -256,19 +257,12 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
         totalRejected.incrementAndGet();
         logger.debug("Auth rejected for client {}: {}", r.uuid(), reason);
 
+        if (disconnectOnFailure) {
+            return turnAway(this, r, 401, reason);
+        }
         giveUpClientNamedUuid(r);
         // The interceptors' postInspect still runs.
         r.getRequest().setAttribute(FrameworkConfig.REJECTED_REQUEST, this);
-        if (disconnectOnFailure) {
-            try {
-                r.getResponse().setStatus(401);
-                r.getResponse().setHeader(HeaderConfig.X_ATMOSPHERE_ERROR, reason);
-                r.close();
-            } catch (Exception e) {
-                logger.debug("Error closing unauthenticated resource {}", r.uuid(), e);
-            }
-            return Action.CANCELLED;
-        }
         if (r instanceof AtmosphereResourceImpl impl && !Utils.webSocketMessage(r)) {
             // Only the handler is skipped, and the interceptors that suspend the
             // request after it still run: it must not be subscribed to anything.
@@ -279,6 +273,38 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
             }
         }
         return Action.SKIP_ATMOSPHEREHANDLER;
+    }
+
+    /**
+     * Turn a request away as this interceptor does with one it rejects: answered
+     * {@code status} on HTTP, its WebSocket closed, never suspended, and closed
+     * under a uuid of its own, so that the connection whose uuid it named goes on.
+     * For an interceptor that refuses requests on grounds of its own.
+     *
+     * @param by     the interceptor that refuses the request
+     * @param r      the request, or a frame of a WebSocket, whose connection is then closed
+     * @param status the HTTP status
+     * @param reason sent as {@link HeaderConfig#X_ATMOSPHERE_ERROR}
+     * @return what {@code by} returns from {@code inspect}
+     * @since 4.0.84
+     */
+    public static Action turnAway(AtmosphereInterceptor by, AtmosphereResource r, int status, String reason) {
+        var request = r.getRequest();
+        if (request.getAttribute(AUTHENTICATED_BY) instanceof AuthInterceptor auth && !Utils.webSocketMessage(r)
+                && !auth.registeredListeners.contains(r.uuid())) {
+            // Its token was accepted before it was refused. No postInspect follows to forget it.
+            auth.authenticatedResources.remove(r.uuid());
+        }
+        giveUpClientNamedUuid(r);
+        request.setAttribute(FrameworkConfig.REJECTED_REQUEST, by);
+        try {
+            r.getResponse().setStatus(status);
+            r.getResponse().setHeader(HeaderConfig.X_ATMOSPHERE_ERROR, reason);
+            r.close();
+        } catch (Exception e) {
+            logger.debug("Error closing refused resource {}", r.uuid(), e);
+        }
+        return Action.CANCELLED;
     }
 
     /**
