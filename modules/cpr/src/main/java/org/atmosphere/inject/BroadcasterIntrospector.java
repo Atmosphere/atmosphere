@@ -15,8 +15,10 @@
  */
 package org.atmosphere.inject;
 
+import org.atmosphere.cpr.AtmosphereMappingException;
 import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.Broadcaster;
+import org.atmosphere.cpr.InternalChannels;
 import org.atmosphere.inject.annotation.RequestScoped;
 import org.atmosphere.util.ThreadLocalProxy;
 
@@ -53,6 +55,9 @@ public class BroadcasterIntrospector extends InjectIntrospectorAdapter<Broadcast
         int indx = named.indexOf("{");
         if (s != null && indx != -1) {
             named = named.substring(0, indx) + s;
+            if (InternalChannels.isInternal(named)) {
+                throw new AtmosphereMappingException("The request's path names a reserved broadcaster: " + named);
+            }
         }
 
         final Broadcaster broadcaster = r.getAtmosphereConfig().getBroadcasterFactory().lookup(named, true);

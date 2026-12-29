@@ -83,6 +83,10 @@ public class DefaultMetaBroadcaster implements MetaBroadcaster {
             try {
                 var t = new PathTemplate(path);
                 for (Broadcaster b : c) {
+                    // A pattern is for the application's paths: "/*" does not mean the framework's own channels.
+                    if (InternalChannels.isInternal(b.getID())) {
+                        continue;
+                    }
                     logger.trace("Trying to map {} to {}", t, b.getID());
                     if (t.match(b.getID(), m)) {
                         l.add(b);

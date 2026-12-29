@@ -176,6 +176,10 @@ public abstract class AsynchronousProcessor implements AsyncSupport<AtmosphereRe
 
         AtmosphereHandlerWrapper handlerWrapper;
         try {
+            // A templated or wildcard service would give the path its own broadcaster, by that very id.
+            if (InternalChannels.isRequestedBy(req)) {
+                throw new AtmosphereMappingException("Reserved path " + req.getRequestURI());
+            }
             handlerWrapper = map(req);
         } catch (AtmosphereMappingException unmapped) {
             // Per Correctness Invariant #4 (Boundary Safety): unknown user

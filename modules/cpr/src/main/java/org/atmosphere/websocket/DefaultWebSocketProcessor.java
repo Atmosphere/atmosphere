@@ -35,6 +35,7 @@ import org.atmosphere.cpr.AtmosphereResponse;
 import org.atmosphere.cpr.AtmosphereResponseImpl;
 import org.atmosphere.cpr.FrameworkConfig;
 import org.atmosphere.cpr.HeaderConfig;
+import org.atmosphere.cpr.InternalChannels;
 import org.atmosphere.inject.CallbackScope;
 import org.atmosphere.util.DefaultEndpointMapper;
 import org.atmosphere.util.EndpointMapper;
@@ -283,7 +284,9 @@ public class DefaultWebSocketProcessor implements WebSocketProcessor, Serializab
             webSocketProtocol.onOpen(webSocket);
             WebSocketHandler proxy = null;
             if (!handlers.isEmpty()) {
-                WebSocketHandlerProxy handler = mapper.map(request, handlers);
+                // The mapping below looks up the path's broadcaster before the dispatch can refuse the path.
+                WebSocketHandlerProxy handler = InternalChannels.isRequestedBy(request)
+                        ? null : mapper.map(request, handlers);
                 if (handler == null) {
                     logger.debug("No WebSocketHandler maps request for {} with mapping {}", request.getRequestURI(), handlers);
                     throw new AtmosphereMappingException("No AtmosphereHandler maps request for " + request.getRequestURI());

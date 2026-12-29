@@ -62,6 +62,19 @@ public class MetaBroadcasterTest {
         assertEquals(4, metaBroadcaster.broadcastTo("/", "yo").get().size());
     }
 
+    /** An application that sends a client's text to every path must not reach the framework's own channels. */
+    @Test
+    public void internalChannelsAreNotMatched() throws ExecutionException, InterruptedException {
+        factory.get("/a");
+        factory.get("/__atmosphere/approvals");
+
+        for (var path : java.util.List.of("/*", "/", "/__atmosphere/*", "/{a}/{b}", "/__atmosphere/approvals")) {
+            assertTrue(metaBroadcaster.broadcastTo(path, "yo").get().stream()
+                    .noneMatch(b -> b.getID().startsWith("/__atmosphere/")), path);
+        }
+        assertEquals(1, metaBroadcaster.broadcastTo("/*", "yo").get().size());
+    }
+
     @Test
     public void exactBroadcastTest() throws ExecutionException, InterruptedException {
 
