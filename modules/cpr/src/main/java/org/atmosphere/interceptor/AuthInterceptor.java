@@ -174,6 +174,12 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
                 public void onClose(AtmosphereResourceEvent event) {
                     cleanup(uuid);
                 }
+
+                @Override
+                public void onResume(AtmosphereResourceEvent event) {
+                    // The end of a long-poll, which drops this listener. The next one is authenticated again.
+                    cleanup(uuid);
+                }
             });
         }
     }

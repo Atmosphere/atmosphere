@@ -157,6 +157,21 @@ class AuthInterceptorConnectionTest {
         assertEquals(1, auth.authenticatedCount(), "a connection is, and a request beside it changes nothing");
     }
 
+    /** Every poll ends by being resumed, which drops its listeners: the client may come back under another uuid. */
+    @Test
+    void anAuthenticatedPollThatWasResumedIsNotCounted() throws Exception {
+        start(true);
+        var auth = server.framework.interceptors().stream().filter(AuthInterceptor.class::isInstance)
+                .map(AuthInterceptor.class::cast).findFirst().orElseThrow();
+        for (int i = 0; i < 5; i++) {
+            server.http("GET", HeaderConfig.LONG_POLLING_TRANSPORT, Map.of(HeaderConfig.X_ATMOSPHERE_AUTH, "alice",
+                    HeaderConfig.X_ATMOSPHERE_TRACKING_ID, "poll-" + i % 3));
+            assertEquals(1, auth.authenticatedCount(), "while it waits");
+            server.last().resume();
+            assertEquals(0, auth.authenticatedCount(), "once it was answered");
+        }
+    }
+
     @Test
     void aFrameIsAuthenticatedByItsOwnSocketsHandshake() throws Exception {
         start(true);
