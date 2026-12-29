@@ -284,6 +284,69 @@ public class KafkaResourceLifecycleTest {
     }
 
     /**
+     * Several broadcaster ids share one Kafka topic name, since a topic name takes
+     * fewer characters than an id: a record of another broadcaster must neither
+     * reach one of the framework's internal channels nor be read from it.
+     */
+    @Test
+    public void testInternalChannelDoesNotShareRecordsWithAnotherId() throws Exception {
+        var internal = "/__atmosphere/approvals";
+        var alias = "/__atmosphere_approvals";
+        assertEquals(KafkaBroadcaster.sanitizeTopicName(internal), KafkaBroadcaster.sanitizeTopicName(alias));
+
+        assertEquals(List.of("own"), received(internal, List.of(record(alias, "forged"),
+                record(null, "forged"), record(internal, "own"))));
+        assertEquals(List.of("own"), received(alias, List.of(record(internal, "read"), record(alias, "own"))));
+        // Between two ids of the application nothing changes.
+        assertEquals(List.of("other", "keyless", "own"), received("/a/b", List.of(record("/a_b", "other"),
+                record(null, "keyless"), record("/a/b", "own"))));
+    }
+
+    private static org.apache.kafka.clients.consumer.ConsumerRecord<String, byte[]> record(String key, String value) {
+        return new org.apache.kafka.clients.consumer.ConsumerRecord<>("topic", 0, 0L, key,
+                value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    /** What the broadcaster {@code id} delivers of {@code records}, polled from its topic. */
+    @SuppressWarnings("unchecked")
+    private List<Object> received(String id,
+            List<org.apache.kafka.clients.consumer.ConsumerRecord<String, byte[]>> records) throws Exception {
+        var mockConsumer = mock(KafkaConsumer.class);
+        var polled = new java.util.concurrent.CountDownLatch(1);
+        var listening = new java.util.concurrent.CountDownLatch(1);
+        var topic = new org.apache.kafka.common.TopicPartition("topic", 0);
+        when(mockConsumer.poll(any(Duration.class))).thenAnswer(inv -> {
+            listening.await();
+            return new ConsumerRecords<>(java.util.Map.of(topic, records), java.util.Map.of());
+        }).thenAnswer(inv -> {
+            polled.countDown();
+            throw new WakeupException();
+        });
+        factory.configure(MockableKafkaBroadcaster.class, "NEVER", config);
+        config.framework().setBroadcasterFactory(factory);
+        MockableKafkaBroadcaster.mockProducer = mock(KafkaProducer.class);
+        MockableKafkaBroadcaster.mockConsumer = mockConsumer;
+
+        var seen = new java.util.concurrent.CopyOnWriteArrayList<Object>();
+        var broadcaster = (KafkaBroadcaster) factory.get(MockableKafkaBroadcaster.class, id);
+        broadcaster.addBroadcasterListener(new org.atmosphere.cpr.BroadcasterListenerAdapter() {
+            @Override
+            public void onMessage(org.atmosphere.cpr.Broadcaster b, org.atmosphere.cpr.Deliver deliver) {
+                seen.add(deliver.getMessage());
+            }
+        });
+        listening.countDown();
+        assertTrue(polled.await(5, java.util.concurrent.TimeUnit.SECONDS));
+        // The listener runs on the broadcaster's own thread, in order.
+        var deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (!seen.contains("own") && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        broadcaster.releaseExternalResources();
+        return List.copyOf(seen);
+    }
+
+    /**
      * A KafkaBroadcaster subclass that uses injectable mock producer/consumer.
      * Unlike TestableKafkaBroadcaster, this one keeps the real publishToKafka()
      * and startKafka() logic to verify Kafka client interactions.

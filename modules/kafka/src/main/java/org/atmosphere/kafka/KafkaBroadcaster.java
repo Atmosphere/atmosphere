@@ -29,6 +29,7 @@ import org.apache.kafka.common.serialization.StringSerializer;
 import org.atmosphere.cpr.AtmosphereConfig;
 import org.atmosphere.cpr.Broadcaster;
 import org.atmosphere.cpr.DefaultBroadcaster;
+import org.atmosphere.cpr.InternalChannels;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -194,6 +195,11 @@ public class KafkaBroadcaster extends DefaultBroadcaster {
                         if (nodeId.equals(senderNodeId)) {
                             continue;
                         }
+                        if (!addressedHere(record.key())) {
+                            logger.debug("Dropped a record of broadcaster {} on topic '{}', read by {}",
+                                    record.key(), topicName, getID());
+                            continue;
+                        }
 
                         var message = new String(record.value(), StandardCharsets.UTF_8);
                         logger.trace("Received remote broadcast on topic '{}' from node {}", topicName, senderNodeId);
@@ -224,6 +230,18 @@ public class KafkaBroadcaster extends DefaultBroadcaster {
             }
             logger.trace("Kafka consumer loop terminated for topic '{}'", topicName);
         }
+    }
+
+    /**
+     * Whether a record published under {@code key}, its broadcaster's id, is for
+     * this broadcaster. A topic name takes fewer characters than an id, so two
+     * ids can share a topic ({@link #sanitizeTopicName}); an internal channel
+     * ({@link InternalChannels}) neither takes a record of another id nor has
+     * its own read by one.
+     */
+    private boolean addressedHere(String key) {
+        return getID().equals(key)
+                || !InternalChannels.isInternal(getID()) && !InternalChannels.isInternal(key);
     }
 
     String getNodeId() {
