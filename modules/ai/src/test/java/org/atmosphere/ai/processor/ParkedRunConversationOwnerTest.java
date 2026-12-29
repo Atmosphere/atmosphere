@@ -323,6 +323,79 @@ class ParkedRunConversationOwnerTest {
         assertEquals(List.of(ChatMessage.user("nobody's")), history(null));
     }
 
+    /** Between two polls no connection of hers is live, and she goes on all the same: it is hers until she leaves. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theOwnerLongPollingAndBetweenTwoPollsAsTheRunEndsKeepsTheConversationAndTheId(boolean restarted)
+            throws Exception {
+        endWhileTheOwnerIsBetweenTwoPolls(restarted);
+
+        var poll = nodeAfter(restarted).open(handler, "alice", uuid, "long-polling");
+        assertTrue(poll.isSuspended(), "her next poll goes on");
+        assertEquals(2, history(ALICE).size());
+        leave(poll);
+
+        assertTrue(store.values.isEmpty(), "cleared: " + store.values);
+        assertNull(handler.trackingIdOwner(uuid));
+    }
+
+    /** She polls no more, and nothing says so: what she left expires with her id. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void whatAnOwnerWhoPollsNoMoreLeftExpires(boolean restarted) throws Exception {
+        endWhileTheOwnerIsBetweenTwoPolls(restarted);
+
+        handler.trackingIdIdle(Duration.ZERO);
+        var bob = nodeAfter(restarted).opened(handler, "bob", uuid);
+
+        assertTrue(store.values.isEmpty(), "cleared: " + store.values);
+        assertEquals("bob", handler.trackingIdOwner(uuid));
+        leave(bob);
+        assertNull(handler.trackingIdOwner(uuid));
+    }
+
+    /** Admitted, her connection is not tracked as live yet. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theOwnerBeingLetInAsTheRunEndsGoesOnWithTheConversation(boolean restarted) throws Exception {
+        var alice = parkFirstRunOf("alice");
+        gone(restarted, alice);
+        var node = nodeAfter(restarted);
+        var connecting = node.connecting("alice", uuid, "websocket");
+        assertEquals(AiEndpointHandler.Admission.HOLDING, handler.admitConnection(connecting));
+        node.config().resourcesFactory().remove(uuid);
+
+        answer(node, node.opened(handler, "alice", UUID.randomUUID().toString()));
+
+        assertEquals(2, history(ALICE).size());
+        assertEquals("alice", handler.trackingIdOwner(uuid));
+    }
+
+    private void endWhileTheOwnerIsBetweenTwoPolls(boolean restarted) throws Exception {
+        var alice = parkFirstRunOf("alice");
+        gone(restarted, alice);
+        var node = nodeAfter(restarted);
+        node.polled(handler, "alice", uuid);
+
+        answer(node, node.opened(handler, "alice", UUID.randomUUID().toString()));
+
+        assertEquals("alice", handler.trackingIdOwner(uuid));
+        assertEquals(2, history(ALICE).size(), "the run's turn is there for her next poll");
+    }
+
+    /** Alice's connection is gone: with its node, or left. */
+    private void gone(boolean restarted, AtmosphereResource alice) throws Exception {
+        if (restarted) {
+            restart();
+        } else {
+            leave(alice);
+        }
+    }
+
+    private DurableEndpointHarness nodeAfter(boolean restarted) {
+        return restarted ? second : first;
+    }
+
     private void leave(AtmosphereResource connection) throws Exception {
         var event = mock(AtmosphereResourceEvent.class);
         when(event.getResource()).thenReturn(connection);

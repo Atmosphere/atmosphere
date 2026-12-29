@@ -257,6 +257,13 @@ final class DurableEndpointHarness implements AutoCloseable {
     /** A connection {@code handler} was asked to open, admitted or not. */
     AtmosphereResourceImpl open(AiEndpointHandler handler, String user, String uuid, String transport)
             throws Exception {
+        var r = connecting(user, uuid, transport);
+        handler.onRequest(r);
+        return r;
+    }
+
+    /** A connection of {@code user} ({@code null} for nobody) under {@code uuid} no endpoint was given yet. */
+    AtmosphereResourceImpl connecting(String user, String uuid, String transport) {
         var request = new AtmosphereRequestImpl.Builder().method("GET").pathInfo(PATH)
                 .headers(new java.util.HashMap<>(Map.of(HeaderConfig.X_ATMOSPHERE_TRANSPORT, transport,
                         HeaderConfig.X_ATMOSPHERE_TRACKING_ID, uuid)))
@@ -264,10 +271,8 @@ final class DurableEndpointHarness implements AutoCloseable {
         if (user != null) {
             request.setAttribute("ai.userId", user);
         }
-        var r = new AtmosphereResourceImpl(config, room, request, AtmosphereResponseImpl.newInstance(),
+        return new AtmosphereResourceImpl(config, room, request, AtmosphereResponseImpl.newInstance(),
                 mock(BlockingIOCometSupport.class), new Recorder());
-        handler.onRequest(r);
-        return r;
     }
 
     /**

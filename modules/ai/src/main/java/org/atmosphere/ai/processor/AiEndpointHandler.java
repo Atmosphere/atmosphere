@@ -1665,11 +1665,12 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
     /**
      * What the tracking id {@code uuid} held here was released: the id is
      * free for any identity, unless a connection of its owner is live under
-     * it or being admitted.
+     * it or being admitted, or its owner long-polls and is between two polls.
      */
     private void releaseTrackingId(String uuid) {
         trackingIdOwners.computeIfPresent(uuid, (id, held) ->
-                held.admitting() > 0 || held.expiring() || liveConnections.containsKey(uuid) ? held : null);
+                held.admitting() > 0 || held.expiring() || liveConnections.containsKey(uuid)
+                        || longPollingClients.tracks(uuid) ? held : null);
         releaseHoldIfUnused(uuid);
     }
 
@@ -2735,7 +2736,8 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
      * goes, and the conversation memory its body used is cleared when the
      * connection it was kept for left and is not back (or, after a restart, when no
      * connection by that id is here), unless another parked run goes on with
-     * it.
+     * it. A long-polling client is back, or here, between two polls too
+     * ({@link #clientGoesOnUnder}).
      */
     private void parkedRunEnded(String runId, String memoryKey, String memoryOwner, boolean restored) {
         parkedTurns.remove(runId);
@@ -2770,10 +2772,11 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
                 logger.debug("Conversation memory {} kept: another parked run goes on with it", memoryKey);
                 return;
             }
-            // A connection back under the id owns the conversation: its own departure clears it.
-            left = keptMemory.remove(memoryKey) && !liveConnections.containsKey(memoryKey);
+            // A client back under the id owns the conversation: its own departure clears it.
+            var back = clientGoesOnUnder(memoryKey);
+            left = keptMemory.remove(memoryKey) && !back;
             another = anotherHolds(memoryKey, memoryOwner);
-            gone = left || (restored && !another && config != null
+            gone = left || (restored && !back && !another && config != null
                     && config.resourcesFactory().findResource(memoryKey).isEmpty());
         }
         if (gone || another) {
@@ -2792,6 +2795,24 @@ public class AiEndpointHandler extends AbstractReflectorAtmosphereHandler
         if (gone) {
             releaseTrackingId(memoryKey);
         }
+    }
+
+    /**
+     * Whether a client goes on under the tracking id {@code uuid} here, so what
+     * the id holds is its own to leave: its connection is live or, the id being
+     * an identity's, one is being admitted, it long-polls and is between two
+     * polls, or a turn of it runs. The conversation and the id of an identity
+     * that then stops without a departure expire ({@link #expireTrackingId}).
+     * Those of a client nobody authenticated do not: it goes on for as long as
+     * its connection is live.
+     */
+    private boolean clientGoesOnUnder(String uuid) {
+        if (liveConnections.containsKey(uuid)) {
+            return true;
+        }
+        var claim = trackingIdOwners.get(uuid);
+        return claim != null && (claim.admitting() > 0 || longPollingClients.tracks(uuid)
+                || AiStreamingSession.resourceHasActiveSessions(uuid));
     }
 
     /**
