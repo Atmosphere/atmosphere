@@ -30,7 +30,6 @@ import org.atmosphere.cpr.FrameworkConfig;
 import org.atmosphere.cpr.HeaderConfig;
 import org.atmosphere.interceptor.AuthInterceptor;
 import org.atmosphere.mcp.registry.McpRegistry;
-import org.atmosphere.mcp.runtime.McpAuthorization;
 import org.atmosphere.mcp.runtime.McpProtocolHandler;
 import org.atmosphere.mcp.runtime.McpSession;
 import org.junit.jupiter.api.Test;
@@ -60,6 +59,9 @@ import static org.mockito.Mockito.when;
 class AdminMcpRequiredRoleTest {
 
     private static final String LACKS_ROLE = "caller lacks required role";
+
+    /** The configuration of the endpoint that authenticates a request and runs its call. */
+    private final AtmosphereConfig config = mock(AtmosphereConfig.class);
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
             .withUserConfiguration(AdminMcpContentReadAuthzTest.Application.class)
@@ -216,17 +218,15 @@ class AdminMcpRequiredRoleTest {
         return request;
     }
 
-    /** A request whose bearer token the MCP endpoint validated with the class its init-param names. */
-    private static AtmosphereRequest withBearerToken(String name, Class<? extends TokenValidator> validator) {
+    /** A request whose bearer token the MCP endpoint is to validate with the class its init-param names. */
+    private AtmosphereRequest withBearerToken(String name, Class<? extends TokenValidator> validator) {
         var request = mock(AtmosphereRequest.class);
         var attributes = new HashMap<String, Object>();
         doAnswer(set -> attributes.put(set.getArgument(0), set.getArgument(1)))
                 .when(request).setAttribute(anyString(), any());
+        doAnswer(get -> attributes.get(get.<String>getArgument(0))).when(request).getAttribute(anyString());
         when(request.getHeader("Authorization")).thenReturn("Bearer " + name);
-        var config = mock(AtmosphereConfig.class);
         when(config.getInitParameter(ApplicationConfig.AUTH_TOKEN_VALIDATOR)).thenReturn(validator.getName());
-        assertThat(McpAuthorization.from(config).authenticate(request)).isTrue();
-        attributes.forEach((key, value) -> when(request.getAttribute(key)).thenReturn(value));
         return request;
     }
 
@@ -270,18 +270,22 @@ class AdminMcpRequiredRoleTest {
         }
     }
 
-    private static String call(ApplicationContext context, String tool, AtmosphereRequest request) {
+    private String call(ApplicationContext context, String tool, AtmosphereRequest request) {
         return call(context, tool, request, "");
     }
 
-    private static String call(ApplicationContext context, String tool, AtmosphereRequest request, String arguments) {
+    private String call(ApplicationContext context, String tool, AtmosphereRequest request, String arguments) {
         var session = new McpSession();
         session.markInitialized();
         when(request.getAttribute(McpSession.ATTRIBUTE_KEY)).thenReturn(session);
         var resource = mock(AtmosphereResource.class);
         when(resource.getRequest()).thenReturn(request);
         when(resource.uuid()).thenReturn("role-test");
-        return new McpProtocolHandler("test", "1.0", context.getBean(McpRegistry.class), mock(AtmosphereConfig.class))
+        var handler = new McpProtocolHandler("test", "1.0", context.getBean(McpRegistry.class), config);
+        if (request.getHeader("Authorization") != null) {
+            assertThat(handler.authorization().authenticate(request)).isTrue();
+        }
+        return handler
                 .handleMessage(resource, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{"
                         + "\"name\":\"" + tool + "\",\"arguments\":{" + arguments + "}}}");
     }

@@ -896,7 +896,7 @@ public final class McpProtocolHandler {
      * its refusal. Decided while the request is live, like
      * {@link #resolveCaller}: the tool may run after it was recycled.
      */
-    private static McpRegistry.ToolEntry roleChecked(McpRegistry.ToolEntry tool, AtmosphereResource resource) {
+    private McpRegistry.ToolEntry roleChecked(McpRegistry.ToolEntry tool, AtmosphereResource resource) {
         if (!(tool.handler() instanceof McpRegistry.RoleGatedToolHandler gated)) {
             return tool;
         }
@@ -919,13 +919,13 @@ public final class McpProtocolHandler {
      * then, or a transport that keeps none, cannot be confirmed: the caller
      * lacks it.
      */
-    private static boolean lacksRole(org.atmosphere.cpr.AtmosphereRequest request,
+    private boolean lacksRole(org.atmosphere.cpr.AtmosphereRequest request,
                                      McpRegistry.RoleGatedToolHandler gated, String role) {
         try {
             if (request.getAttribute(FrameworkConfig.AUTH_PRINCIPAL) != null) {
                 var validator = request.getAttribute(FrameworkConfig.AUTH_VALIDATOR)
                         instanceof TokenValidator v ? v : null;
-                if (gated.exemptsTokenCaller(validator, McpAuthorization.presentedToken(request))) {
+                if (gated.exemptsTokenCaller(validator, authorization.presentedToken(request))) {
                     return false;
                 }
             } else {

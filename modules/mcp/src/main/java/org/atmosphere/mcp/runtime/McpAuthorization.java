@@ -82,14 +82,17 @@ public final class McpAuthorization {
     private final String metadataUrl;
     private final boolean enabled;
     private final TokenValidator validator;
+    private final String tokenParameter;
 
     private McpAuthorization(String resource, List<String> authorizationServers,
-                             List<String> scopes, String metadataUrl, TokenValidator validator) {
+                             List<String> scopes, String metadataUrl, TokenValidator validator,
+                             String tokenParameter) {
         this.resource = resource;
         this.authorizationServers = List.copyOf(authorizationServers);
         this.scopes = List.copyOf(scopes);
         this.metadataUrl = metadataUrl;
         this.validator = validator;
+        this.tokenParameter = tokenParameter;
         this.enabled = resource != null && !resource.isBlank() && !this.authorizationServers.isEmpty();
     }
 
@@ -104,18 +107,20 @@ public final class McpAuthorization {
         } catch (RuntimeException e) {
             return disabled();
         }
+        var tokenParameter = trimToNull(config.getInitParameter(ApplicationConfig.AUTH_TOKEN_QUERY_PARAM));
         var servers = csv(config.getInitParameter(AUTHORIZATION_SERVERS));
         var scopes = csv(config.getInitParameter(SCOPES));
         var metadataUrl = trimToNull(config.getInitParameter(METADATA_URL));
         if (metadataUrl == null && resource != null) {
             metadataUrl = resource.replaceAll("/+$", "") + WELL_KNOWN_PATH;
         }
-        return new McpAuthorization(resource, servers, scopes, metadataUrl, loadValidator(config));
+        return new McpAuthorization(resource, servers, scopes, metadataUrl, loadValidator(config),
+                tokenParameter == null ? HeaderConfig.X_ATMOSPHERE_AUTH : tokenParameter);
     }
 
     /** An explicitly disabled instance (no authorization enforced). */
     public static McpAuthorization disabled() {
-        return new McpAuthorization(null, List.of(), List.of(), null, null);
+        return new McpAuthorization(null, List.of(), List.of(), null, null, HeaderConfig.X_ATMOSPHERE_AUTH);
     }
 
     /**
@@ -149,15 +154,16 @@ public final class McpAuthorization {
     }
 
     /**
-     * The token the request carries: the one an {@code AuthInterceptor} reads, or
-     * else the bearer token this endpoint reads. {@code null} when it has neither.
+     * The token {@link FrameworkConfig#AUTH_PRINCIPAL} comes from: the bearer token
+     * when this endpoint validated it, and otherwise the one an
+     * {@code AuthInterceptor} reads. {@code null} when the request has none there.
      */
-    static String presentedToken(AtmosphereRequest request) {
-        var token = request.getHeader(HeaderConfig.X_ATMOSPHERE_AUTH);
-        if (token == null || token.isBlank()) {
-            token = request.getParameter(HeaderConfig.X_ATMOSPHERE_AUTH);
+    String presentedToken(AtmosphereRequest request) {
+        if (validator != null && request.getAttribute(FrameworkConfig.AUTH_VALIDATOR) == validator) {
+            return bearerToken(request);
         }
-        return token == null || token.isBlank() ? bearerToken(request) : token;
+        var token = request.getHeader(HeaderConfig.X_ATMOSPHERE_AUTH);
+        return token == null || token.isBlank() ? request.getParameter(tokenParameter) : token;
     }
 
     /** Extract the RFC 6750 {@code Authorization: Bearer <token>} value, or {@code null}. */

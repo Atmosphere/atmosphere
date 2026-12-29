@@ -21,8 +21,8 @@ import org.atmosphere.cpr.AtmosphereConfig;
 import org.atmosphere.cpr.AtmosphereRequest;
 import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.FrameworkConfig;
+import org.atmosphere.cpr.HeaderConfig;
 import org.atmosphere.mcp.registry.McpRegistry;
-import org.atmosphere.mcp.runtime.McpAuthorization;
 import org.atmosphere.mcp.runtime.McpHandler;
 import org.atmosphere.mcp.runtime.McpProtocolHandler;
 import org.atmosphere.mcp.runtime.McpSession;
@@ -229,10 +229,13 @@ class McpRoleGatedToolTest {
         doAnswer(set -> attributes.put(set.getArgument(0), set.getArgument(1)))
                 .when(request).setAttribute(anyString(), any());
         when(request.getHeader("Authorization")).thenReturn("Bearer bob");
+        // Not the token the caller was authenticated with.
+        when(request.getHeader(HeaderConfig.X_ATMOSPHERE_AUTH)).thenReturn("junk");
         var config = mock(AtmosphereConfig.class);
         when(config.getInitParameter(ApplicationConfig.AUTH_TOKEN_VALIDATOR))
                 .thenReturn(AnyToken.class.getName());
-        assertTrue(McpAuthorization.from(config).authenticate(request));
+        handler = new McpProtocolHandler("test", "1.0", registry, config);
+        assertTrue(handler.authorization().authenticate(request));
         attributes.forEach((name, value) -> when(request.getAttribute(name)).thenReturn(value));
 
         assertEquals("ran for bob", call(""));
@@ -248,6 +251,21 @@ class McpRoleGatedToolTest {
         Principal token = () -> "bob";
         when(request.getAttribute(FrameworkConfig.AUTH_PRINCIPAL)).thenReturn(token);
         assertEquals("refused bob without admin", call(params));
+    }
+
+    @Test
+    void theTokenOfAnInterceptorIsReadWhereTheApplicationPutsIt() throws Exception {
+        var asked = new ArrayList<String>();
+        tokenExemption = (validator, token) -> asked.add(token);
+        var config = mock(AtmosphereConfig.class);
+        when(config.getInitParameter(ApplicationConfig.AUTH_TOKEN_QUERY_PARAM)).thenReturn("tok");
+        handler = new McpProtocolHandler("test", "1.0", registry, config);
+        Principal token = () -> "bob";
+        when(request.getAttribute(FrameworkConfig.AUTH_PRINCIPAL)).thenReturn(token);
+        when(request.getParameter("tok")).thenReturn("from-the-query");
+
+        assertEquals("ran for bob", call(""));
+        assertEquals(List.of("from-the-query"), asked);
     }
 
     /** Accepts every token, as the caller of that name. */
