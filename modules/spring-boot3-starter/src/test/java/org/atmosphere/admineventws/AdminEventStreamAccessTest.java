@@ -193,6 +193,8 @@ class AdminEventStreamAccessTest {
         start("atmosphere.admin.required-role=operator");
         assertRefused(Map.of(), "");
         assertRefused(basic("olga"), "");
+        assertRefused(Map.of(), "?" + TOKEN + "=malformed");
+        assertThat(status("sse", Map.of(TOKEN, "malformed"))).isEqualTo(401);
         assertServed(Map.of(), "?" + TOKEN + "=admin-token");
     }
 
@@ -369,6 +371,9 @@ class AdminEventStreamAccessTest {
     private record Issuer(String accepted) implements TokenValidator {
         @Override
         public Result validate(String token) {
+            if (token.equals("malformed")) {
+                throw new IllegalArgumentException("not a token");
+            }
             return token.equals(accepted) ? new Valid("somebody")
                     : token.equals("expired-token") ? new Expired("expired") : new Invalid("unknown");
         }

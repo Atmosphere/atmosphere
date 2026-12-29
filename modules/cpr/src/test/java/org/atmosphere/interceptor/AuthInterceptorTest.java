@@ -145,6 +145,40 @@ public class AuthInterceptorTest {
         assertEquals(1, interceptor.totalRejected());
     }
 
+    /** The chain goes on past an interceptor that throws: these requests were served. */
+    @Test
+    public void testTokenTheValidatorCannotAnswerForIsRejected() {
+        var validators = new java.util.LinkedHashMap<String, TokenValidator>();
+        validators.put("throws", token -> {
+            throw new IllegalArgumentException("malformed");
+        });
+        validators.put("answers null", token -> null);
+        validators.put("answers nobody", token -> new TokenValidator.Valid((java.security.Principal) null, Map.of()));
+        validators.forEach((name, validator) -> {
+            interceptor = new AuthInterceptor(validator);
+            var resource = mockResource("client5b", "token", null);
+            assertEquals(Action.CANCELLED, interceptor.inspect(resource), name);
+            verify(resource.getResponse()).setStatus(401);
+            verify(resource.getRequest(), never()).setAttribute(eq(FrameworkConfig.AUTH_PRINCIPAL), any());
+            assertEquals(0, interceptor.authenticatedCount(), name);
+        });
+    }
+
+    @Test
+    public void testExpiredTokenTheRefresherCannotAnswerForIsRejected() {
+        var refreshers = new java.util.LinkedHashMap<String, TokenRefresher>();
+        refreshers.put("throws", token -> {
+            throw new IllegalStateException("issuer unreachable");
+        });
+        refreshers.put("answers null", token -> null);
+        refreshers.forEach((name, refresher) -> {
+            interceptor = new AuthInterceptor(alwaysExpired, refresher);
+            var resource = mockResource("client6b", "token", null);
+            assertEquals(Action.CANCELLED, interceptor.inspect(resource), name);
+            verify(resource.getResponse()).setStatus(401);
+        });
+    }
+
     @Test
     public void testExpiredTokenWithoutRefresherDisconnects() {
         interceptor = new AuthInterceptor(alwaysExpired);

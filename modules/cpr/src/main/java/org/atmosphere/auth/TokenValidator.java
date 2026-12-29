@@ -29,7 +29,9 @@ import java.util.Map;
 public interface TokenValidator {
 
     /**
-     * Validate the given token string.
+     * Validate the given token string. Answer {@link Invalid} for a token that
+     * cannot be read; one this method throws on, or answers {@code null} for, is
+     * rejected by the {@link org.atmosphere.interceptor.AuthInterceptor} too.
      *
      * @param token the raw token extracted from the request (header or query param)
      * @return a {@link Result} indicating the outcome

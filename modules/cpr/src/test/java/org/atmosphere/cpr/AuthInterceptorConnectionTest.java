@@ -24,6 +24,8 @@ import org.atmosphere.auth.TokenValidator;
 import org.atmosphere.interceptor.AuthInterceptor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Map;
@@ -51,8 +53,12 @@ class AuthInterceptorConnectionTest {
 
     private void start(boolean disconnectOnFailure, AtmosphereInterceptor... others) throws Exception {
         tokens.add("alice");
-        var auth = new AuthInterceptor(token -> tokens.contains(token)
-                ? new TokenValidator.Valid(token) : new TokenValidator.Invalid("unknown token")) {
+        var auth = new AuthInterceptor(token -> {
+            if (token.equals("malformed")) {
+                throw new IllegalArgumentException("not a token");
+            }
+            return tokens.contains(token) ? new TokenValidator.Valid(token) : new TokenValidator.Invalid("unknown token");
+        }) {
             @Override
             public void configure(AtmosphereConfig config) {
                 config.framework().addInitParameter(ApplicationConfig.AUTH_DISCONNECT_ON_FAILURE,
@@ -84,6 +90,23 @@ class AuthInterceptorConnectionTest {
         assertEquals(1, server.framework.getBroadcasterFactory().findBroadcaster(PATH).orElseThrow()
                 .getAtmosphereResources().size(), "only Alice is subscribed");
         server.assertHolds(alice, connection);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aTokenItsValidatorThrowsOnReachesNothing(boolean disconnectOnFailure) throws Exception {
+        start(disconnectOnFailure);
+        var malformed = Map.of(HeaderConfig.X_ATMOSPHERE_AUTH, "malformed");
+
+        for (var transport : List.of(HeaderConfig.LONG_POLLING_TRANSPORT, HeaderConfig.SSE_TRANSPORT)) {
+            assertEquals(401, server.http("GET", transport, malformed));
+        }
+        var socket = server.open(PATH, malformed);
+        assertEquals(disconnectOnFailure, socket.closed);
+
+        assertEquals(List.of(), server.handled);
+        assertEquals(0, server.framework.getBroadcasterFactory().findBroadcaster(PATH)
+                .map(b -> b.getAtmosphereResources().size()).orElse(0), "nobody is subscribed");
     }
 
     @Test
