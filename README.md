@@ -306,6 +306,13 @@ Add only what you need:
 
 For Spring Boot 3.5 deployments, including Spring AI Alibaba, use `atmosphere-spring-boot3-starter` and build with `-Pspring-boot3`.
 
+> **Spring Boot 3.5 security note.** Spring Boot 3.5 and Spring Framework 6.2 have four open advisories with no public fix for those versions (as of December 2026). Atmosphere's own code does not use the affected features, but your application might. Move to Spring Boot 4 if you can. Otherwise:
+>
+> - [CVE-2026-59414](https://github.com/advisories/GHSA-qrf8-rpgm-gx6r): don't rely only on `EndpointRequest` or `PathRequest` matchers to secure a path. They can miss paths with a trailing slash.
+> - [CVE-2026-59313](https://github.com/advisories/GHSA-cqhh-73qg-8434): avoid Server-Sent Events from Spring MVC functional endpoints (`RouterFunction`).
+> - [CVE-2026-59282](https://github.com/advisories/GHSA-96vf-qc2m-7q49): don't bind user-supplied property paths onto objects (`@ModelAttribute`, `DataBinder`). Use `@RequestBody` instead.
+> - [CVE-2026-47889](https://github.com/advisories/GHSA-53cv-4frm-9p27): WebFlux on the Jetty 12 Core adapter drops the cookie `SameSite` attribute. Use another server or set the header yourself.
+
 On Quarkus, the extension runs Atmosphere on the Undertow servlet by default; `quarkus.atmosphere.container=vertx` serves it from a Vert.x route instead, with a virtual thread per request and Vert.x WebSockets. See [Container modes](modules/quarkus-extension/README.md#container-modes).
 
 **Requirements:** Java 21+ · Spring Boot 4.2.0 or Spring Boot 3.5 via `-Pspring-boot3` · Quarkus 3.39.5+, or Quarkus 4.0.1+ with the `atmosphere-quarkus4-*` artifacts · current release from the Maven Central badge above.
