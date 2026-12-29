@@ -166,9 +166,20 @@ identically on Spring (`AdminApiAuthFilter`) and Quarkus
 
 For JWT-based identity, set `atmosphere.admin.required-role=<role>` to
 require that callers authenticated by the container security layer carry
-that role, for a **write** and for a **read behind one of the gates above**,
-over HTTP and through the [MCP tools](#mcp-tools-ai-manages-ai).
-Without it, any caller the container authenticated passes those read gates:
+that role:
+
+- **over HTTP**, for a write, and for a read that one of the gates above keeps
+  from anonymous callers: the general one
+  (`atmosphere.admin.http-read-auth-required=true`), the workspace one or the
+  content one;
+- **through the [MCP tools](#mcp-tools-ai-manages-ai)**, for the write and
+  parked-run tools, and for the three tools that return recorded content as long
+  as `atmosphere.admin.content-read-auth-required` is not `false`.
+  `atmosphere.admin.http-read-auth-required` does not apply to MCP: the other
+  read tools ask for neither a principal nor the role, whatever its value, and
+  with the content gate off the three content tools do not either.
+
+Without the flag, any caller the container authenticated passes those read gates:
 in an application whose ordinary users sign in too, set the role, or restrict
 `/api/admin/**` in the container's own rules. The role is matched through the standard servlet
 `isUserInRole` contract, so it works with whatever maps onto it on each

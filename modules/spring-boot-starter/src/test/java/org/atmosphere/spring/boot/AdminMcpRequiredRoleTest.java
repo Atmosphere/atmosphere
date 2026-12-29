@@ -112,6 +112,20 @@ class AdminMcpRequiredRoleTest {
                         .contains("recorded content"));
     }
 
+    /** As the admin README says: that gate is over HTTP only. */
+    @Test
+    void theGeneralHttpReadGateDoesNotApplyToTheTools() {
+        var gated = runner.withPropertyValues("atmosphere.admin.http-read-auth-required=true");
+        gated.run(context -> {
+            assertThat(call(context, "atmosphere_list_interceptors", signedIn("alice", false)))
+                    .contains("result").doesNotContain(LACKS_ROLE);
+            assertThat(call(context, "atmosphere_audit_log", signedIn("alice", false))).contains(LACKS_ROLE);
+        });
+        gated.withPropertyValues("atmosphere.admin.content-read-auth-required=false").run(context ->
+                assertThat(call(context, "atmosphere_audit_log", mock(AtmosphereRequest.class)))
+                        .contains("recorded content"));
+    }
+
     @Test
     void everyWriteToolAsksForTheRole() {
         writeTools().run(context -> {
