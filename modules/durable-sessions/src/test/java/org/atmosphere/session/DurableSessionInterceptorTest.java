@@ -130,6 +130,28 @@ public class DurableSessionInterceptorTest {
         verify(broadcaster).addAtmosphereResource(resource);
     }
 
+    /** A session stored with one of the framework's internal channels does not subscribe the client to it. */
+    @Test
+    public void testInternalChannelIsNotRestored() {
+        store.save(DurableSession.create("internal-token", "old-resource")
+                .withBroadcasters(Set.of("/chat", "/__atmosphere/approvals")));
+        when(request.getHeader(DurableSessionInterceptor.SESSION_TOKEN_HEADER)).thenReturn("internal-token");
+        var chat = mock(Broadcaster.class);
+        var internal = mock(Broadcaster.class);
+        when(broadcasterFactory.lookup("/chat", false)).thenReturn(chat);
+        when(broadcasterFactory.lookup("/__atmosphere/approvals", false)).thenReturn(internal);
+
+        interceptor.inspect(resource);
+        var listeners = ArgumentCaptor.forClass(org.atmosphere.cpr.AtmosphereResourceEventListener.class);
+        verify(resource, atLeastOnce()).addEventListener(listeners.capture());
+        var event = mock(org.atmosphere.cpr.AtmosphereResourceEvent.class);
+        when(event.getResource()).thenReturn(resource);
+        listeners.getAllValues().forEach(l -> l.onSuspend(event));
+
+        verify(chat).addAtmosphereResource(resource);
+        verify(internal, never()).addAtmosphereResource(resource);
+    }
+
     /**
      * A restored resource that closes (or disconnects) before it suspends has not
      * re-joined the session's broadcasters and rooms: saving its state then

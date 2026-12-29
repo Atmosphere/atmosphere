@@ -26,6 +26,7 @@ import org.atmosphere.cpr.AtmosphereResourceEvent;
 import org.atmosphere.cpr.AtmosphereResourceEventImpl;
 import org.atmosphere.cpr.AtmosphereResourceEventListenerAdapter;
 import org.atmosphere.cpr.FrameworkConfig;
+import org.atmosphere.cpr.InternalChannels;
 import org.atmosphere.interceptor.AllowInterceptor;
 import org.atmosphere.interceptor.InvokationOrder;
 import org.atmosphere.room.RoomManager;
@@ -440,6 +441,11 @@ public class DurableSessionInterceptor extends AtmosphereInterceptorAdapter {
         // Restore broadcaster subscriptions
         var factory = config.getBroadcasterFactory();
         for (var broadcasterId : session.broadcasters()) {
+            if (InternalChannels.isInternal(broadcasterId)) {
+                // Stored by a version that let a client name it.
+                logger.warn("Not restoring resource {} to reserved broadcaster {}", r.uuid(), broadcasterId);
+                continue;
+            }
             var broadcaster = factory.lookup(broadcasterId, false);
             if (broadcaster != null) {
                 broadcaster.addAtmosphereResource(r);
