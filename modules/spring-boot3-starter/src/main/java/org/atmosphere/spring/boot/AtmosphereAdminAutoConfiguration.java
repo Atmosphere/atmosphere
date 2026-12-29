@@ -250,7 +250,8 @@ public class AtmosphereAdminAutoConfiguration {
     /**
      * The role {@code atmosphere.admin.required-role} asks of a caller the
      * container or Spring Security authenticated, over HTTP and through the
-     * admin MCP tools; {@code null} when it is unset or blank.
+     * admin MCP tools, which also ask it of a caller whose token the HTTP admin
+     * does not accept; {@code null} when it is unset or blank.
      */
     static String requiredRole(org.springframework.core.env.Environment env) {
         var role = env.getProperty("atmosphere.admin.required-role", "");
