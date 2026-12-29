@@ -19,12 +19,17 @@ import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.AtmosphereResourceEvent;
 import org.atmosphere.cpr.Broadcaster;
 import org.atmosphere.cpr.BroadcasterFactory;
+import org.atmosphere.cpr.FrameworkConfig;
+import org.atmosphere.cpr.InternalChannels;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -40,13 +45,20 @@ public class AdminEventHandlerTest {
     }
 
     @Test
-    public void testOnRequestSuspendsResource() throws IOException {
-        var resource = mock(AtmosphereResource.class);
+    public void testOnRequestSuspendsResourceOnTheChannel() throws IOException {
+        var resource = mock(AtmosphereResource.class, RETURNS_DEEP_STUBS);
+        var channel = mock(Broadcaster.class);
         when(resource.uuid()).thenReturn("test-uuid");
+        when(resource.getRequest().getAttribute(FrameworkConfig.WEBSOCKET_MESSAGE)).thenReturn(null);
+        when(resource.getAtmosphereConfig().getBroadcasterFactory().lookup(AdminEventHandler.CHANNEL, true))
+                .thenReturn(channel);
+        when(resource.setBroadcaster(channel)).thenReturn(resource);
 
         handler.onRequest(resource);
 
-        verify(resource).suspend();
+        var order = inOrder(resource);
+        order.verify(resource).setBroadcaster(channel);
+        order.verify(resource).suspend();
     }
 
     @Test
@@ -124,7 +136,7 @@ public class AdminEventHandlerTest {
     public void testBroadcastEventSuccess() {
         var factory = mock(BroadcasterFactory.class);
         var broadcaster = mock(Broadcaster.class);
-        when(factory.lookup(AdminEventHandler.ADMIN_BROADCASTER_ID, false))
+        when(factory.lookup(AdminEventHandler.CHANNEL, false))
                 .thenReturn(broadcaster);
         when(broadcaster.isDestroyed()).thenReturn(false);
 
@@ -142,7 +154,7 @@ public class AdminEventHandlerTest {
     @Test
     public void testBroadcastEventNoBroadcaster() {
         var factory = mock(BroadcasterFactory.class);
-        when(factory.lookup(AdminEventHandler.ADMIN_BROADCASTER_ID, false))
+        when(factory.lookup(AdminEventHandler.CHANNEL, false))
                 .thenReturn(null);
 
         // Should not throw
@@ -153,7 +165,7 @@ public class AdminEventHandlerTest {
     public void testBroadcastEventDestroyedBroadcaster() {
         var factory = mock(BroadcasterFactory.class);
         var broadcaster = mock(Broadcaster.class);
-        when(factory.lookup(AdminEventHandler.ADMIN_BROADCASTER_ID, false))
+        when(factory.lookup(AdminEventHandler.CHANNEL, false))
                 .thenReturn(broadcaster);
         when(broadcaster.isDestroyed()).thenReturn(true);
 
@@ -165,5 +177,6 @@ public class AdminEventHandlerTest {
     @Test
     public void testAdminBroadcasterIdConstant() {
         assertEquals("/atmosphere/admin/events", AdminEventHandler.ADMIN_BROADCASTER_ID);
+        assertTrue(InternalChannels.isInternal(AdminEventHandler.CHANNEL), AdminEventHandler.CHANNEL);
     }
 }

@@ -19,9 +19,11 @@ import org.atmosphere.util.Utils;
 
 /**
  * The broadcasters the framework keeps for itself, by the prefix of their id:
- * the channels it relays its own messages between nodes on. What arrives on one
- * is trusted as another node's, so a client must neither publish to it,
- * subscribe to it nor create it.
+ * the channels it relays its own messages between nodes on, and the one it sends
+ * the admin events on. What arrives on one is trusted as the framework's, and
+ * what is sent there is not for everybody, so a client must neither publish to
+ * it, subscribe to it nor create it. The admin event handler alone puts the
+ * clients it serves on the channel of the admin events.
  *
  * <p>Whatever takes a broadcaster's id from outside the application (a request
  * path, a message's topic, a tool's argument) refuses the ids

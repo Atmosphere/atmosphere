@@ -146,7 +146,7 @@ public final class AdminEventProducer {
 
     /**
      * Listens to broadcaster lifecycle events and produces admin events.
-     * Skips the admin events broadcaster itself to avoid feedback loops.
+     * Skips the channel of the admin events itself to avoid feedback loops.
      */
     private class AdminBroadcasterListener extends BroadcasterListenerAdapter {
 
@@ -200,7 +200,7 @@ public final class AdminEventProducer {
         }
 
         private boolean isAdminBroadcaster(Broadcaster b) {
-            return AdminEventHandler.ADMIN_BROADCASTER_ID.equals(b.getID());
+            return AdminEventHandler.CHANNEL.equals(b.getID());
         }
     }
 }

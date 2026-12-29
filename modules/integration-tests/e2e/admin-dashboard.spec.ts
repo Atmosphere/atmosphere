@@ -289,8 +289,8 @@ test.describe('Admin Dashboard UI', () => {
     // Broadcasters section should have content
     await expect(page.getByText('Broadcasters').first()).toBeVisible();
 
-    // Admin events broadcaster should always exist
-    await expect(page.getByText('/atmosphere/admin/events')).toBeVisible({ timeout: 10_000 });
+    // The channel of the admin events should always exist
+    await expect(page.getByText('/__atmosphere/admin/events')).toBeVisible({ timeout: 10_000 });
   });
 
   test('event stream indicator shows connected', async ({ page }) => {
