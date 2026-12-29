@@ -23,7 +23,8 @@ import java.lang.annotation.Target;
 /**
  * Broadcast the returned value only to the calling resource {@link DELIVER_TO#RESOURCE},
  * to its associated Broadcaster {@link DELIVER_TO#BROADCASTER}
- * or to all created Broadcasters {@link DELIVER_TO#ALL}
+ * or to all created Broadcasters {@link DELIVER_TO#ALL}, except the ones the framework keeps for
+ * itself ({@link org.atmosphere.cpr.InternalChannels})
  *
  * @author Guillaume Drouet
  */

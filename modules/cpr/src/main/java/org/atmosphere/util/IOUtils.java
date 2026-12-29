@@ -25,6 +25,7 @@ import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.AtmosphereResourceImpl;
 import org.atmosphere.cpr.AtmosphereServlet;
 import org.atmosphere.cpr.Broadcaster;
+import org.atmosphere.cpr.InternalChannels;
 import org.atmosphere.cpr.MetaServiceAction;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -94,7 +95,10 @@ public class IOUtils {
             case BROADCASTER -> r.getBroadcaster().broadcast(o);
             case ALL -> {
                 for (Broadcaster b : r.getAtmosphereConfig().getBroadcasterFactory().lookupAll()) {
-                    b.broadcast(o);
+                    // "All" is the application's broadcasters, not the framework's own channels.
+                    if (!InternalChannels.isInternal(b.getID())) {
+                        b.broadcast(o);
+                    }
                 }
             }
         }

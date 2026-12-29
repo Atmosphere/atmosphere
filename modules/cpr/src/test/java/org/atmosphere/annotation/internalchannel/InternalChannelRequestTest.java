@@ -17,8 +17,10 @@ package org.atmosphere.annotation.internalchannel;
 
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
+import org.atmosphere.config.service.DeliverTo;
 import org.atmosphere.config.service.Get;
 import org.atmosphere.config.service.ManagedService;
+import org.atmosphere.config.service.Message;
 import org.atmosphere.config.service.WebSocketHandlerService;
 import org.atmosphere.cpr.Action;
 import org.atmosphere.cpr.AsynchronousProcessor;
@@ -29,6 +31,7 @@ import org.atmosphere.cpr.AtmosphereRequestImpl;
 import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.AtmosphereResponse;
 import org.atmosphere.cpr.AtmosphereResponseImpl;
+import org.atmosphere.cpr.BroadcastFilter.BroadcastAction;
 import org.atmosphere.cpr.Broadcaster;
 import org.atmosphere.cpr.WebSocketProcessorFactory;
 import org.atmosphere.websocket.WebSocket;
@@ -77,6 +80,16 @@ class InternalChannelRequestTest {
         @Get
         public void get() {
             SERVED.add(topic == null ? "none" : topic.getID());
+        }
+    }
+
+    /** Sends what a client says to every broadcaster. */
+    @ManagedService(path = "/lobby")
+    public static final class LobbyService {
+        @Message
+        @DeliverTo(DeliverTo.DELIVER_TO.ALL)
+        public String onMessage(String message) {
+            return message;
         }
     }
 
@@ -162,6 +175,23 @@ class InternalChannelRequestTest {
         assertEquals(404, get("/named" + CHANNEL));
         assertEquals(List.of(), SERVED);
         assertNull(framework.getBroadcasterFactory().lookup(CHANNEL, false), "nor created");
+    }
+
+    @Test
+    void aMessageDeliveredToAllDoesNotReachAnInternalChannel() throws Exception {
+        var reached = new CopyOnWriteArrayList<String>();
+        for (var id : List.of("/lobby", "/other", CHANNEL)) {
+            framework.getBroadcasterFactory().lookup(id, true).getBroadcasterConfig()
+                    .addFilter((broadcasterId, original, message) -> {
+                        reached.add(id);
+                        return new BroadcastAction(message);
+                    });
+        }
+
+        assertEquals(200, get(new AtmosphereRequestImpl.Builder().pathInfo("/lobby").method("POST")
+                .body("hello").destroyable(false).build()));
+
+        assertEquals(List.of("/lobby", "/other"), reached.stream().sorted().toList());
     }
 
     @Test
