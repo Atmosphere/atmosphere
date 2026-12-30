@@ -181,7 +181,8 @@ get_samples_json() {
     fi
     # Download
     ensure_cache_dir
-    info "Downloading sample registry..."
+    # stdout is the JSON the caller captures: progress goes to stderr.
+    info "Downloading sample registry..." >&2
     download "$SAMPLES_JSON_URL" "$CACHE_DIR/samples.json"
     cat "$CACHE_DIR/samples.json"
 }
@@ -198,7 +199,8 @@ get_runtime_overlays_json() {
         return
     fi
     ensure_cache_dir
-    info "Downloading runtime overlay registry..."
+    # stdout is the JSON the caller captures: progress goes to stderr.
+    info "Downloading runtime overlay registry..." >&2
     download "$RUNTIME_OVERLAYS_URL" "$CACHE_DIR/runtime-overlays.json"
     cat "$CACHE_DIR/runtime-overlays.json"
 }

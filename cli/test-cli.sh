@@ -2613,6 +2613,53 @@ fi
 rm -rf "$inst_tmp"
 printf "\n"
 
+# ── First run: registries downloaded into an empty cache ───────────────────
+# The release zip carries the script alone, and no install carries
+# runtime-overlays.json, so a first run downloads them. Their callers capture
+# stdout as JSON: a progress line printed there broke every first run.
+printf "${BOLD}first run (empty cache)${RESET}\n"
+
+cd "$SCRIPT_DIR"
+first_tmp=$(mktemp -d)
+mkdir -p "$first_tmp/bin" "$first_tmp/cli"
+cp "$CLI" "$first_tmp/cli/atmosphere"
+cat > "$first_tmp/bin/curl" <<'SHIM'
+#!/bin/sh
+# Serves a registry file from the checkout to the -o destination.
+dest="" url=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) dest="$2"; shift 2 ;;
+        -*) shift ;;
+        *)  url="$1"; shift ;;
+    esac
+done
+cp "$REGISTRY_DIR/${url##*/}" "$dest"
+SHIM
+chmod +x "$first_tmp/bin/curl"
+
+first_out=$(env PATH="$first_tmp/bin:$PATH" REGISTRY_DIR="$SCRIPT_DIR" ATMOSPHERE_HOME="$first_tmp/home" \
+    sh "$first_tmp/cli/atmosphere" list 2>/dev/null) || true
+assert_contains "$first_out" "spring-boot-chat" "a first 'atmosphere list' without a bundled samples.json lists the samples"
+
+# The two readers are sourced alone: 'new --runtime' would clone a sample.
+sed -n '/^get_samples_json() {/,/^}/p;/^get_runtime_overlays_json() {/,/^}/p;/^download() {/,/^}/p;/^ensure_cache_dir() {/,/^}/p;/^info() /p;/^die() /p;/^SAMPLES_JSON_URL=/p;/^RUNTIME_OVERLAYS_URL=/p' \
+    "$CLI" > "$first_tmp/readers.sh"
+for reader in samples runtime-overlays; do
+    fn="get_$(printf '%s' "$reader" | tr '-' '_')_json"
+    env PATH="$first_tmp/bin:$PATH" REGISTRY_DIR="$SCRIPT_DIR" CACHE_DIR="$first_tmp/cache" \
+        sh -c 'CYAN="" RESET="" RED="" SOURCE_REF=test; . "$1"; "$2"' "$first_tmp/reader" "$first_tmp/readers.sh" "$fn" \
+        > "$first_tmp/$reader.out" 2>/dev/null || true
+    if cmp -s "$first_tmp/$reader.out" "$SCRIPT_DIR/$reader.json"; then
+        pass "$fn prints only the downloaded JSON on a first run"
+    else
+        fail "$fn prints only the downloaded JSON on a first run" "$(head -c 120 "$first_tmp/$reader.out")"
+    fi
+done
+
+rm -rf "$first_tmp"
+printf "\n"
+
 # ── Summary ─────────────────────────────────────────────────────────────────
 total=$((PASS + FAIL))
 printf "${BOLD}Results: %s passed, %s failed${RESET} (out of %s)\n\n" "$PASS" "$FAIL" "$total"
