@@ -22,8 +22,12 @@ import org.atmosphere.cpr.AtmosphereConfig;
 import org.atmosphere.cpr.AtmosphereRequest;
 import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.AtmosphereResponse;
+import org.atmosphere.cpr.FrameworkConfig;
+import org.atmosphere.mcp.registry.McpRegistry;
 import org.atmosphere.mcp.runtime.McpAuthorization;
+import org.atmosphere.mcp.runtime.McpHandler;
 import org.atmosphere.mcp.runtime.McpProtectedResourceHandler;
+import org.atmosphere.mcp.runtime.McpProtocolHandler;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -115,6 +119,43 @@ public class McpAuthorizationTest {
                 case "nobody" -> new Valid((java.security.Principal) null, java.util.Map.of());
                 default -> new Valid(token);
             };
+        }
+    }
+
+    /** A WebSocket carries many requests: the refusal says which one it answers, when that one can be named. */
+    @Test
+    public void testRefusalOfAWebSocketMessageNamesItsId() throws Exception {
+        assertEquals("7", refusal("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\"}", true).get("id").toString());
+        assertEquals("a\"b", refusal("{\"id\":\"a\\\"b\"}", true).get("id").stringValue());
+        for (var unnamed : java.util.List.of("not json", "", "[1]", "{\"id\":{\"x\":1}}", "{\"method\":\"m\"}")) {
+            assertFalse(refusal(unnamed, true).has("id"), unnamed);
+        }
+        // Over HTTP the response goes with its request, whose body is left unread.
+        assertFalse(refusal("{\"id\":7}", false).has("id"));
+    }
+
+    private static tools.jackson.databind.JsonNode refusal(String message, boolean webSocket) throws Exception {
+        var handler = new McpHandler(new McpProtocolHandler("test", "1.0", new McpRegistry(),
+                configWith("https://mcp.example.com/mcp", "https://auth.example.com", null)));
+        try {
+            var output = new StringWriter();
+            var resource = mock(AtmosphereResource.class);
+            var request = mock(AtmosphereRequest.class);
+            var response = mock(AtmosphereResponse.class);
+            when(resource.getRequest()).thenReturn(request);
+            when(resource.getResponse()).thenReturn(response);
+            when(response.getWriter()).thenReturn(new PrintWriter(output));
+            when(request.getReader()).thenReturn(new java.io.BufferedReader(new java.io.StringReader(message)));
+            if (webSocket) {
+                when(request.getAttribute(FrameworkConfig.WEBSOCKET_MESSAGE)).thenReturn("true");
+            }
+            handler.onRequest(resource);
+            org.mockito.Mockito.verify(response).setStatus(401);
+            var answer = mapper.readTree(output.toString());
+            assertEquals(-32001, answer.get("error").get("code").intValue());
+            return answer;
+        } finally {
+            handler.destroy();
         }
     }
 

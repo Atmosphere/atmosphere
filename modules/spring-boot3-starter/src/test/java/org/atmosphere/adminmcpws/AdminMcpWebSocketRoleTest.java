@@ -76,8 +76,8 @@ class AdminMcpWebSocketRoleTest {
         for (var round = 0; round < 5; round++) {
             assertThat(overWebSocket("olga")).doesNotContain(LACKS_ROLE).doesNotContain(UNAUTHORIZED)
                     .contains("\"isError\":false");
-            assertThat(overWebSocket("bob")).contains(LACKS_ROLE);
-            assertThat(overWebSocket(null)).contains(UNAUTHORIZED);
+            assertThat(overWebSocket("bob")).contains(LACKS_ROLE, "\"isError\":true");
+            assertThat(overWebSocket(null)).contains(UNAUTHORIZED, "\"isError\":true");
         }
     }
 
@@ -104,8 +104,8 @@ class AdminMcpWebSocketRoleTest {
     @Test
     void httpAnswersTheSame() throws Exception {
         assertThat(overHttp("olga")).doesNotContain(LACKS_ROLE).contains("\"isError\":false");
-        assertThat(overHttp("bob")).contains(LACKS_ROLE);
-        assertThat(overHttp(null)).contains(UNAUTHORIZED);
+        assertThat(overHttp("bob")).contains(LACKS_ROLE, "\"isError\":true");
+        assertThat(overHttp(null)).contains(UNAUTHORIZED, "\"isError\":true");
     }
 
     private String overHttp(String user) throws Exception {

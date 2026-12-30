@@ -123,6 +123,16 @@ public final class McpRegistry {
 
         /** What the call answers for {@code principal}, which lacks {@code role}. */
         Object refuse(Map<String, Object> arguments, String principal, String role) throws Exception;
+
+        /**
+         * Whether {@code result}, which this handler returned, says the call was
+         * refused or failed; the client then gets it with {@code isError: true}.
+         *
+         * @return {@code false} unless overridden
+         */
+        default boolean isError(Object result) {
+            return false;
+        }
     }
 
     /**

@@ -201,6 +201,11 @@ public final class AdminMcpBridge {
                         "missing role: " + role);
                 return Map.of("error", "Forbidden: caller lacks required role");
             }
+
+            @Override
+            public boolean isError(Object result) {
+                return result instanceof Map<?, ?> map && map.size() == 1 && map.containsKey("error");
+            }
         };
     }
 

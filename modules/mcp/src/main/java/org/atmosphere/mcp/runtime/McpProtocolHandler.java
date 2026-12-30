@@ -799,7 +799,12 @@ public final class McpProtocolHandler {
                 result = tool.method().invoke(tool.instance(), args);
             }
 
-            return JsonRpc.Response.success(id, toolResult(tool.name(), result));
+            var callResult = toolResult(tool.name(), result);
+            if (tool.handler() instanceof Refusal
+                    || tool.handler() instanceof McpRegistry.RoleGatedToolHandler gated && gated.isError(result)) {
+                callResult.put("isError", true);
+            }
+            return JsonRpc.Response.success(id, callResult);
         } catch (InvocationTargetException e) {
             throw e;
         }
@@ -906,7 +911,16 @@ public final class McpProtocolHandler {
             return tool;
         }
         return new McpRegistry.ToolEntry(tool.name(), tool.description(), tool.params(),
-                (McpRegistry.IdentityAwareToolHandler) (args, principal) -> gated.refuse(args, principal, role));
+                new Refusal(gated, role));
+    }
+
+    /** Answers in the place of a tool whose caller lacks {@code role}; always an error for the client. */
+    private record Refusal(McpRegistry.RoleGatedToolHandler gated, String role)
+            implements McpRegistry.IdentityAwareToolHandler {
+        @Override
+        public Object execute(Map<String, Object> arguments, String principal) throws Exception {
+            return gated.refuse(arguments, principal, role);
+        }
     }
 
     /**

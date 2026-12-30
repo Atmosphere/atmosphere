@@ -20,6 +20,7 @@ import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.AtmosphereResourceEvent;
 import org.atmosphere.cpr.AtmosphereResourceEventListenerAdapter;
 import org.atmosphere.cpr.AtmosphereResourceImpl;
+import org.atmosphere.cpr.FrameworkConfig;
 import org.atmosphere.mcp.protocol.Mcp2026;
 import org.atmosphere.mcp.protocol.McpMethod;
 import org.atmosphere.protocol.SseEvents;
@@ -27,10 +28,12 @@ import org.atmosphere.util.Utils;
 import org.atmosphere.websocket.WebSocket;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -149,8 +152,7 @@ public final class McpHandler implements AtmosphereHandler {
             response.setStatus(401);
             response.setHeader("WWW-Authenticate", auth.wwwAuthenticate());
             response.setContentType(APPLICATION_JSON);
-            response.getWriter().write(
-                    "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32001,\"message\":\"Unauthorized\"}}");
+            response.getWriter().write(unauthorized(request));
             return;
         }
 
@@ -164,6 +166,35 @@ public final class McpHandler implements AtmosphereHandler {
                 response.setStatus(405);
                 response.getWriter().write("{\"error\":\"Method not allowed\"}");
             }
+        }
+    }
+
+    /**
+     * The answer to a caller that is not authenticated. An HTTP response goes
+     * with its request; a WebSocket carries many, so there the answer names the
+     * {@code id} of the message it is for, when the message has one.
+     */
+    private static String unauthorized(org.atmosphere.cpr.AtmosphereRequest request) {
+        var answer = new LinkedHashMap<String, Object>();
+        answer.put("jsonrpc", "2.0");
+        if (request.getAttribute(FrameworkConfig.WEBSOCKET_MESSAGE) != null) {
+            var id = messageId(request);
+            if (id != null) {
+                answer.put("id", id);
+            }
+        }
+        answer.put("error", Map.of("code", -32001, "message", "Unauthorized"));
+        return MAPPER.writeValueAsString(answer);
+    }
+
+    private static JsonNode messageId(org.atmosphere.cpr.AtmosphereRequest request) {
+        try {
+            var message = MAPPER.readTree(request.getReader());
+            var id = message != null ? message.get("id") : null;
+            return id != null && (id.isString() || id.isNumber()) ? id : null;
+        } catch (IOException | JacksonException e) {
+            logger.debug("An unauthenticated WebSocket message is not JSON", e);
+            return null;
         }
     }
 
