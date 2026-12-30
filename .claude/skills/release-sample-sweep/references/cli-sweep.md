@@ -23,8 +23,8 @@ Verified from `.github/workflows/cli-e2e.yml`, `cli-install.yml`, and
 |---|---|
 | `atmosphere run <sample>` **actually booting**, then driven in a browser | `test-cli.sh` validates arguments; nothing boots a sample through the CLI and looks at the UI. The CLI's build/cache path is different from `java -jar` |
 | `atmosphere new <template>` resolving the parent POM **from Maven Central** | Scaffolded projects resolve `atmosphere-project` from Central. If the release is not on Central yet, scaffolding is broken for every new user |
-| `compose` | Zero matches in `test-cli.sh` and `e2e-test-cli-runtime.sh` |
-| `checkpoint` | Zero matches in either script |
+| `compose` | `test-cli.sh` packages and boots a generated project in CI (`ATMOSPHERE_NETWORK_TESTS=1`, jbang); nothing drives it in a browser |
+| `checkpoint` | `test-cli.sh` covers it against a stand-in `curl`; nothing drives it against a running agent |
 | `import` | One match in `e2e-test-cli-runtime.sh` — thin |
 | `list` / `info` counts vs reality | The registry can drift from `ls samples/` |
 | The **published** distributions | npm, the Homebrew tap, `install.sh`, SDKMAN are published artifacts; CI tests the in-repo copies |

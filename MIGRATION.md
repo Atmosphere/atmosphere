@@ -52,7 +52,8 @@ lines.
   for the same user. Give each connection its own id.
 - **`org.atmosphere.auth.disconnectOnFailure=false`.** An HTTP request with no
   token, or whose token is rejected, is now answered 401 and never suspended. A
-  WebSocket stays open but receives no broadcast.
+  WebSocket stays open but receives no broadcast, and what it sends goes
+  unanswered, MCP requests included: a client has to time out on its own.
 - **A `TokenValidator` that fails rejects the token.** When it throws, or answers
   `null` or a `Valid` without a principal, the request is answered 401 or its
   WebSocket is closed. An expired token whose `TokenRefresher` throws is rejected
@@ -149,7 +150,7 @@ need the new last component.
 | `isUserInRole` can be true on a WebSocket: for roles registered with `AtmosphereConfig.handshakeRoles()`, and, with `quarkus.atmosphere.container=vertx`, for any role the caller has, on HTTP requests too. On a WebSocket the answer is the handshake's | Register the roles you check; review code that relied on `false` |
 | Query parameters `X-Atmosphere-Transport`, `Connection` and `Upgrade` are ignored on a WebSocket | Drop them from hand-written clients |
 | A durable session is kept without its token only for the same user | Send the token, or the same credentials |
-| `atmosphere.connections.active` and `.total` count each connection once, not once per broadcaster it joined | Review alert thresholds |
+| `atmosphere.connections.active` and `.total`, and `connections` in the admin overview and the Quarkus health check, count each connection once, not once per broadcaster it joined | Review alert thresholds |
 | After a failed WebSocket write, the message is cached as it was before the interceptors framed it, as text on a text WebSocket | Remove workarounds for messages framed twice |
 | New default method `BroadcasterCache.forget(broadcasterId, uuid)` | Override it in a cache of yours that keeps messages by uuid |
 | `atmosphere.js` 5.0.56 sends the connection's headers and token on its close message as HTTP headers where its requests do, instead of query parameters; the React Native `EventSource` stops after `close()` or HTTP 204 | Upgrade the client with the server when a header authenticates its requests |
@@ -159,11 +160,12 @@ need the new last component.
 | Change | What to do |
 |--------|------------|
 | The tracking id of an authenticated user whose client went silent without disconnecting (a long-polling client that stops polling) is released after 10 minutes, checked every minute. Its conversation is deleted then, from a persistent store too | Raise `atmosphere.ai.tracking-id.idle` (for example `1h`) if such clients pause longer |
-| A prompt sent under the live connection of another authenticated user is answered 403, not 503. It is still 503 when users are known only by `ai.userId` | Do not retry it: use your own connection's id |
+| A prompt sent under the live connection of another authenticated user is answered 403, not 503. It is still 503 when the user is known only by an `ai.userId` set before the endpoint accepts the connection | Do not retry it: use your own connection's id |
 | Broadcaster messages cached for a tracking id at an AI endpoint are replayed to the same identity only | None with the built-in caches |
 | The conversation store holds an extra `atmosphere.owner/<id>` entry per owned conversation | Allow for it in scripts that read the store |
 | New default methods: `ConversationPersistence.loadOrFail`; `storesOwners`, `stored`, `getHistory` and `addMessage` with an owner on `AiConversationMemory` | Implement them in a store or memory of yours that outlives the process |
 | MCP tools that read the caller's name receive the token's principal name | Check the names your authorizer accepts |
+| An admin MCP tool that refuses its caller answers with `isError: true`, and the 401 sent for a WebSocket message carries that message's `id` | Remove code that looks for the refusal in a successful result |
 | Anthropic runtime: tool calls see the session's policies, permission mode and roles; the native memory tool goes through the same gates, as `memory` | Check that they allow the tools the agent needs |
 | CrewAI runtime: a tool called back by the sidecar follows the turn's `ToolApprovalPolicy` | Check the policy you set |
 | Approval ids are 36 characters long (were 16) | Widen columns or patterns that store or match them |
