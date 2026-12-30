@@ -7,6 +7,178 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.84] - 2026-12-30
+
+### Added
+
+- AuthInterceptor.turnAway refuses a request on another interceptor's grounds
+- PlanAndVerify.withDefaults accepts the dispatcher a plan runs through
+
+### Fixed
+
+- a changed Quarkus parent pom builds and tests the modules under it
+- the admin governance routes answer for the application's policies
+- the Tape and Workspace tabs send the token with every read
+- text broadcast on an endpoint's path is sent to its clients
+- the refusal of a WebSocket message reads it within the body limit
+- the tab probes send the token, and skip governance where it is not served
+- the health snapshot counts a connection once, however many broadcasters it joined
+- a refused admin tool is an error, and a refused WebSocket message names its id
+- the admin event stream is served from the first request on
+- a token its validator cannot answer for is refused
+- the dashboard asks the event stream itself whether it is refused
+- the role check reads the token its caller was authenticated with
+- a token its validator or refresher fails on is rejected with a 401
+- a token counts as the admin's when the validator bean itself accepts it
+- the dashboard recognises a stream refused after its WebSocket opened
+- the event stream asks its callers what the admin HTTP reads ask
+- the admin events have a channel of their own, and a gate that says who gets them
+- a recovered client does not rejoin the framework's own channels
+- the admin pages show every value as text, and a refused event stream says so
+- a message delivered to all broadcasters skips the framework's own channels
+- the approval relay warns when its channel has no cluster transport
+- a restored session does not rejoin a reserved broadcaster
+- reserved broadcasters are listed but not written to or destroyed
+- the broadcast tool refuses a reserved topic
+- a tool call whose topic is reserved is answered as invalid params
+- a reserved channel takes no record of another id that shares its topic name
+- a client cannot publish to or subscribe to a reserved topic
+- a request path cannot name a broadcaster the framework keeps for itself
+- a relayed tool approval is taken only from the run's own principal
+- the workflow page keeps the graph after a save, so the next save does not empty it
+- a tool that cannot say its required role no longer drops the other tools' roles
+- a servlet-container WebSocket answers isUserInRole from its handshake's identity
+- a WebSocket opens from its own handshake when its answer is delayed
+- a WebSocket caller's role is read at its handshake, not refused
+- reading workflow definitions needs an authenticated caller by default
+- a token stands in for the required role when the bean's validator accepted it
+- a live turn that is not scored leaves no audit record
+- a parked run's end leaves the release to the runs a lost connection left going
+- a parked run's end leaves the conversation of a long-polling owner between two polls
+- a run driven without its connection leaves alone an id another connection holds
+- an allowed live turn sent for scoring is recorded in the audit log
+- the audit log keeps an anonymous caller's actions with the full bound
+- an MCP token stands in for the required role only where the HTTP admin accepts it
+- scope admission reads the conversation its turn runs in
+- AuthInterceptor keeps nothing for a long-poll that was resumed
+- a WebSocket's query string does not take it around its interceptors
+- the event of a resource names its uuid
+- a failed WebSocket write is cached before the next one is sent
+- a thread's conversation is kept under a key no tracking id can be
+- the eval page says the eval API may not be served when every admin read is refused
+- an allowed dev-inspector clear or agent state write is recorded in the audit log
+- a valid admin token exempts its caller from the required role on writes as on reads
+- atmosphere.admin.require-principal=false denies the admin MCP write tools too
+- gated MCP tools ask a container-authenticated caller for the required role
+- audit entries without a principal no longer evict the records of named callers
+- a tool call by a token-authenticated caller carries that caller's name
+- a run parked by an older version does not go on with a conversation stored without an owner
+- a parked run's end leaves the conversation to its owner's connection back under the id
+- a conversation id a client chose does not name the key of another conversation's owner
+- the departure of an anonymous connection leaves a conversation stored for an identity
+- a parked run driven on without its connection stores and clears its owner's conversation
+- what a rejected or rate limited request carries is not broadcast
+- a WebSocket turned away at its handshake is not opened at its WebSocketHandler
+- a run keeps its tracking id at its endpoint, a departure is told to the interceptors once
+- a stored conversation goes on only with the identity it was stored for
+- what a room's cache kept under a tracking id is not replayed to another identity
+- a resource that gives up its uuid leaves the broadcasters that hold it under it
+- a WebSocketHandler is not opened for a connection the dispatch refused
+- a request under the id of another user's live connection is refused at every handler
+- a WebSocket frame is authenticated by its own handshake, a rejected request never suspends
+- a request that is turned away gives up the uuid its client named
+- the end of one connection leaves the other one registered under its uuid
+- a gated admin read asks a signed-in caller for the required role
+- the eval page says so where the application does not serve the eval API
+- the samples that serve the Console as static files send the headers its page expects
+- a Console path that ends in a slash names no file, on both Quarkus lines
+- the Console page is served with its nonce, policy and framing headers
+- another spelling of a Console file's path is not found instead of the raw page
+- an admin write needs a principal and the authorizer's consent, as on Boot 4
+- the startup team's governance policies admit its plan and budget tool calls
+- the MCP tools that return recorded content need an authenticated caller
+- a request without the token keeps only its own principal's session
+- a WebSocket's stream belongs to its session, not to its tracking id
+- the end of a replaced voice connection leaves its successor's bridge open
+- an approval answer nothing waits for is never sent to the model as a prompt
+- a large file viewed through the native memory tool reaches the model whole
+- a message that names no skill goes to one that can run
+- a tool declared for both a model and MCP keeps its tool gates
+- a refused read names its gate, and the eval page reports a failed load
+- a reader the container authenticated passes the admin read gates
+- an idle tracking id waits for its run, and a client that left frees it
+- the session listing shows the connections the endpoint admitted
+- an approval is answered from the conversation that parked it
+- run a native memory command through the tool gates
+- a tool carries the roles it requires, and a direct MCP or A2A call never skips them
+- a tracking id is in use at one AI endpoint of an application at a time
+- send the close message with the headers the connection's requests carry
+- a close message sent to another AI endpoint releases nothing of an id in use
+- expire idle tracking ids at each pass of the sweeper
+- try a failed release of an idle tracking id again after another idle period
+- run a plan's tool calls through the tool gates
+- harden every HTML file of the console bundle, not one file name
+- gate an admin read by the path its handler declares
+- apply the endpoint's approval policy to a tool the sidecar calls back
+- decide a tool call with what the session carries
+- decide an admin write under a path prefix for the token's principal
+- gate an admin read matched with a trailing slash or served by a subclass
+- apply the admin read gate to the checkpoint list
+- refuse anonymous reads of the remaining admin routes that return content
+- Kafka clients 4.4.0 close GHSA-ppj6-m59w-vr92 and GHSA-7xcv-9qfj-9q57
+- Tomcat 11.0.30 / 10.1.63, HttpClient 5.6.4, Reactor 3.8.10 close open advisories
+- cached text writes, broadcaster members and connection counts stay exact on reconnect
+- cache failed JSR 356 writes without interceptor framing (#2827)
+- count connections per resource (#2842)
+- stop EventSource after close or HTTP 204 (#2828)
+- serve a console file only under its own name
+- tell a tool stopped at its time limit from the call's outcome, not its answer text
+- a tool that requires a role runs over tools/call for a caller that holds it
+- keep an expiring tracking id with its holder until what it held is released
+- apply the read gate to the admin controller itself under a path prefix
+- an idle tracking id expires, and only its holder's close message releases it
+- apply the gate after routing under a controller path prefix
+- report a tool stopped at its time limit as not executed
+- gate admin reads on the path the router serves
+- a tracking id stays with the identity that holds its conversation
+- an @AiTool called over MCP passes the gates it has in a model's turn
+- gate admin reads on the path Spring MVC routes, not the raw request URI
+- report a failed sample fetch in atmosphere new, after one retry
+
+### Changed
+
+- record the sample sweep that covers 4.0.84
+- brotli4j 1.24.0 on the Quarkus 3 line
+- the 4.0.84 upgrade notes cover connection counts and refused MCP calls
+- the dashboard's event stream is checked by its events, and refused without a token
+- say what a failing token validator does in the 4.0.84 upgrade notes
+- list what changes when upgrading to 4.0.84, and link the guide from the README
+- the event stream's gate on the Vert.x container, and its channel in the list
+- who receives the event stream, and the events it sends today
+- point documentation links at atmosphere.github.io/docs
+- name the Quarkus setting under which a servlet WebSocket has no caller
+- generate wire-parsing inputs with plain JUnit instead of jqwik
+- list the open Spring Boot 3.5 advisories and what to avoid
+- run the gate self-test cases on four parallel jobs
+- name the callers the MCP tools ask for the required role
+- say which read gates and MCP tools atmosphere.admin.required-role applies to
+- who a WebSocket is taken for from its handshake on Jetty
+- an approval answer nothing waits for is not run as an in-process agent's prompt
+- wait for the timer cancel that follows a dropped hold
+- say how a tool declared for both a model and MCP is called
+- the principal a request was authenticated as is read in one place
+- a headless agent's tool declared for MCP too keeps its gates
+- the workspace and checkpoint controllers are gated under a path prefix
+- start the Kafka test container again when its start script was still being copied
+- the release skill cuts every release from main
+- an encoded slash in an id still reaches the gated admin read
+- answer broadcaster membership contains and size from an index (#2838)
+- sync ACS manifests and isolate unresolved inheritance coverage (#2829)
+- move main to 4.0.84-SNAPSHOT after the 4.0.83 release
+- keep the first version that knows plan steps on one line
+- a poll of another user under a client's id is refused, not suspended
+- move main to 4.0.83-SNAPSHOT after the 4.0.82 release
+
 ## [4.0.83] - 2026-12-27
 
 ### Fixed
