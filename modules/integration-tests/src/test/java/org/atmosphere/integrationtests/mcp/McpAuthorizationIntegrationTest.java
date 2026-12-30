@@ -22,6 +22,9 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.WebSocket;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.AfterAll;
@@ -114,6 +117,41 @@ public class McpAuthorizationIntegrationTest {
         assertNotNull(result, "Authenticated tools/call must return a result");
         assertFalse(result.get("isError").asBoolean());
         assertEquals("Echo: hi", result.get("content").get(0).get("text").stringValue());
+    }
+
+    /** Many requests share the socket: the client needs the id to know which one was refused. */
+    @Timeout(value = 20_000, unit = TimeUnit.MILLISECONDS)
+    @Test
+    public void testRefusalOnAWebSocketNamesTheRequest() throws Exception {
+        var received = new LinkedBlockingQueue<String>();
+        var socket = httpClient.newWebSocketBuilder().buildAsync(
+                URI.create(server.getBaseUrl().replaceFirst("^http", "ws") + "/mcp"), new WebSocket.Listener() {
+                    private final StringBuilder text = new StringBuilder();
+
+                    @Override
+                    public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
+                        text.append(data);
+                        if (last) {
+                            received.add(text.toString());
+                            text.setLength(0);
+                        }
+                        webSocket.request(1);
+                        return null;
+                    }
+                }).get(5, TimeUnit.SECONDS);
+        try {
+            for (var id : new int[]{7, 8}) {
+                socket.sendText(TOOLS_CALL.replace("\"id\":1", "\"id\":" + id), true).get(5, TimeUnit.SECONDS);
+                String answer;
+                do {
+                    answer = received.poll(5, TimeUnit.SECONDS);
+                    assertNotNull(answer, "no refusal names the request " + id);
+                } while (!answer.contains("\"id\":" + id));
+                assertEquals(-32001, MAPPER.readTree(answer).get("error").get("code").intValue());
+            }
+        } finally {
+            socket.abort();
+        }
     }
 
     @Timeout(value = 10_000, unit = TimeUnit.MILLISECONDS)

@@ -165,7 +165,7 @@ need the new last component.
 | The conversation store holds an extra `atmosphere.owner/<id>` entry per owned conversation | Allow for it in scripts that read the store |
 | New default methods: `ConversationPersistence.loadOrFail`; `storesOwners`, `stored`, `getHistory` and `addMessage` with an owner on `AiConversationMemory` | Implement them in a store or memory of yours that outlives the process |
 | MCP tools that read the caller's name receive the token's principal name | Check the names your authorizer accepts |
-| An admin MCP tool that refuses its caller answers with `isError: true`, and the 401 sent for a WebSocket message carries that message's `id` | Remove code that looks for the refusal in a successful result |
+| An MCP tool that refuses a caller without the role it asks for, and an admin MCP tool that answers `{"error": …}`, now answer with `isError: true`. The 401 sent for a WebSocket message carries that message's `id` | Check `isError` instead of looking for `error` in a successful result |
 | Anthropic runtime: tool calls see the session's policies, permission mode and roles; the native memory tool goes through the same gates, as `memory` | Check that they allow the tools the agent needs |
 | CrewAI runtime: a tool called back by the sidecar follows the turn's `ToolApprovalPolicy` | Check the policy you set |
 | Approval ids are 36 characters long (were 16) | Widen columns or patterns that store or match them |

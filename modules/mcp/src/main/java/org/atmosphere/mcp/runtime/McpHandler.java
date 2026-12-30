@@ -183,19 +183,38 @@ public final class McpHandler implements AtmosphereHandler {
                 answer.put("id", id);
             }
         }
-        answer.put("error", Map.of("code", -32001, "message", "Unauthorized"));
+        var error = new LinkedHashMap<String, Object>();
+        error.put("code", -32001);
+        error.put("message", "Unauthorized");
+        answer.put("error", error);
         return MAPPER.writeValueAsString(answer);
     }
 
     private static JsonNode messageId(org.atmosphere.cpr.AtmosphereRequest request) {
         try {
-            var message = MAPPER.readTree(request.getReader());
+            var body = readBody(request);
+            var message = body != null ? MAPPER.readTree(body) : null;
             var id = message != null ? message.get("id") : null;
             return id != null && (id.isString() || id.isNumber()) ? id : null;
         } catch (IOException | JacksonException e) {
             logger.debug("An unauthenticated WebSocket message is not JSON", e);
             return null;
         }
+    }
+
+    /** The body of {@code request}; {@code null} when it is over {@link #MAX_BODY_SIZE}. */
+    private static String readBody(org.atmosphere.cpr.AtmosphereRequest request) throws IOException {
+        var reader = request.getReader();
+        var sb = new StringBuilder();
+        var buf = new char[4096];
+        int n;
+        while ((n = reader.read(buf)) != -1) {
+            if (sb.length() + n > MAX_BODY_SIZE) {
+                return null;
+            }
+            sb.append(buf, 0, n);
+        }
+        return sb.toString();
     }
 
     /**
@@ -287,24 +306,16 @@ public final class McpHandler implements AtmosphereHandler {
         }
 
         // Read request body with size limit
-        var reader = request.getReader();
-        var sb = new StringBuilder();
-        var buf = new char[4096];
-        int totalRead = 0;
-        int n;
-        while ((n = reader.read(buf)) != -1) {
-            totalRead += n;
-            if (totalRead > MAX_BODY_SIZE) {
-                response.setStatus(413);
-                response.setContentType(APPLICATION_JSON);
-                response.getWriter().write(
-                        "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32600,\"message\":\"Request body too large\"}}");
-                return;
-            }
-            sb.append(buf, 0, n);
+        var body = readBody(request);
+        if (body == null) {
+            response.setStatus(413);
+            response.setContentType(APPLICATION_JSON);
+            response.getWriter().write(
+                    "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32600,\"message\":\"Request body too large\"}}");
+            return;
         }
 
-        if (sb.isEmpty()) {
+        if (body.isEmpty()) {
             response.setStatus(400);
             response.setContentType(APPLICATION_JSON);
             response.getWriter().write("{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32700,\"message\":\"Empty body\"}}");
@@ -314,7 +325,7 @@ public final class McpHandler implements AtmosphereHandler {
         // SEP-2243 (MCP 2026-07-28): when the stateless client mirrors the
         // method/target into the Mcp-Method/Mcp-Name routing headers, they MUST
         // agree with the body so a load balancer can dispatch on headers alone.
-        var headerMismatch = validateOperabilityHeaders(sb.toString(),
+        var headerMismatch = validateOperabilityHeaders(body,
                 request.getHeader(Mcp2026.HEADER_MCP_METHOD),
                 request.getHeader(Mcp2026.HEADER_MCP_NAME));
         if (headerMismatch != null) {
@@ -341,11 +352,11 @@ public final class McpHandler implements AtmosphereHandler {
             return;
         }
 
-        if (callToolOffTheSocketThread(resource, sb.toString())) {
+        if (callToolOffTheSocketThread(resource, body)) {
             return;
         }
 
-        var jsonResponse = protocolHandler.handleMessage(resource, sb.toString());
+        var jsonResponse = protocolHandler.handleMessage(resource, body);
 
         // After handleMessage, check if a new session was created (initialize)
         var session = (McpSession) request.getAttribute(McpSession.ATTRIBUTE_KEY);

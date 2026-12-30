@@ -130,6 +130,8 @@ public class McpAuthorizationTest {
         for (var unnamed : java.util.List.of("not json", "", "[1]", "{\"id\":{\"x\":1}}", "{\"method\":\"m\"}")) {
             assertFalse(refusal(unnamed, true).has("id"), unnamed);
         }
+        var tooLarge = "{\"id\":7,\"x\":\"" + "x".repeat(10 * 1024 * 1024) + "\"}";
+        assertFalse(refusal(tooLarge, true).has("id"), "a message over the limit is not parsed");
         // Over HTTP the response goes with its request, whose body is left unread.
         assertFalse(refusal("{\"id\":7}", false).has("id"));
     }
