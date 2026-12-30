@@ -42,7 +42,9 @@ import java.util.Map;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -78,6 +80,7 @@ public class McpWebSocketRoleTest {
         }
     }
 
+    private final AtomicInteger executions = new AtomicInteger();
     private volatile String required = "operator";
     private EmbeddedAtmosphereServer server;
     private HttpClient client;
@@ -100,6 +103,7 @@ public class McpWebSocketRoleTest {
 
             @Override
             public Object execute(Map<String, Object> arguments, String principal) {
+                executions.incrementAndGet();
                 return "served " + principal;
             }
         });
@@ -136,6 +140,19 @@ public class McpWebSocketRoleTest {
         } finally {
             required = "operator";
         }
+    }
+
+    /** A broadcast is for the client to read: taken for the client's message, it ran with its role. */
+    @Test
+    public void aBroadcastIsSentToTheClientAndNotRunInItsName() throws Exception {
+        var call = """
+                {"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"gated","arguments":{}}}""";
+        var olga = open("olga", "operator");
+        var ran = executions.get();
+        server.getFramework().getBroadcasterFactory().lookup("/gated", true).broadcast(call).get(10, TimeUnit.SECONDS);
+        assertEquals(call, olga.answer(99), "the client gets the broadcast as it was sent");
+        assertServed(olga, "served olga");
+        assertEquals(ran + 2, executions.get(), "only the client's own two calls ran");
     }
 
     private static void assertServed(Connection connection, String expected) throws Exception {

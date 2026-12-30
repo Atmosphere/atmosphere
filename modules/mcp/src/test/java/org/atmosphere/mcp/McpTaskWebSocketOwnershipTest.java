@@ -22,7 +22,6 @@ import org.atmosphere.cpr.AsyncIOWriterAdapter;
 import org.atmosphere.cpr.AsyncSupport;
 import org.atmosphere.cpr.AtmosphereFramework;
 import org.atmosphere.cpr.AtmosphereRequestImpl;
-import org.atmosphere.cpr.AtmosphereResourceEventImpl;
 import org.atmosphere.cpr.AtmosphereResourceImpl;
 import org.atmosphere.cpr.AtmosphereResponse;
 import org.atmosphere.cpr.AtmosphereResponseImpl;
@@ -175,7 +174,7 @@ class McpTaskWebSocketOwnershipTest {
         }
 
         void send(String message) throws Exception {
-            handler.onStateChange(new AtmosphereResourceEventImpl(resource).setMessage(message));
+            handler.processMessage(resource, message);
         }
 
         JsonNode call(int id, String method, Map<String, Object> params) throws Exception {

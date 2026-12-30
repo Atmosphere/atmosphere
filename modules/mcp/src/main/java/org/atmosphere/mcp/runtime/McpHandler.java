@@ -618,28 +618,35 @@ public final class McpHandler implements AtmosphereHandler {
             return;
         }
 
-        // SseEvents.deliver frames each write once on an SSE stream and leaves
-        // it unchanged on a WebSocket.
+        // Everything here was broadcast and is written to the client. What a
+        // client sends on its WebSocket reaches onRequest: a broadcast must not
+        // be taken for it, or it would run with the rights of whoever receives it.
         var message = event.getMessage();
         if (message instanceof String text) {
-            // Incoming WebSocket message
-            if (!callToolOffTheSocketThread(resource, text)) {
-                respond(resource, protocolHandler.handleMessage(resource, text));
-            }
+            deliver(resource, text);
         } else if (message instanceof List<?> list) {
-            // Broadcast — write each message
-            // A session's GET stream is also written by server-initiated
-            // requests from tool threads: share the session's write lock.
-            var stream = sessionStream(resource);
             for (var item : list) {
                 if (item instanceof String text) {
-                    if (stream != null) {
-                        stream.session().writeSerialized(m -> SseEvents.deliver(resource, m), text);
-                    } else {
-                        SseEvents.deliver(resource, text);
-                    }
+                    deliver(resource, text);
                 }
             }
+        }
+    }
+
+    /**
+     * Write a broadcast to {@code resource}. {@link SseEvents#deliver} frames it
+     * once on an SSE stream and leaves it unchanged on a WebSocket. A session's
+     * stream is also written by server-initiated requests and answers from tool
+     * threads: the write shares the session's lock.
+     */
+    private void deliver(AtmosphereResource resource, String text) throws IOException {
+        var stream = sessionStream(resource);
+        var webSocket = stream == null ? webSocketStream(resource) : null;
+        var session = stream != null ? stream.session() : webSocket != null ? webSocket.session() : null;
+        if (session != null) {
+            session.writeSerialized(m -> SseEvents.deliver(resource, m), text);
+        } else {
+            SseEvents.deliver(resource, text);
         }
     }
 
@@ -662,7 +669,8 @@ public final class McpHandler implements AtmosphereHandler {
     }
 
     /**
-     * Called directly for WebSocket messages (bypasses onStateChange for request-response).
+     * Handle a message the client of {@code resource} sent. Never call it with
+     * a broadcast: it runs with the client's rights.
      */
     public void processMessage(AtmosphereResource resource, String message) throws IOException {
         if (!callToolOffTheSocketThread(resource, message)) {
@@ -736,8 +744,7 @@ public final class McpHandler implements AtmosphereHandler {
     }
 
     /**
-     * Write the answer to a message {@link #onStateChange} or
-     * {@link #processMessage} received on a WebSocket, under the session's
+     * Write the answer to a message {@link #processMessage} received on a WebSocket, under the session's
      * stream lock once the socket is the session's stream, then attach it.
      */
     private void respond(AtmosphereResource resource, String response) throws IOException {

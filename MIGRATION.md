@@ -166,6 +166,7 @@ need the new last component.
 | New default methods: `ConversationPersistence.loadOrFail`; `storesOwners`, `stored`, `getHistory` and `addMessage` with an owner on `AiConversationMemory` | Implement them in a store or memory of yours that outlives the process |
 | MCP tools that read the caller's name receive the token's principal name | Check the names your authorizer accepts |
 | An MCP tool that refuses a caller without the role it asks for, and an admin MCP tool that answers `{"error": …}`, now answer with `isError: true`. The 401 sent for a WebSocket message carries that message's `id` | Check `isError` instead of looking for `error` in a successful result |
+| Text broadcast on the path of an MCP endpoint is sent to its clients; it was handled as if each of them had sent it | To run a tool from server code, call it, do not broadcast a request |
 | Anthropic runtime: tool calls see the session's policies, permission mode and roles; the native memory tool goes through the same gates, as `memory` | Check that they allow the tools the agent needs |
 | CrewAI runtime: a tool called back by the sidecar follows the turn's `ToolApprovalPolicy` | Check the policy you set |
 | Approval ids are 36 characters long (were 16) | Widen columns or patterns that store or match them |

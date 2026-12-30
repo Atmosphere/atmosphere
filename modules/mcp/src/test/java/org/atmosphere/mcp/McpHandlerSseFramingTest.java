@@ -250,9 +250,9 @@ class McpHandlerSseFramingTest {
                 request, response, Mockito.mock(AsyncSupport.class), handler);
         request.setAttribute(FrameworkConfig.ATMOSPHERE_RESOURCE, resource);
 
-        handler.onStateChange(new AtmosphereResourceEventImpl(resource).setMessage("""
+        handler.processMessage(resource, """
                 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18",
-                 "capabilities":{"elicitation":{}},"clientInfo":{"name":"ws","version":"1"}}}"""));
+                 "capabilities":{"elicitation":{}},"clientInfo":{"name":"ws","version":"1"}}}""");
         var session = (McpSession) request.getAttribute(McpSession.ATTRIBUTE_KEY);
         assertNotNull(session, "initialize created the session");
         frames.reset();
