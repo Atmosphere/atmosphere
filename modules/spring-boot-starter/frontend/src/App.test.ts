@@ -224,3 +224,37 @@ describe('Console on an application that serves no chat endpoint', () => {
     wrapper.unmount()
   })
 })
+
+describe('Console probes of the admin plane', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    localStorage.clear()
+  })
+
+  async function adminRequests(info: Record<string, unknown>) {
+    stubFetch(consoleInfo({ hasAdmin: true, ...info }))
+    const wrapper = mountApp()
+    await flushPromises()
+    const calls = (fetch as unknown as { mock: { calls: [string, RequestInit?][] } }).mock.calls
+    wrapper.unmount()
+    return calls.filter(([url]) => url.startsWith('/api/admin/'))
+  }
+
+  // Without it a server that gates every admin read answers 401, and the tabs stay hidden.
+  it('sends the token with each of them', async () => {
+    localStorage.setItem('atmosphere-auth-token', 'tok')
+    const calls = await adminRequests({ harness: {} })
+    expect(calls.map(([url]) => url)).toEqual(expect.arrayContaining([
+      '/api/admin/governance/summary', '/api/admin/agents',
+      '/api/admin/ai/lineage/status', '/api/admin/coordinators', '/api/admin/workspace/owners']))
+    for (const [url, init] of calls) {
+      expect(init?.headers, url).toMatchObject({ 'X-Atmosphere-Auth': 'tok' })
+    }
+  })
+
+  it('asks for no governance route of a server that says it has none', async () => {
+    const urls = (await adminRequests({ hasGovernance: false })).map(([url]) => url)
+    expect(urls).toContain('/api/admin/agents')
+    expect(urls.filter(url => url.includes('governance'))).toEqual([])
+  })
+})

@@ -53,6 +53,13 @@ import org.springframework.context.annotation.Bean;
  * validates {@code X-Atmosphere-Auth} via its own filter — without gating
  * the transport. The default ({@code true}) installs the interceptor
  * whenever a validator is present, preserving existing behavior.</p>
+ *
+ * <p>With the interceptor off, the bean authenticates no MCP caller: an MCP
+ * endpoint then validates tokens only when
+ * {@code org.atmosphere.auth.tokenValidator},
+ * {@code org.atmosphere.mcp.auth.resource} and
+ * {@code org.atmosphere.mcp.auth.authorizationServers} are set as init
+ * parameters. Without them a caller with a token is anonymous to its tools.</p>
  */
 @AutoConfiguration(after = AtmosphereAutoConfiguration.class)
 @ConditionalOnClass(AuthInterceptor.class)

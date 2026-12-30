@@ -275,6 +275,8 @@ class AtmosphereConsoleInfoEndpointModeTest {
         var result = new AtmosphereConsoleInfoEndpoint(new AtmosphereProperties(), framework, context)
                 .info();
         assertThat(result).containsEntry("hasAdmin", true);
+        // Its admin plane has no governance route: the Console must not ask for one.
+        assertThat(result).containsEntry("hasGovernance", false);
         assertThat(result).containsEntry("hasActuator", true);
         assertThat(result).containsEntry("hasWorkspace", false);
         assertThat(result).containsEntry("hasRooms", false);

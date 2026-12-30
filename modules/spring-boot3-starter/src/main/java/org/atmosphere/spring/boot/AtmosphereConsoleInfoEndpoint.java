@@ -163,6 +163,8 @@ public class AtmosphereConsoleInfoEndpoint {
         // 404-spamming an application without the plane.
         var hasAdmin = hasBean("org.atmosphere.admin.AtmosphereAdmin");
         result.put("hasAdmin", hasAdmin);
+        // AtmosphereAdminEndpoint serves no governance or workspace route here.
+        result.put("hasGovernance", false);
         result.put("hasWorkspace", false);
         // RAG injection-safety: reported only when a ContextProvider was actually
         // wrapped at endpoint registration (Runtime Truth — Invariant #5), with

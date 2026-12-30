@@ -16,6 +16,7 @@ import Tape from './components/Tape.vue'
 import Lineage from './components/Lineage.vue'
 import { servesEntries, type LineageStatus } from './lib/lineage'
 import McpApps from './components/McpApps.vue'
+import { authHeaders } from './lib/authToken'
 import { livePlan } from './lib/workspaceStore'
 import { clearPickedRoom, restorePickedRoom, savePickedRoom } from './lib/pickedRoom'
 import type { FleetAgent, FleetInfo } from './lib/fleet'
@@ -90,7 +91,7 @@ const metricsFormat = ref<'actuator' | 'prometheus' | undefined>(undefined)
 async function probeGovernance() {
   try {
     const res = await fetch('/api/admin/governance/summary', {
-      headers: { Accept: 'application/json' },
+      headers: authHeaders({ Accept: 'application/json' }),
     })
     if (!res.ok) return
     const data = await res.json()
@@ -105,10 +106,10 @@ async function probeGovernance() {
 async function probeLineage() {
   // /api/admin/ai/lineage/status is mapped wherever the admin plane is (it
   // answers {recorder: none} without atmosphere-ai) and carries no recorded
-  // content, so it is read without credentials, like the governance summary.
+  // content. The token goes along for a server that gates every admin read.
   try {
     const res = await fetch('/api/admin/ai/lineage/status', {
-      headers: { Accept: 'application/json' },
+      headers: authHeaders({ Accept: 'application/json' }),
     })
     if (!res.ok) return
     const data = await res.json()
@@ -120,7 +121,7 @@ async function probeLineage() {
 
 async function probeAgents() {
   try {
-    const res = await fetch('/api/admin/agents', { headers: { Accept: 'application/json' } })
+    const res = await fetch('/api/admin/agents', { headers: authHeaders({ Accept: 'application/json' }) })
     if (res.ok) {
       agentsAvailable.value = true
       // A coordinator fleet is the runtime-truth roster for the multi-agent
@@ -137,13 +138,13 @@ const fleet = ref<FleetInfo | undefined>(undefined)
 
 async function fetchFleet() {
   try {
-    const res = await fetch('/api/admin/coordinators', { headers: { Accept: 'application/json' } })
+    const res = await fetch('/api/admin/coordinators', { headers: authHeaders({ Accept: 'application/json' }) })
     if (!res.ok) return
     const coordinators = await res.json() as Array<{ name?: string }>
     const first = Array.isArray(coordinators) ? coordinators[0]?.name : undefined
     if (!first) return
     const detail = await fetch(`/api/admin/coordinators/${encodeURIComponent(first)}/fleet`,
-      { headers: { Accept: 'application/json' } })
+      { headers: authHeaders({ Accept: 'application/json' }) })
     if (!detail.ok) return
     const data = await detail.json() as { name?: string; agents?: FleetAgent[] }
     if (data?.agents?.length) {
@@ -163,7 +164,7 @@ async function probeWorkspace() {
   // this fetch can never 404-spam the browser console on slim samples.
   try {
     const res = await fetch('/api/admin/workspace/owners', {
-      headers: { Accept: 'application/json' },
+      headers: authHeaders({ Accept: 'application/json' }),
     })
     if (res.ok) {
       const list = await res.json()
@@ -263,6 +264,7 @@ onMounted(async () => {
   // gate the workspace probe below.
   let harnessPresent = false
   let adminDeclaredAbsent = false
+  let governanceDeclaredAbsent = false
   let workspaceDeclaredAbsent = false
   try {
     const data = await readConsoleInfo()
@@ -327,6 +329,8 @@ onMounted(async () => {
       // servers, the Quarkus admin extension). hasWorkspace === false
       // likewise suppresses the workspace probe (Quarkus lacks the route).
       adminDeclaredAbsent = data.hasAdmin === false
+      // The Spring Boot 3 admin plane has no governance routes.
+      governanceDeclaredAbsent = data.hasGovernance === false
       workspaceDeclaredAbsent = data.hasWorkspace === false
       harnessPresent = data.harness != null && typeof data.harness === 'object'
     }
@@ -334,7 +338,7 @@ onMounted(async () => {
     // Console info not available — use defaults
   }
   if (!adminDeclaredAbsent) {
-    await Promise.all([probeGovernance(), probeAgents(), probeLineage()])
+    await Promise.all([governanceDeclaredAbsent ? undefined : probeGovernance(), probeAgents(), probeLineage()])
   }
   // harness block ⇒ atmosphere-ai (and the workspace endpoint class) is on
   // the classpath; agents probe OK ⇒ the AtmosphereAdmin bean is live. Both
