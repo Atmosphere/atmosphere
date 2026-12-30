@@ -1,23 +1,32 @@
 {
-  "sha": "155bb1386baa3cdac3db4922a3b9d349f3d141f2",
-  "version": "4.0.81-SNAPSHOT",
-  "date": "2026-12-18",
+  "sha": "aa78c2a0d1580d67fdcc75f0189243c156bdd334",
+  "version": "4.0.84-SNAPSHOT",
+  "date": "2026-12-29",
   "verdict": "clean",
   "ledgers": [
-    "sample-sweep-2026-12-18-4081",
-    "sample-sweep-2026-12-18-retest-final",
-    "sample-sweep-2026-12-18-full2"
+    "sample-sweep-2026-12-29-4084-laneA",
+    "sample-sweep-2026-12-29-4084-laneB",
+    "sample-sweep-2026-12-29-4084-laneC",
+    "sample-sweep-2026-12-29-4084-laneD",
+    "sample-sweep-2026-12-29-4084-retest-laneE",
+    "sample-sweep-2026-12-29-4084-retest-laneF",
+    "sample-sweep-2026-12-29-4084-retest-laneG",
+    "sample-sweep-2026-12-29-4084-retest-laneH",
+    "sample-sweep-2026-12-29-4084-retest-laneI",
+    "sample-sweep-2026-12-29-4084-retest-final"
   ],
   "skipped": [
-    "full pass drove all 33 samples + Expo + CLI on 78917292f0 (29 PASS, 3 PARTIAL on key/token gates, 1 FAIL: rag-chat Observability showed a percentile estimate above the timer's max); fixed in 155bb1386b and every sample on the Console-change re-test list (15) re-driven on 155bb1386b, all PASS, the cap observed on rag-chat and quarkus-ai-chat",
-    "atmosphere.messages.delivered checked against frames received on the five samples that expose metrics (spring-boot-chat Boot 4 and Boot 3, rag-chat, otel-chat, quarkus-ai-chat) on 78917292f0; Boot 3 re-checked on 155bb1386b",
-    "PostgreSQL effect journal: no sample uses it; covered by its module and Quarkus/Spring tests in the cloud build and CI only",
-    "AI metering: only the success path driven end to end; failed and cancelled prompt metering covered by AiTurnMetricsRecordedOnceTest, CancelledCallMeteredOnceTest and MetricsCapturingSessionTest",
-    "Expo, CLI and the Quarkus 4 line not re-run on 155bb1386b: that commit changes only the Console bundle, which they do not serve (Quarkus 4 admin jar checked to point at the new bundle)",
+    "full pass (lanes A to D: all samples, Expo, CLI) on 4ca306f948; it found the Quarkus dashboard's event stream missing until a first admitted read, fixed in d241189597",
+    "re-tests: lanes E to G on 800696aa7d (Quarkus 3 and 4 dashboards over 17 restarts, Boot 3, 16 samples), lanes H and I on 03f36c1c3f (MCP broadcast, every Console surface), quarkus-chat and quarkus-ai-chat on 1401ef6446 and again on aa78c2a0d1; samples outside those lists were driven on 4ca306f948 only",
+    "Expo and CLI not re-run after 4ca306f948: no later commit changes them or atmosphere.js",
+    "open minor findings, all older than this version and filed in the tracker: admin metrics endpoint empty on Spring Boot and Quarkus, Console reconnects without backing off when refused, event feed counts connections instead of recipients, file and plan tools of a prompt-driven agent listed over MCP but unusable",
+    "brotli4j 1.24.0: decoder and encoder run through Netty on quarkus-chat's own jars, not over HTTP (compression is off in the samples); native image left to CI",
+    "Quarkus 4: dashboard driven on 800696aa7d; the governance wiring of 1401ef6446 is covered there by GovernanceCheckTest only",
     "browser-agent: no COHERE_API_KEY (paid keys off-limits), graceful degradation verified only",
     "dentist-agent, channels-chat: external messaging channels need tokens; web channel only",
-    "Expo offline banner: needs host network loss (forbidden); room replay on reconnect needs a real device",
+    "rag-chat: the Spring AI VectorStore path was not exercised (no embedding model in the keyless setup)",
+    "Expo offline banner: needs host network loss (forbidden); unit tests only",
     "otel-chat OTLP export: no collector running; spans produced, exporter connection refused",
-    "CLI: new templates compiled against released 4.0.80 (4.0.81 not on Central yet); run builds GitHub main at 72660c3a26 (samples/cli differ from HEAD only in Console bundle files); post-publish channel checks pending the release"
+    "CLI: new templates compiled against released 4.0.83 (4.0.84 not on Central yet); post-publish channel checks pending the release"
   ]
 }
