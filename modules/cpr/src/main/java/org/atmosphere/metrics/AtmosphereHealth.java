@@ -20,6 +20,7 @@ import org.atmosphere.cpr.Broadcaster;
 import org.atmosphere.cpr.BroadcasterFactory;
 
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -50,20 +51,20 @@ public class AtmosphereHealth {
         result.put("version", org.atmosphere.util.Version.getRawVersion());
 
         if (isUp) {
-            // Count active connections across all broadcasters
+            // Each connection once, however many broadcasters it joined
             BroadcasterFactory factory = framework.getBroadcasterFactory();
-            int connections = 0;
+            var connections = new HashSet<String>();
             int broadcasterCount = 0;
 
             if (factory != null) {
                 Collection<Broadcaster> broadcasters = factory.lookupAll();
                 broadcasterCount = broadcasters.size();
                 for (Broadcaster b : broadcasters) {
-                    connections += b.getAtmosphereResources().size();
+                    b.getAtmosphereResources().forEach(r -> connections.add(r.uuid()));
                 }
             }
 
-            result.put("connections", connections);
+            result.put("connections", connections.size());
             result.put("broadcasters", broadcasterCount);
             result.put("handlers", framework.getAtmosphereHandlers().size());
             result.put("interceptors", framework.interceptors().size());

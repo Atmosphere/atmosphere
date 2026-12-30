@@ -17,16 +17,22 @@ package org.atmosphere.metrics;
 
 import org.atmosphere.cpr.AtmosphereConfig;
 import org.atmosphere.cpr.AtmosphereFramework;
+import org.atmosphere.cpr.AtmosphereResource;
+import org.atmosphere.cpr.Broadcaster;
+import org.atmosphere.cpr.BroadcasterFactory;
 import org.atmosphere.cpr.DefaultBroadcaster;
 import org.atmosphere.cpr.DefaultBroadcasterFactory;
 import org.atmosphere.util.ExecutorsFactory;
 
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 public class AtmosphereHealthTest {
 
@@ -69,6 +75,27 @@ public class AtmosphereHealthTest {
 
         assertEquals("UP", status.get("status"));
         assertTrue((int) status.get("broadcasters") >= 2);
+    }
+
+    @Test
+    public void testConnectionInSeveralBroadcastersCountsOnce() {
+        var alice = mock(AtmosphereResource.class);
+        when(alice.uuid()).thenReturn("alice");
+        var bob = mock(AtmosphereResource.class);
+        when(bob.uuid()).thenReturn("bob");
+        var room = mock(Broadcaster.class);
+        when(room.getAtmosphereResources()).thenReturn(List.of(alice, bob));
+        var lobby = mock(Broadcaster.class);
+        when(lobby.getAtmosphereResources()).thenReturn(List.of(alice));
+        var broadcasters = mock(BroadcasterFactory.class);
+        when(broadcasters.lookupAll()).thenReturn(List.of(room, lobby));
+        var framework = mock(AtmosphereFramework.class);
+        when(framework.getBroadcasterFactory()).thenReturn(broadcasters);
+
+        var status = new AtmosphereHealth(framework).check();
+
+        assertEquals(2, status.get("connections"));
+        assertEquals(2, status.get("broadcasters"));
     }
 
     @Test
