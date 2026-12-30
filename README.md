@@ -321,7 +321,7 @@ On Quarkus, the extension runs Atmosphere on the Undertow servlet by default; `q
 
 [Tutorial](https://atmosphere.github.io/docs/tutorial/01-introduction/) · [Full docs](https://atmosphere.github.io/docs/) · [CLI](cli/README.md) · [Javadoc](https://atmosphere.github.io/apidocs/) · [Samples](samples/) · [Upgrading](MIGRATION.md)
 
-Before you upgrade, read what changes in [4.0.84](MIGRATION.md#to-4084-from-4083), or the [guide from 2.x or 3.x](MIGRATION.md).
+Before you upgrade, read [what changes in each 4.0 release](MIGRATION.md#upgrading-from-an-earlier-40-release), or the [guide from 2.x or 3.x](MIGRATION.md).
 
 | Topic | Reference docs |
 |---|---|
