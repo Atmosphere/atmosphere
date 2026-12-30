@@ -95,6 +95,7 @@ public class LazyAtmosphereConfigurator extends ServerEndpointConfig.Configurato
      * Called by {@link QuarkusAtmosphereServlet#init} after the framework is initialized.
      */
     static void setFramework(AtmosphereFramework framework) {
+        installBeans(framework);
         FrameworkHolder h = holder.get();
         java.util.List<java.util.function.Consumer<AtmosphereFramework>> actions;
         synchronized (h) {
@@ -131,6 +132,17 @@ public class LazyAtmosphereConfigurator extends ServerEndpointConfig.Configurato
             }
         }
         run(action, ready);
+    }
+
+    /** The {@link FrameworkInstaller} beans, first: nothing has the framework yet. */
+    private static void installBeans(AtmosphereFramework framework) {
+        var container = io.quarkus.arc.Arc.container();
+        if (container == null) {
+            return;
+        }
+        for (var installer : container.listAll(FrameworkInstaller.class)) {
+            run(fw -> installer.get().install(fw), framework);
+        }
     }
 
     private static void run(java.util.function.Consumer<AtmosphereFramework> action, AtmosphereFramework framework) {

@@ -29,6 +29,7 @@ import org.atmosphere.admin.AdminReadGate;
 import org.atmosphere.admin.AtmosphereAdmin;
 import org.atmosphere.admin.ControlAuthorizer;
 import org.atmosphere.cpr.AtmosphereFramework;
+import org.atmosphere.quarkus.runtime.FrameworkInstaller;
 import org.atmosphere.quarkus.runtime.LazyAtmosphereConfigurator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -44,7 +45,7 @@ import org.slf4j.LoggerFactory;
  */
 @Startup
 @ApplicationScoped
-public class AdminProducer {
+public class AdminProducer implements FrameworkInstaller {
 
     private static final Logger logger = LoggerFactory.getLogger(AdminProducer.class);
 
@@ -74,6 +75,19 @@ public class AdminProducer {
         if (workflowExecutionAvailable()) {
             WorkflowAdminWiring.checkConfiguredEngine();
         }
+    }
+
+    /**
+     * Serves the admin event stream from the framework's first request on, to
+     * whom the HTTP reads are for. Not left to {@link #atmosphereAdmin()}: a
+     * read that is refused never builds the facade, and a client that connects
+     * before the first one admitted would find no stream. What this registers
+     * goes with the framework.
+     */
+    @Override
+    public void install(AtmosphereFramework framework) {
+        AdminEventHandler.register(framework, new AdminReadGate(new AdminReadAuthFilter.GateSettings()));
+        new AdminEventProducer(framework).install();
     }
 
     @Produces
@@ -131,14 +145,6 @@ public class AdminProducer {
                     + "Produce a @ApplicationScoped ControlAuthorizer bean for "
                     + "fine-grained role / tenant checks.");
         }
-
-        // The admin event stream, for whom the HTTP reads are for. What it
-        // registers goes with the framework.
-        AdminEventHandler.register(framework, new AdminReadGate(new AdminReadAuthFilter.GateSettings()));
-
-        // Install the event producer
-        var producer = new AdminEventProducer(framework);
-        producer.install();
 
         // Agent-state controller (registre#21): serves the live per-agent
         // AgentState registry the AgentProcessor publishes.

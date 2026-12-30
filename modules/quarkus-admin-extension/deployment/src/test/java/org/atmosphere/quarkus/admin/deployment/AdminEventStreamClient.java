@@ -50,12 +50,9 @@ final class AdminEventStreamClient {
     private final HttpClient http = HttpClient.newHttpClient();
     private final String root;
 
-    AdminEventStreamClient(URL base) throws Exception {
+    /** Asks nothing of the admin API first: the stream does not depend on it. */
+    AdminEventStreamClient(URL base) {
         root = base.toString().replaceFirst("/$", "");
-        // The admin beans, and the stream with them, are built when first used.
-        var overview = http.send(HttpRequest.newBuilder(URI.create(root + "/api/admin/overview"))
-                .header(TOKEN, "admin-token").build(), HttpResponse.BodyHandlers.discarding());
-        assertEquals(200, overview.statusCode());
     }
 
     /** The WebSocket server, as an application on the servlet container declares it, and a user store. */
