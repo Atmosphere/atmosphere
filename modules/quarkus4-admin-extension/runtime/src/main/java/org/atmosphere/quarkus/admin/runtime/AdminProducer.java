@@ -172,6 +172,11 @@ public class AdminProducer implements FrameworkInstaller {
             // atmosphere-ai not on classpath
         }
 
+        // Policies, the gateway's check, OWASP matrix and kill switch.
+        if (classPresent("org.atmosphere.ai.governance.GovernancePolicy")) {
+            GovernanceAdminWiring.install(wired, framework);
+        }
+
         // Coordinator roster + workflow execution. Both modules are optional
         // dependencies, so the coordinator-typed wiring lives in holder
         // classes only loaded behind these guards (native-image force-links

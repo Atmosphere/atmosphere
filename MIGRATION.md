@@ -181,6 +181,7 @@ need the new last component.
 | A caller signed in through the container is served gated reads, where 4.0.83 answered 401 | Spring Boot | Set `atmosphere.admin.required-role` if ordinary users sign in the same way |
 | `atmosphere.admin.required-role` applies to gated reads, not only writes | All | Give the role to accounts that read the admin API |
 | `/api/admin/checkpoints` follows `atmosphere.admin.http-read-auth-required` | Quarkus | Send credentials |
+| The governance routes report and apply the policies of the application: `/api/admin/governance/check` can now deny, and the kill switch and policy reload work for callers allowed to write | Quarkus | Check what a gateway that asks `check` does with a denial |
 | A valid admin token exempts its caller from the required role on writes, also when the container authenticated the request | Quarkus | None |
 | New audit actions; refused calls with no principal are kept apart, 50 with the default log size | All | Accept the new names |
 | The Console page is served with a Content-Security-Policy and `X-Frame-Options: DENY` | Spring Boot 3 | Open it as a top-level page. A bean of yours named `atmosphereConsoleFilter` replaces the filter that serves the Console, files included |
