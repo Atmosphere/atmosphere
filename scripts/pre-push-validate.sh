@@ -92,6 +92,17 @@ $dir"
     local m
     while IFS= read -r m; do
         case "$m" in
+            # An aggregator's own pom.xml changed: -pl on it alone builds none of
+            # the modules that inherit it.
+            modules/quarkus*)
+                if grep -q '<modules>' "$m/pom.xml"; then
+                    modules="$modules
+$m/runtime
+$m/deployment"
+                fi
+                ;;
+        esac
+        case "$m" in
             modules/quarkus*/runtime)
                 if [ -f "${m%/runtime}/deployment/pom.xml" ]; then
                     modules="$modules
