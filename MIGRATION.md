@@ -154,6 +154,7 @@ need the new last component.
 | After a failed WebSocket write, the message is cached as it was before the interceptors framed it, as text on a text WebSocket | Remove workarounds for messages framed twice |
 | New default method `BroadcasterCache.forget(broadcasterId, uuid)` | Override it in a cache of yours that keeps messages by uuid |
 | `atmosphere.js` 5.0.56 sends the connection's headers and token on its close message as HTTP headers where its requests do, instead of query parameters; the React Native `EventSource` stops after `close()` or HTTP 204 | Upgrade the client with the server when a header authenticates its requests |
+| The Quarkus 3 extensions are built and tested with `brotli4j` 1.24.0, which fixes the Brotli decoder (GHSA-x524-jrqf-vwq6). Quarkus 3.39.5 itself ships 1.23.0, and the version your application gets comes from its own Quarkus BOM. Quarkus 4.0.1 ships 1.24.0 | On Quarkus 3, import `com.aayushatharva.brotli4j:brotli4j-bom:1.24.0` before the Quarkus BOM |
 
 #### AI, agents and MCP
 

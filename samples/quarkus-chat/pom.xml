@@ -24,7 +24,7 @@
              to atmosphere-quarkus4-* together with the versions Quarkus 4 ships. -->
         <atmosphere.quarkus>quarkus</atmosphere.quarkus>
         <sample.netty.version>4.1.138.Final</sample.netty.version>
-        <sample.brotli4j.version>1.23.0</sample.brotli4j.version>
+        <sample.brotli4j.version>1.24.0</sample.brotli4j.version>
         <sample.jackson.version>${jackson.version}</sample.jackson.version>
     </properties>
 
@@ -46,14 +46,12 @@
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
-            <!-- brotli4j pinned to 1.23.0, the version Quarkus 3.36.x ships (still 1.23.0 in 3.39.5)
-                 (up from 1.16.0 in 3.35.x). 1.23.0 is the release Netty
-                 4.1.133's BrotliDecoder.decompress was compiled against — it
-                 calls DecoderJNI$Wrapper.pull(int), absent from 1.16.0's
-                 no-arg pull(), so 4.1.133 paired with an older brotli4j breaks
-                 native-image build with "unresolved method during parsing".
-                 Pinning every brotli4j artifact to 1.23.0 keeps the
-                 native-image graph closed regardless of transitive drift. -->
+            <!-- brotli4j pinned to 1.24.0, above the 1.23.0 Quarkus 3.39.5 ships: it
+                 fixes the decoder it bundles (GHSA-x524-jrqf-vwq6). Netty's
+                 BrotliDecoder calls DecoderJNI$Wrapper.pull(int), which 1.24.0
+                 keeps; a brotli4j without it (1.16.0) breaks the native-image
+                 build with "unresolved method during parsing". Every artifact is
+                 pinned so that the native-image graph stays closed. -->
             <dependency>
                 <groupId>com.aayushatharva.brotli4j</groupId>
                 <artifactId>brotli4j</artifactId>

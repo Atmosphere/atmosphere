@@ -17,6 +17,7 @@
     <properties>
         <quarkus.version>3.39.5</quarkus.version>
         <netty.version>4.1.138.Final</netty.version>
+        <brotli4j.version>1.24.0</brotli4j.version>
     </properties>
 
     <dependencyManagement>
@@ -28,6 +29,15 @@
                 <groupId>io.netty</groupId>
                 <artifactId>netty-bom</artifactId>
                 <version>${netty.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <!-- brotli4j above the 1.23.0 Quarkus 3.39.5 ships: 1.24.0 fixes the decoder
+                 it bundles (GHSA-x524-jrqf-vwq6). Quarkus 4 ships 1.24.0. -->
+            <dependency>
+                <groupId>com.aayushatharva.brotli4j</groupId>
+                <artifactId>brotli4j-bom</artifactId>
+                <version>${brotli4j.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
