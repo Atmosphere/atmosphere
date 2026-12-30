@@ -27,6 +27,13 @@ Already on 4.0? Go to
 
 ## Upgrading from an earlier 4.0 release
 
+### To 4.0.85, from 4.0.84
+
+- **A request whose token cannot be read is rejected.** With `AuthInterceptor`,
+  a request whose query string or form the server cannot decode is answered 401,
+  as one without a token is, or its WebSocket is closed. A request that sends its
+  token in the `X-Atmosphere-Auth` header is not affected.
+
 ### To 4.0.84, from 4.0.83
 
 Most applications upgrade by changing the version. The items under

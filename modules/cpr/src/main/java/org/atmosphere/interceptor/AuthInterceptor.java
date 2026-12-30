@@ -137,6 +137,19 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
             return Action.CONTINUE;
         }
 
+        // The chain goes on past an interceptor that throws, so nothing may leave
+        // here: reading the token can fail as well as checking it. Jetty throws
+        // on the parameters of a query string, or of a form, it cannot decode.
+        try {
+            return authenticate(r);
+        } catch (Exception e) {
+            logger.warn("The credentials of {} could not be read; it is rejected: {}", r.uuid(), e.toString());
+            logger.debug("Authentication failure", e);
+            return rejectAfterFailure(r);
+        }
+    }
+
+    private Action authenticate(AtmosphereResource r) {
         var token = extractToken(r);
         if (token == null || token.isBlank()) {
             return reject(r, "No authentication token provided");
@@ -286,6 +299,29 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
             }
         }
         return Action.SKIP_ATMOSPHEREHANDLER;
+    }
+
+    /** Rejects a request whose authentication failed part way: nothing it was granted is kept. */
+    private Action rejectAfterFailure(AtmosphereResource r) {
+        try {
+            var request = r.getRequest();
+            if (request.getAttribute(AUTHENTICATED_BY) == this && !registeredListeners.contains(r.uuid())) {
+                authenticatedResources.remove(r.uuid());
+            }
+            request.removeAttribute(AUTHENTICATED_BY);
+            request.removeAttribute(FrameworkConfig.AUTH_PRINCIPAL);
+            request.removeAttribute(FrameworkConfig.AUTH_CLAIMS);
+            request.removeAttribute(FrameworkConfig.AUTH_VALIDATOR);
+            return reject(r, "Credentials could not be read");
+        } catch (Exception e) {
+            logger.warn("Rejecting {} failed; its dispatch is cancelled", r.uuid(), e);
+            // What tells a WebSocket's dispatch, and an HTTP client, that it was refused.
+            if (r instanceof AtmosphereResourceImpl impl) {
+                impl.disableSuspend(true);
+            }
+            r.getResponse().setStatus(401);
+            return Action.CANCELLED;
+        }
     }
 
     /**

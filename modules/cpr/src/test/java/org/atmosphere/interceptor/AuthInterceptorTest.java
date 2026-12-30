@@ -18,6 +18,8 @@ package org.atmosphere.interceptor;
 import org.atmosphere.auth.TokenRefresher;
 import org.atmosphere.auth.TokenValidator;
 import org.atmosphere.cpr.Action;
+import org.atmosphere.cpr.ApplicationConfig;
+import org.atmosphere.cpr.AtmosphereConfig;
 import org.atmosphere.cpr.AtmosphereRequest;
 import org.atmosphere.cpr.AtmosphereResourceImpl;
 import org.atmosphere.cpr.AtmosphereResponse;
@@ -315,5 +317,62 @@ public class AuthInterceptorTest {
         interceptor = new AuthInterceptor();
         var str = interceptor.toString();
         assertTrue(str.contains("NONE"));
+    }
+
+    /** Jetty throws on the parameters of a query string it cannot decode. */
+    @Test
+    public void aRequestWhoseTokenCannotBeReadIsRejected() {
+        for (var disconnectOnFailure : new boolean[]{true, false}) {
+            interceptor = new AuthInterceptor(alwaysValid);
+            var config = mock(AtmosphereConfig.class);
+            when(config.getInitParameter(anyString(), anyString())).thenAnswer(i -> i.getArgument(1));
+            when(config.getInitParameter(ApplicationConfig.AUTH_DISCONNECT_ON_FAILURE, true)).thenReturn(disconnectOnFailure);
+            interceptor.configure(config);
+            var resource = mockResource("client", null, null);
+            when(resource.getRequest().getParameter(HeaderConfig.X_ATMOSPHERE_AUTH))
+                    .thenThrow(new IllegalStateException("Unable to parse URI query"));
+
+            var action = interceptor.inspect(resource);
+
+            assertEquals(disconnectOnFailure ? Action.CANCELLED : Action.SKIP_ATMOSPHEREHANDLER, action);
+            verify(resource.getResponse()).setStatus(401);
+            verify(resource.getRequest(), never()).setAttribute(eq(FrameworkConfig.AUTH_PRINCIPAL), any());
+            assertEquals(1, interceptor.totalRejected());
+        }
+    }
+
+    /** Its name is read once the token was accepted: what the request was granted is taken back. */
+    @Test
+    public void aClientWhosePrincipalHasNoReadableNameKeepsNothing() {
+        java.security.Principal unreadable = () -> {
+            throw new IllegalStateException("no name");
+        };
+        interceptor = new AuthInterceptor(token -> new TokenValidator.Valid(unreadable, Map.of()));
+        var resource = mockResource("client", "token", null);
+        var request = resource.getRequest();
+        var attributes = new java.util.HashMap<String, Object>();
+        doAnswer(i -> attributes.put(i.getArgument(0), i.getArgument(1))).when(request).setAttribute(anyString(), any());
+        doAnswer(i -> attributes.remove(i.<String>getArgument(0))).when(request).removeAttribute(anyString());
+        when(request.getAttribute(anyString())).thenAnswer(i -> attributes.get(i.<String>getArgument(0)));
+
+        assertEquals(Action.CANCELLED, interceptor.inspect(resource));
+
+        verify(resource.getResponse()).setStatus(401);
+        assertEquals(java.util.Set.of(FrameworkConfig.REJECTED_REQUEST), attributes.keySet());
+        assertEquals(0, interceptor.authenticatedCount(), "nothing will tell of the end of this request");
+    }
+
+    @Test
+    public void aRejectionThatFailsStillStopsTheRequest() {
+        interceptor = new AuthInterceptor(alwaysValid);
+        var resource = mockResource("client", null, null);
+        var request = resource.getRequest();
+        when(request.getParameter(HeaderConfig.X_ATMOSPHERE_AUTH))
+                .thenThrow(new IllegalStateException("Unable to parse URI query"));
+        doThrow(new IllegalStateException("no attributes")).when(request).removeAttribute(anyString());
+
+        assertEquals(Action.CANCELLED, interceptor.inspect(resource));
+        verify(resource).disableSuspend(true);
+        verify(resource.getResponse()).setStatus(401);
     }
 }
