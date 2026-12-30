@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue'
+import { authHeaders } from '../lib/authToken'
 import { livePlan, type PlanStep } from '../lib/workspaceStore'
 
 interface OwnerInfo {
@@ -82,7 +83,7 @@ function baseName(path: string): string {
 async function loadOwners() {
   try {
     const res = await fetch('/api/admin/workspace/owners', {
-      headers: { Accept: 'application/json' },
+      headers: authHeaders({ Accept: 'application/json' }),
     })
     if (!res.ok) {
       error.value = `Workspace endpoint returned ${res.status}`
@@ -107,7 +108,7 @@ async function loadSessions() {
   try {
     const res = await fetch(
       `/api/admin/agents/${encodeURIComponent(selectedOwner.value)}/sessions`,
-      { headers: { Accept: 'application/json' } },
+      { headers: authHeaders({ Accept: 'application/json' }) },
     )
     if (res.ok) {
       const list: Array<{ sessionId?: string }> = await res.json()
@@ -131,7 +132,7 @@ async function loadSnapshot() {
     const res = await fetch(
       `/api/admin/agents/${encodeURIComponent(selectedOwner.value)}/plan`
         + `?sessionId=${encodeURIComponent(sessionId.value)}`,
-      { headers: { Accept: 'application/json' } },
+      { headers: authHeaders({ Accept: 'application/json' }) },
     )
     if (res.status === 404) {
       snapshotStatus.value = 'No plan recorded for this session yet.'
@@ -163,7 +164,7 @@ async function loadFiles(path = '') {
     let url = `/api/admin/agents/${encodeURIComponent(selectedOwner.value)}/files`
       + `?sessionId=${encodeURIComponent(sessionId.value)}`
     if (path) url += `&path=${encodeURIComponent(path)}`
-    const res = await fetch(url, { headers: { Accept: 'application/json' } })
+    const res = await fetch(url, { headers: authHeaders({ Accept: 'application/json' }) })
     if (res.status === 404) {
       filesStatus.value = 'No files in this session’s workspace yet.'
       return
@@ -195,7 +196,7 @@ async function openEntry(entry: FileEntry) {
       `/api/admin/agents/${encodeURIComponent(selectedOwner.value)}/files/content`
         + `?sessionId=${encodeURIComponent(sessionId.value)}`
         + `&path=${encodeURIComponent(entry.path)}`,
-      { headers: { Accept: 'application/json' } },
+      { headers: authHeaders({ Accept: 'application/json' }) },
     )
     if (!res.ok) {
       fileStatus.value = `Content endpoint returned ${res.status}`

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { usePollingResource } from '../composables/useGovernance'
+import { authHeaders } from '../lib/authToken'
 import TapeFlow from './TapeFlow.vue'
 
 /**
@@ -68,7 +69,7 @@ async function openRun(runId: string) {
   stepsError.value = null
   steps.value = []
   try {
-    const res = await fetch(`/api/admin/tape/runs/${encodeURIComponent(runId)}/steps?max=1000`)
+    const res = await fetch(`/api/admin/tape/runs/${encodeURIComponent(runId)}/steps?max=1000`, { headers: authHeaders() })
     if (!res.ok) {
       stepsError.value = res.status === 401 || res.status === 403
         ? 'Not authorized to read tape content.'
@@ -102,7 +103,7 @@ async function replayRun(runId: string) {
   replayError.value = null
   replayTree.value = null
   try {
-    const res = await fetch(`/api/admin/tape/runs/${encodeURIComponent(runId)}/replay`)
+    const res = await fetch(`/api/admin/tape/runs/${encodeURIComponent(runId)}/replay`, { headers: authHeaders() })
     if (!res.ok) {
       replayError.value = res.status === 401 || res.status === 403
         ? 'Not authorized to replay tape content.'
