@@ -17,20 +17,25 @@ package org.atmosphere.cpr;
 
 import org.atmosphere.cache.UUIDBroadcasterCache;
 import org.atmosphere.container.BlockingIOCometSupport;
+import org.atmosphere.interceptor.HeartbeatInterceptor;
 import org.atmosphere.util.ExecutorsFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentMatchers;
 
 import jakarta.servlet.http.HttpServletResponse;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -42,7 +47,11 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -387,6 +396,74 @@ class LongPollingStaleWriteTest {
         assertTrue(isMember(next), "the failed write on the returned poll's response removed the next poll");
         assertSame(next, config.resourcesFactory().findResource(TRACKING_ID).orElse(null),
                 "the failed write on the returned poll's response unregistered the next poll");
+    }
+
+    /** Ending the poll then would complete the response between two parts of its answer. */
+    @Test
+    void aPollResumedWhileItIsAnsweredEndsAfterItsAnswer() throws Exception {
+        start(false);
+        var poll = poll();
+        handler.blockNext.set(true);
+        var answer = broadcaster.broadcast("answer", poll);
+        assertTrue(handler.writing.await(WAIT_SECONDS, TimeUnit.SECONDS));
+
+        poll.resume();
+        assertTrue(poll.isSuspended(), "its answer is being written");
+        assertFalse(poll.takeToEnd(), "nor may an idle sweep end it");
+
+        handler.release.countDown();
+        answer.get(WAIT_SECONDS, TimeUnit.SECONDS);
+        awaitResumed(poll);
+        assertEquals(List.of("answer"), handler.writes.stream().map(Write::message).toList());
+    }
+
+    @Test
+    void aHeartbeatDueWhileAPollIsAnsweredAddsNothingAndDoesNotEndIt() throws Exception {
+        start(false);
+        var heartbeats = new ArrayList<Runnable>();
+        var interceptor = new HeartbeatInterceptor().resumeOnHeartbeat(true).paddingText("X".getBytes());
+        var scheduler = mock(ScheduledExecutorService.class);
+        when(scheduler.schedule(ArgumentMatchers.<Callable<Object>>any(),
+                anyLong(), any())).thenAnswer(call -> {
+                    Callable<?> beat = call.getArgument(0);
+                    heartbeats.add(() -> {
+                        try {
+                            beat.call();
+                        } catch (Exception e) {
+                            throw new IllegalStateException(e);
+                        }
+                    });
+                    return null;
+                });
+        // What ExecutorsFactory.getScheduler gives the interceptor.
+        config.framework().shareExecutorServices(true);
+        config.properties().put(ExecutorsFactory.SCHEDULER_THREAD_POOL, scheduler);
+        interceptor.configure(config);
+
+        var poll = poll();
+        var response = mock(AtmosphereResponse.class);
+        interceptor.clock(1, poll, poll.getRequest(), response);
+        handler.blockNext.set(true);
+        var answer = broadcaster.broadcast("answer", poll);
+        assertTrue(handler.writing.await(WAIT_SECONDS, TimeUnit.SECONDS));
+        heartbeats.get(0).run();
+        assertTrue(poll.isSuspended(), "the heartbeat ended the poll while it was answered");
+        verifyNoInteractions(response);
+        handler.release.countDown();
+        answer.get(WAIT_SECONDS, TimeUnit.SECONDS);
+
+        // Nothing is writing to the poll now: the next one ends it.
+        heartbeats.get(0).run();
+        verify(response).write("X".getBytes(), false);
+        assertTrue(poll.isResumed());
+    }
+
+    private static void awaitResumed(AtmosphereResourceImpl poll) throws InterruptedException {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
+        while (!poll.isResumed()) {
+            assertTrue(System.nanoTime() < deadline, "the poll was never resumed");
+            Thread.sleep(5);
+        }
     }
 
     /** Checks for a while: the close of a failed poll finishes after it is flagged. */

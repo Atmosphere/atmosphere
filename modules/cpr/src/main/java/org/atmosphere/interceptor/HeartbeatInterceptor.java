@@ -400,11 +400,13 @@ public class HeartbeatInterceptor extends AtmosphereInterceptorAdapter {
                     if (((AtmosphereResourceImpl) r).isInScope() && r.isSuspended()) {
                         try {
                             logger.trace("Heartbeat for Resource {}", r);
-                            response.write(paddingBytes, false);
                             if (Utils.resumableTransport(r.transport()) && resumeOnHeartbeat) {
-                                r.resume();
-                            } else if (flushBuffer) {
-                                response.flushBuffer();
+                                ((AtmosphereResourceImpl) r).answerAndResume(() -> response.write(paddingBytes, false));
+                            } else {
+                                response.write(paddingBytes, false);
+                                if (flushBuffer) {
+                                    response.flushBuffer();
+                                }
                             }
                         } catch (Throwable t) {
                             logger.trace("{}", r.uuid(), t);

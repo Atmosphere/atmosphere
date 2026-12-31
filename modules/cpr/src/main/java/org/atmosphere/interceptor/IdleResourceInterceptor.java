@@ -101,7 +101,8 @@ public class IdleResourceInterceptor extends AtmosphereInterceptorAdapter {
                     logger.trace("Expiring {} in {}", r.uuid(), System.currentTimeMillis() - l);
                 }
 
-                if (l > 0 && System.currentTimeMillis() - l > maxInactiveTime ) {
+                if (l > 0 && System.currentTimeMillis() - l > maxInactiveTime
+                        && ((AtmosphereResourceImpl) r).takeToEnd()) {
                     try {
                         req.setAttribute(MAX_INACTIVE, (long) -1);
 

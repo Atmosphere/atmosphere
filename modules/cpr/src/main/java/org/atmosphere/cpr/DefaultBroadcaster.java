@@ -1098,56 +1098,59 @@ public class DefaultBroadcaster implements Broadcaster {
                 lostCandidate = cacheOnIOFlushException ? cacheOnIOFlushException : cacheMessageOnIOException(t);
                 // The Request/Response associated with the AtmosphereResource has already been written and commited
                 removeWrittenResource(r);
-                r.removeFromAllBroadcasters();
+                r.leaveAllBroadcasters();
                 event.setCancelled(true);
                 event.setThrowable(t);
                 r.setIsInScope(false);
                 return;
             }
         } finally {
-            if (notifyListeners) {
-                // Long Polling listener will be cleared when the resume() is called.
-                if (willBeResumed) {
-                    // listeners is only filled for an accepted token
-                    if (accepted) {
-                        event.setMessage(token.msg);
-                    }
-                    for (AtmosphereResourceEventListener e : listeners) {
-                        e.onBroadcast(event);
-                    }
-                    // Listener wil be called later
-                } else if (!event.isResumedOnTimeout()) {
-                    r.notifyListeners(event);
-                }
-            }
-
-            if (token.lastBroadcasted()) {
-                notifyBroadcastListener();
-            }
-
-            if (token.future != null) token.future.done();
-
-            if (lostCandidate) {
-                cacheLostMessage(r, token, true);
-            }
-
             try {
-                request.removeAttribute(getID());
-                request.removeAttribute(usingTokenIdForAttribute);
-            } catch (NullPointerException | IllegalStateException ex) {
-                // NPE: resource already recycled.
-                // IllegalStateException: Tomcat's RequestFacade throws this when
-                // the async request was already cancelled/completed before our
-                // write scheduler reaches it (e.g. long LLM response after the
-                // client-side async timeout expired). The write itself is lost
-                // — the broadcaster cache catches it above — so treat the
-                // attribute cleanup as best-effort rather than failing the
-                // write path and producing a noisy stack trace.
-                logger.trace("Request recycled while cleaning broadcast attributes for {}", r.uuid());
-            }
-            token.destroy();
-            if (delivering) {
-                r.delivered();
+                if (notifyListeners) {
+                    // Long Polling listener will be cleared when the resume() is called.
+                    if (willBeResumed) {
+                        // listeners is only filled for an accepted token
+                        if (accepted) {
+                            event.setMessage(token.msg);
+                        }
+                        for (AtmosphereResourceEventListener e : listeners) {
+                            e.onBroadcast(event);
+                        }
+                        // Listener wil be called later
+                    } else if (!event.isResumedOnTimeout()) {
+                        r.notifyListeners(event);
+                    }
+                }
+
+                if (token.lastBroadcasted()) {
+                    notifyBroadcastListener();
+                }
+
+                if (token.future != null) token.future.done();
+
+                if (lostCandidate) {
+                    cacheLostMessage(r, token, true);
+                }
+
+                try {
+                    request.removeAttribute(getID());
+                    request.removeAttribute(usingTokenIdForAttribute);
+                } catch (NullPointerException | IllegalStateException ex) {
+                    // NPE: resource already recycled.
+                    // IllegalStateException: Tomcat's RequestFacade throws this when
+                    // the async request was already cancelled/completed before our
+                    // write scheduler reaches it (e.g. long LLM response after the
+                    // client-side async timeout expired). The write itself is lost
+                    // — the broadcaster cache catches it above — so treat the
+                    // attribute cleanup as best-effort rather than failing the
+                    // write path and producing a noisy stack trace.
+                    logger.trace("Request recycled while cleaning broadcast attributes for {}", r.uuid());
+                }
+                token.destroy();
+            } finally {
+                if (delivering) {
+                    r.delivered();
+                }
             }
         }
     }
@@ -1399,7 +1402,10 @@ public class DefaultBroadcaster implements Broadcaster {
                     logger.trace("Forcing connection close {}", ar.uuid());
                     completeLostWebSocket(r);
                     r.resume();
-                    r.close();
+                    // Still suspended: others write to the poll, the last of them resumes it.
+                    if (!r.endsWithMessage() || !r.isSuspended()) {
+                        r.close();
+                    }
                 } catch (Exception t1) {
                     logger.trace("Was unable to resume a corrupted AtmosphereResource {}", r);
                     logger.trace("Cause", t1);

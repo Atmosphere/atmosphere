@@ -122,6 +122,14 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
     // The broadcasters writing to this poll now, or TAKEN once taken to be answered by something else.
     private final AtomicInteger deliveries = new AtomicInteger();
     private static final int TAKEN = -1;
+    // Added to their number once the poll is to be resumed after them.
+    private static final int ENDING = 1 << 30;
+    // The polls this thread writes to; a handler may broadcast to another one meanwhile.
+    private static final ThreadLocal<Delivery> DELIVERING = new ThreadLocal<>();
+
+    private record Delivery(AtmosphereResourceImpl poll, Delivery outer) {
+    }
+
     // Run each time the last of them ends.
     private volatile Runnable whenDelivered;
 
@@ -198,15 +206,30 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
     /**
      * A broadcaster is about to write to this poll.
      *
-     * @return false when it was taken ({@link #take}): it is as good as resumed.
-     *         Otherwise {@link #delivered()} must follow
+     * @return false when it was taken ({@link #take}) or is about to be resumed: it is
+     *         as good as resumed. Otherwise {@link #delivered()} must follow, on the same thread
      */
     boolean deliver() {
-        return deliveries.getAndUpdate(n -> n == TAKEN ? n : n + 1) != TAKEN;
+        var before = deliveries.getAndUpdate(n -> n < 0 || n >= ENDING ? n : n + 1);
+        if (before < 0 || before >= ENDING) {
+            return false;
+        }
+        DELIVERING.set(new Delivery(this, DELIVERING.get()));
+        return true;
     }
 
     void delivered() {
-        if (deliveries.decrementAndGet() == 0) {
+        var outer = DELIVERING.get().outer();
+        if (outer == null) {
+            DELIVERING.remove();
+        } else {
+            DELIVERING.set(outer);
+        }
+        var left = deliveries.decrementAndGet();
+        if (left == ENDING) {
+            // Someone resumed it while it was written to: nothing is cut short now.
+            end();
+        } else if (left == 0) {
             var next = whenDelivered;
             if (next != null) {
                 next.run();
@@ -216,12 +239,70 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
 
     /**
      * Take {@code poll} to answer and resume it, unless a broadcaster is writing to
-     * it; no broadcaster will from then on.
+     * it; no broadcaster will from then on, and only {@link #resumeTaken} resumes it.
      *
-     * @return whether it was taken; otherwise what {@link #whenDelivered} was given runs later
+     * @return whether it was taken; otherwise what {@link #whenDelivered} was given runs
+     *         later, unless the poll is resumed by then
      */
     protected static boolean take(AtmosphereResourceImpl poll) {
         return poll.deliveries.compareAndSet(0, TAKEN);
+    }
+
+    /** Resume a poll the caller took. */
+    protected static void resumeTaken(AtmosphereResourceImpl poll) {
+        poll.end();
+    }
+
+    /**
+     * Take this long-polling request to end it without an answer, unless it is being
+     * answered: ending it then would cut the answer short.
+     *
+     * @return whether the caller may end it; always for another transport
+     */
+    public boolean takeToEnd() {
+        return !endsWithMessage() || take(this);
+    }
+
+    /**
+     * Write {@code answer} and resume this resource, unless it is a long-polling request
+     * that is being answered already.
+     */
+    public void answerAndResume(Runnable answer) {
+        if (!endsWithMessage()) {
+            answer.run();
+            resume();
+        } else if (take(this)) {
+            try {
+                answer.run();
+            } finally {
+                end();
+            }
+        }
+    }
+
+    /**
+     * Whether the caller resumes this poll now. While others write to it, it is resumed
+     * after the last of them; while it is taken, by who took it.
+     */
+    private boolean mayResume() {
+        if (!endsWithMessage()) {
+            return true;
+        }
+        var before = deliveries.getAndUpdate(n -> n <= 0 ? TAKEN : n | ENDING);
+        if (before <= 0) {
+            return before == 0;
+        }
+        // A handler that resumes what it alone writes to finds it resumed, as it always did.
+        return (before & ~ENDING) == 1 && delivering();
+    }
+
+    private boolean delivering() {
+        for (var d = DELIVERING.get(); d != null; d = d.outer()) {
+            if (d.poll() == this) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Run {@code action} each time no broadcaster writes to {@code poll} any longer. */
@@ -381,7 +462,10 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
             logger.trace("AtmosphereResource {} not suspended {}, cannot resume it.", uuid(), action);
             return this;
         }
+        return mayResume() ? end() : this;
+    }
 
+    private AtmosphereResource end() {
         try {
             if (state.compareAndSet(LifecycleState.SUSPENDED, LifecycleState.RESUMED)) {
                 logger.trace("AtmosphereResource {} is resuming", uuid());
@@ -659,6 +743,7 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
         isSuspendEvent.set(false);
         disconnected.set(false);
         disconnectDispatch.reset();
+        deliveries.set(0);
         listeners.clear();
         broadcasters.clear();
         broadcasterIdIndex.clear();
@@ -870,7 +955,7 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
      * path's broadcaster before it is suspended: one that ends without ever being
      * subscribed must not take off the other connection subscribed under its uuid.
      */
-    private void leaveAllBroadcasters() {
+    void leaveAllBroadcasters() {
         // A WebSocket frame's resource stands for the connection it came through.
         var connection = transport == TRANSPORT.WEBSOCKET ? Utils.websocketResource(this) : this;
         for (Broadcaster b : broadcasters) {
