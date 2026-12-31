@@ -318,6 +318,7 @@ public class DefaultToolRegistry implements ToolRegistry {
                 || name.equals("org.atmosphere.ai.workspace.AgentWorkspace")
                 || name.equals("org.atmosphere.ai.fs.AgentFileSystem")
                 || name.equals("org.atmosphere.ai.plan.AgentPlanStore")
+                || type == ToolCallSite.class
                 || name.equals(SANDBOX_CLASS_NAME);
     }
 

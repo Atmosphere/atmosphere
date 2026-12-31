@@ -34,6 +34,7 @@ import org.atmosphere.ai.governance.TurnAdmission;
 import org.atmosphere.ai.plan.AgentPlanStore;
 import org.atmosphere.ai.plan.FileSystemAgentPlanStore;
 import org.atmosphere.ai.plan.PlanningTools;
+import org.atmosphere.ai.tool.ToolCallSite;
 import org.atmosphere.ai.tool.ToolDefinition;
 import org.atmosphere.ai.tool.ToolFailedException;
 import org.atmosphere.ai.tool.ToolScopes;
@@ -45,10 +46,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -77,7 +81,9 @@ import java.util.function.Supplier;
  *       dispatch — the same policy chain {@link GovernanceFleetInterceptor}
  *       applies to the fleet dispatch edge.</li>
  *   <li><b>Backpressure (Inv #3).</b> Recursion depth and per-request spawn
- *       count are bounded via a {@link ThreadLocal}; beyond the caps the tool
+ *       count are bounded; the count is that of the turn, whichever threads
+ *       its tool calls run on, and a call with no turn (an MCP client's) counts
+ *       alone. Beyond the caps the tool
  *       refuses rather than spawning, and a subagent at max depth is not given
  *       the {@code task} tool, so spawning cannot recurse without bound.</li>
  *   <li><b>Terminal paths (Inv #2).</b> The run is time-bounded; on timeout the
@@ -117,8 +123,24 @@ public final class SpawnSubagentTool {
             + "found or produced. You cannot ask follow-up questions — make reasonable "
             + "assumptions and finish.";
 
-    /** [0] = current nesting depth, [1] = spawns used by this request. Per dispatch thread. */
-    private static final ThreadLocal<int[]> BUDGET = ThreadLocal.withInitial(() -> new int[2]);
+    /** Turns whose spawns are counted at once; past it the one that spawned least recently is forgotten. */
+    private static final int MAX_TURNS = 10_000;
+
+    /** What a spawn may still use: its nesting depth, and the spawns of its request so far. */
+    private record Budget(int depth, AtomicInteger spawns) {
+    }
+
+    /** The budget of the subagent this thread runs; unset outside one. */
+    private static final ThreadLocal<Budget> SUBAGENT = new ThreadLocal<>();
+
+    /** The spawns of each turn, by the id of its session. */
+    private final Map<String, AtomicInteger> spawnsByTurn = Collections.synchronizedMap(
+            new LinkedHashMap<>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, AtomicInteger> eldest) {
+                    return size() > MAX_TURNS;
+                }
+            });
 
     private final List<GovernancePolicy> policies;
     private final Supplier<AgentRuntime> runtime;
@@ -169,6 +191,7 @@ public final class SpawnSubagentTool {
                     + "conversation. For a named specialist that already exists in the fleet, use "
                     + "delegate_task instead.")
     public String task(
+            ToolCallSite site,
             @Param(value = "description",
                     description = "The focused subtask, written as a complete standalone instruction "
                             + "— the subagent cannot ask follow-up questions.") String description,
@@ -186,14 +209,13 @@ public final class SpawnSubagentTool {
                     + "fleet specialist.");
         }
 
-        var budget = BUDGET.get();
-        if (budget[0] >= MAX_DEPTH) {
+        var budget = budget(site);
+        if (budget.depth() >= MAX_DEPTH) {
             throw new ToolFailedException("task refused: maximum subagent nesting depth (" + MAX_DEPTH
                     + ") reached — complete this step inline instead of spawning again.");
         }
-        if (budget[1] >= MAX_SPAWNS_PER_REQUEST) {
-            throw new ToolFailedException("task refused: maximum subagent spawns ("
-                    + MAX_SPAWNS_PER_REQUEST + ") for this request reached.");
+        if (budget.spawns().get() >= MAX_SPAWNS_PER_REQUEST) {
+            throw tooManySpawns();
         }
 
         var denial = governanceDenial(description);
@@ -201,18 +223,38 @@ public final class SpawnSubagentTool {
             throw new ToolFailedException("task denied by policy: " + denial);
         }
 
-        budget[0]++;
-        budget[1]++;
+        if (budget.spawns().incrementAndGet() > MAX_SPAWNS_PER_REQUEST) {
+            // Calls of the turn that run at once took the last ones.
+            throw tooManySpawns();
+        }
         try {
-            return runIsolated(description);
+            return runIsolated(description, new Budget(budget.depth() + 1, budget.spawns()));
         } catch (ToolFailedException e) {
             throw e;
         } catch (RuntimeException e) {
             logger.warn("task subagent failed: {}", e.toString());
             throw new ToolFailedException("task failed: " + e.getMessage(), e);
-        } finally {
-            budget[0]--;
         }
+    }
+
+    /** {@link #task(ToolCallSite, String, String)} for a caller with no turn. */
+    public String task(String description, String subagentType) {
+        return task(null, description, subagentType);
+    }
+
+    private Budget budget(ToolCallSite site) {
+        var subagent = SUBAGENT.get();
+        if (subagent != null) {
+            return subagent;
+        }
+        var turn = site == null || site.session() == null ? null : site.session().sessionId();
+        return new Budget(0, turn == null ? new AtomicInteger()
+                : spawnsByTurn.computeIfAbsent(turn, id -> new AtomicInteger()));
+    }
+
+    private static ToolFailedException tooManySpawns() {
+        return new ToolFailedException("task refused: maximum subagent spawns ("
+                + MAX_SPAWNS_PER_REQUEST + ") for this request reached.");
     }
 
     /**
@@ -255,7 +297,7 @@ public final class SpawnSubagentTool {
         return null;
     }
 
-    private String runIsolated(String description) {
+    private String runIsolated(String description, Budget budget) {
         var conversationId = UUID.randomUUID().toString();
         var agentId = "subagent-" + conversationId.substring(0, 8);
         Path root = null;
@@ -287,16 +329,11 @@ public final class SpawnSubagentTool {
                     tools, null, null, List.of(), Map.of(), List.of(),
                     null, null, List.of());
 
-            // The subagent runs on a fresh virtual thread, so the recursion
-            // budget (a ThreadLocal) must be seeded from this thread's
-            // accumulated depth/count — otherwise a nested task() call would
-            // see a fresh [0,0] and the depth bound would never trip.
-            var seed = BUDGET.get().clone();
+            // The subagent runs on a fresh virtual thread: it is handed the
+            // budget, or a nested task() call would start from depth 0.
             var handleRef = new AtomicReference<ExecutionHandle>();
             var worker = Thread.ofVirtual().name(agentId).start(() -> {
-                var workerBudget = BUDGET.get();
-                workerBudget[0] = seed[0];
-                workerBudget[1] = seed[1];
+                SUBAGENT.set(budget);
                 try {
                     handleRef.set(runtime.get().executeWithHandle(context, session));
                 } catch (Throwable t) {

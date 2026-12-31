@@ -171,6 +171,40 @@ class SpawnSubagentToolTest {
                 "the deepest spawn must be refused by the depth bound: " + deepestResult.get());
     }
 
+    @Test
+    void theSpawnLimitIsThatOfATurnWhicheverThreadItsCallsRunOn(@TempDir Path root) throws Exception {
+        var runtime = new FakeRuntime((ctx, session) -> session.complete("done"));
+        var registry = new org.atmosphere.ai.tool.DefaultToolRegistry();
+        registry.register(new SpawnSubagentTool(List.of(), () -> runtime, root, Duration.ofSeconds(5)));
+        var task = registry.getTool("task").orElseThrow();
+        assertEquals(List.of("description", "subagent_type"),
+                task.parameters().stream().map(org.atmosphere.ai.tool.ToolParameter::name).toList());
+
+        // One thread for all of them, as a pooled one is: each turn has its own count.
+        var turn = new org.atmosphere.ai.CollectingSession("turn-1");
+        for (int i = 0; i < SpawnSubagentTool.MAX_SPAWNS_PER_REQUEST; i++) {
+            assertEquals("done", spawn(task, turn));
+        }
+        assertTrue(spawn(task, turn).contains("for this request reached"));
+        assertEquals("done", spawn(task, new org.atmosphere.ai.CollectingSession("turn-2")));
+
+        // Another thread is still in the same turn.
+        var elsewhere = new AtomicReference<String>();
+        Thread.ofPlatform().start(() -> elsewhere.set(spawn(task, turn))).join();
+        assertTrue(elsewhere.get().contains("for this request reached"), elsewhere.get());
+
+        // With no turn, as over MCP, each call is a request of its own.
+        for (int i = 0; i <= SpawnSubagentTool.MAX_SPAWNS_PER_REQUEST; i++) {
+            assertEquals("done", org.atmosphere.ai.tool.ToolExecutionHelper.executeOutsideTurn(
+                    task, java.util.Map.of("description", "look it up")));
+        }
+    }
+
+    private static String spawn(org.atmosphere.ai.tool.ToolDefinition task, StreamingSession turn) {
+        return org.atmosphere.ai.tool.ToolExecutionHelper.executeWithApproval("task", task,
+                java.util.Map.of("description", "look it up"), turn, null, null, java.util.Map.of());
+    }
+
     /** The text the model reads for a spawn that failed; fails the test when it succeeds. */
     private static String failure(org.junit.jupiter.api.function.Executable call) {
         return org.junit.jupiter.api.Assertions.assertThrows(
