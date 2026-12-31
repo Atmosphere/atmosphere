@@ -17,6 +17,8 @@ package org.atmosphere.wasync.transport;
 
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
+import io.grpc.Metadata;
+import io.grpc.stub.MetadataUtils;
 import io.grpc.stub.StreamObserver;
 import org.atmosphere.grpc.proto.AtmosphereMessage;
 import org.atmosphere.grpc.proto.AtmosphereServiceGrpc;
@@ -30,9 +32,12 @@ import org.atmosphere.wasync.Socket;
 
 import java.net.URI;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.regex.Pattern;
 
 /**
  * {@link org.atmosphere.wasync.Transport} implementation using gRPC bidirectional streaming.
@@ -41,6 +46,14 @@ import java.util.concurrent.locks.ReentrantLock;
  * bidirectional stream for subscribe/unsubscribe and message exchange.</p>
  */
 public class GrpcTransport extends AbstractTransport {
+
+    private static final Set<String> SECURE = Set.of("https", "wss", "grpcs");
+
+    /** Headers gRPC sets itself, and those of an HTTP/1.1 connection, which HTTP/2 refuses. */
+    private static final Set<String> RESERVED = Set.of("content-type", "content-length", "te", "user-agent", "host",
+            "connection", "transfer-encoding", "upgrade", "keep-alive", "proxy-connection");
+    private static final Pattern NAME = Pattern.compile("[0-9a-z_.-]+");
+    private static final Pattern VALUE = Pattern.compile("[\\x20-\\x7e]*");
 
     private volatile ManagedChannel channel;
     private volatile StreamObserver<AtmosphereMessage> requestObserver;
@@ -68,12 +81,18 @@ public class GrpcTransport extends AbstractTransport {
         var port = uri.getPort() > 0 ? uri.getPort() : 443;
         this.topic = uri.getPath() != null ? uri.getPath() : "/";
 
-        ManagedChannel ch = ManagedChannelBuilder.forAddress(host, port)
-                .usePlaintext()
-                .build();
+        var builder = ManagedChannelBuilder.forAddress(host, port);
+        // The headers of the request, a token among them, go over this connection.
+        if (uri.getScheme() != null && SECURE.contains(uri.getScheme().toLowerCase(Locale.ROOT))) {
+            builder.useTransportSecurity();
+        } else {
+            builder.usePlaintext();
+        }
+        ManagedChannel ch = builder.build();
 
         try {
-            var stub = AtmosphereServiceGrpc.newStub(ch);
+            var stub = AtmosphereServiceGrpc.newStub(ch)
+                    .withInterceptors(MetadataUtils.newAttachHeadersInterceptor(metadata(request)));
 
             var future = new CompletableFuture<Void>();
 
@@ -142,6 +161,28 @@ public class GrpcTransport extends AbstractTransport {
             ch.shutdownNow();
             throw e;
         }
+    }
+
+    /** The headers of the request, such as its token, as the metadata of the call. */
+    private Metadata metadata(Request request) {
+        var metadata = new Metadata();
+        request.headers().forEach((name, values) -> {
+            var key = name.toLowerCase(Locale.ROOT);
+            // Binary metadata has another format.
+            if (key.endsWith(Metadata.BINARY_HEADER_SUFFIX) || key.startsWith("grpc-") || RESERVED.contains(key)
+                    || !NAME.matcher(key).matches()) {
+                logger.debug("Header {} is not sent over gRPC", name);
+                return;
+            }
+            for (var value : values) {
+                if (value == null || !VALUE.matcher(value).matches()) {
+                    logger.warn("A value of header {} cannot be sent over gRPC", name);
+                } else {
+                    metadata.put(Metadata.Key.of(key, Metadata.ASCII_STRING_MARSHALLER), value);
+                }
+            }
+        });
+        return metadata;
     }
 
     /**

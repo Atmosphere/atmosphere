@@ -58,6 +58,9 @@ All keys under the `quarkus.atmosphere.grpc.*` prefix:
 
 The Spring Boot starter ships the same toggles under `atmosphere.grpc.*`.
 
+The application's `AuthInterceptor` applies to gRPC calls: see
+[Authentication](../grpc/README.md#authentication).
+
 ## Quickstart
 
 `application.properties`:

@@ -36,7 +36,6 @@ Already on 4.0? Go to
   declared as a Spring bean does, rather than for each.
 - **Two policies with the same name** count as one for `PolicyAdmissionGate` and the
   admin routes, as they do for the endpoints: the first applies.
-
 - **`AuthInterceptor` without a `TokenValidator` rejects every request**, with an
   error in the log. It let every request through. Set
   `org.atmosphere.auth.tokenValidator`, pass a validator to its constructor, or
@@ -46,6 +45,20 @@ Already on 4.0? Go to
   allowing it.
 - **A typing notice needs the right to `BROADCAST`** from your `RoomAuthorizer`, and
   a leave from a client that is not in the room is ignored.
+- **gRPC clients send a token when the application authenticates.** The
+  `AuthInterceptor` of an application now decides on its gRPC calls too: send the
+  token in the `X-Atmosphere-Auth` metadata, or as `Authorization: Bearer`. A call
+  without a valid one fails with `UNAUTHENTICATED`. If your gRPC server
+  authenticates its calls in another way, build it with `authenticate(false)`.
+  Without an `AuthInterceptor` calls are served as before; a gRPC server that has
+  no `ServerInterceptor` either logs a warning when it starts, unless it is built
+  with `authenticate(false)`.
+- **A gRPC server of your own** adds `service.definition()` rather than the
+  `AtmosphereGrpcService` itself, or creates it with
+  `new AtmosphereGrpcService(processor, false)` to authenticate the calls itself.
+- **wAsync sends the headers of a request over gRPC**, as call metadata, and uses
+  TLS for an `https`, `wss` or `grpcs` address. It ignored the headers before, and
+  never used TLS: use `http` for a gRPC server that has none.
 
 ### To 4.0.85, from 4.0.84
 

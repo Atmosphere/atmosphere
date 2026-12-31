@@ -41,6 +41,7 @@ public class GrpcChannel {
     private final String uuid;
     private volatile AtmosphereResource resource;
     private volatile GrpcHandler handler;
+    private volatile GrpcAuthentication.Caller caller;
     private volatile long lastWrite;
 
     public GrpcChannel(StreamObserver<AtmosphereMessage> responseObserver, String uuid) {
@@ -64,6 +65,15 @@ public class GrpcChannel {
     public GrpcChannel handler(GrpcHandler handler) {
         this.handler = handler;
         return this;
+    }
+
+    /** Who opened this channel; {@code null} when the application does not authenticate its gRPC calls. */
+    GrpcAuthentication.Caller caller() {
+        return caller;
+    }
+
+    void caller(GrpcAuthentication.Caller caller) {
+        this.caller = caller;
     }
 
     public String uuid() {

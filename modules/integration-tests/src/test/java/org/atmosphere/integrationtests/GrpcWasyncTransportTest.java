@@ -15,10 +15,12 @@
  */
 package org.atmosphere.integrationtests;
 
+import org.atmosphere.auth.TokenValidator;
 import org.atmosphere.cpr.AtmosphereFramework;
 import org.atmosphere.grpc.AtmosphereGrpcServer;
 import org.atmosphere.grpc.GrpcChannel;
 import org.atmosphere.grpc.GrpcHandlerAdapter;
+import org.atmosphere.interceptor.AuthInterceptor;
 import org.atmosphere.wasync.Client;
 import org.atmosphere.wasync.Event;
 import org.atmosphere.wasync.Request;
@@ -252,5 +254,52 @@ public class GrpcWasyncTransportTest {
             Thread.sleep(20);
         }
         assertEquals(Socket.STATUS.CLOSE, socket.status());
+    }
+
+    /** The headers of a wAsync request, its token among them, reach the server. */
+    @Timeout(value = 20_000, unit = TimeUnit.MILLISECONDS)
+    @Test
+    public void testWasyncGrpcSendsItsToken() throws Exception {
+        var secured = new AtmosphereFramework();
+        secured.addInitParameter("org.atmosphere.cpr.Broadcaster.scanClassPath", "false");
+        secured.init();
+        secured.interceptor(new AuthInterceptor(token -> "token-alice".equals(token)
+                ? new TokenValidator.Valid("alice") : new TokenValidator.Invalid()));
+        try (var server = AtmosphereGrpcServer.builder().framework(secured).port(0).build()) {
+            server.start();
+            assertTrue(opens(server.port(), "token-alice"), "a valid token is accepted");
+            assertFalse(opens(server.port(), "token-nobody"), "an invalid token is refused");
+            assertFalse(opens(server.port(), null), "a request without a token is refused");
+        } finally {
+            secured.destroy();
+        }
+    }
+
+    private static boolean opens(int port, String token) throws Exception {
+        var client = Client.newClient();
+        var builder = client.newRequestBuilder().uri("http://localhost:" + port + "/secured")
+                .transport(Request.TRANSPORT.GRPC);
+        if (token != null) {
+            builder.header("X-Atmosphere-Auth", token);
+        }
+        var opened = new CountDownLatch(1);
+        var ended = new CountDownLatch(1);
+        var socket = client.create(client.newOptionsBuilder().reconnect(false).build());
+        socket.on(Event.OPEN, (org.atmosphere.wasync.Function<String>) s -> {
+            opened.countDown();
+            ended.countDown();
+        });
+        socket.on(Event.ERROR, (org.atmosphere.wasync.Function<Throwable>) t -> ended.countDown());
+        try {
+            socket.open(builder.build(), 5, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            ended.countDown();
+        }
+        try {
+            assertTrue(ended.await(8, TimeUnit.SECONDS), "the call is answered");
+            return opened.getCount() == 0;
+        } finally {
+            socket.close();
+        }
     }
 }

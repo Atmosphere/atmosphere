@@ -15,6 +15,8 @@
  */
 package org.atmosphere.grpc;
 
+import io.grpc.ServerInterceptors;
+import io.grpc.ServerServiceDefinition;
 import io.grpc.stub.StreamObserver;
 import org.atmosphere.cpr.InternalChannels;
 import org.atmosphere.grpc.proto.AtmosphereMessage;
@@ -38,18 +40,80 @@ public class AtmosphereGrpcService extends AtmosphereServiceGrpc.AtmosphereServi
     private static final Logger logger = LoggerFactory.getLogger(AtmosphereGrpcService.class);
 
     private final GrpcProcessor processor;
+    private final boolean authenticate;
 
+    /**
+     * A service hosted by another server than {@link AtmosphereGrpcServer} refuses
+     * every call of an application that has an
+     * {@link org.atmosphere.interceptor.AuthInterceptor}: use {@link #definition} there.
+     */
     public AtmosphereGrpcService(GrpcProcessor processor) {
+        this(processor, true);
+    }
+
+    /**
+     * @param processor    handles the calls
+     * @param authenticate whether the application's {@link org.atmosphere.interceptor.AuthInterceptor},
+     *                     when it has one, decides on the calls; {@code false} only for a server
+     *                     that authenticates them in another way
+     * @since 4.0.86
+     */
+    public AtmosphereGrpcService(GrpcProcessor processor, boolean authenticate) {
         this.processor = processor;
+        this.authenticate = authenticate;
+    }
+
+    /**
+     * This service with the application's {@link org.atmosphere.interceptor.AuthInterceptor}
+     * applied to its calls, to add to a gRPC server.
+     *
+     * @return what to give {@link io.grpc.ServerBuilder#addService(ServerServiceDefinition)}
+     * @since 4.0.86
+     */
+    public ServerServiceDefinition definition() {
+        return authenticate
+                ? ServerInterceptors.intercept(this, processor.authentication())
+                : bindService();
     }
 
     @Override
     public StreamObserver<AtmosphereMessage> stream(StreamObserver<AtmosphereMessage> responseObserver) {
+        if (unauthenticated(responseObserver)) {
+            return new StreamObserver<>() {
+                @Override
+                public void onNext(AtmosphereMessage message) {
+                    // The call has already failed.
+                }
+
+                @Override
+                public void onError(Throwable t) {
+                    logger.trace("Refused gRPC stream ended", t);
+                }
+
+                @Override
+                public void onCompleted() {
+                    // The call has already failed.
+                }
+            };
+        }
         var channel = processor.open(responseObserver);
 
         return new StreamObserver<>() {
+            /** Closed here rather than by the client, whose own end of the stream may still follow. */
+            private boolean closed;
+
             @Override
             public void onNext(AtmosphereMessage message) {
+                if (closed) {
+                    return;
+                }
+                if (authenticate && channel.caller() == null && processor.authentication().required()) {
+                    // Opened before the application installed its AuthInterceptor.
+                    logger.debug("Channel {} was opened without credentials; it is closed", channel.uuid());
+                    closed = true;
+                    processor.close(channel);
+                    return;
+                }
                 try {
                     processor.onMessage(channel, message);
                 } catch (Exception e) {
@@ -62,6 +126,9 @@ public class AtmosphereGrpcService extends AtmosphereServiceGrpc.AtmosphereServi
 
             @Override
             public void onError(Throwable t) {
+                if (closed) {
+                    return;
+                }
                 logger.error("gRPC stream error on channel {}", channel.uuid(), t);
                 if (channel.handler() != null) {
                     channel.handler().onError(channel, t);
@@ -71,6 +138,9 @@ public class AtmosphereGrpcService extends AtmosphereServiceGrpc.AtmosphereServi
 
             @Override
             public void onCompleted() {
+                if (closed) {
+                    return;
+                }
                 processor.close(channel);
             }
         };
@@ -78,7 +148,7 @@ public class AtmosphereGrpcService extends AtmosphereServiceGrpc.AtmosphereServi
 
     @Override
     public void subscribe(AtmosphereMessage request, StreamObserver<AtmosphereMessage> responseObserver) {
-        if (refused(request, responseObserver)) {
+        if (unauthenticated(responseObserver) || refused(request, responseObserver)) {
             return;
         }
         var channel = processor.open(responseObserver);
@@ -104,13 +174,14 @@ public class AtmosphereGrpcService extends AtmosphereServiceGrpc.AtmosphereServi
 
     @Override
     public void send(AtmosphereMessage request, StreamObserver<AtmosphereMessage> responseObserver) {
-        if (refused(request, responseObserver)) {
+        if (unauthenticated(responseObserver) || refused(request, responseObserver)) {
             return;
         }
         var trackingId = request.getTrackingId();
         var channel = processor.getChannel(trackingId);
 
-        if (channel == null) {
+        // The client names the channel it sends on: another caller's is not told from one that does not exist.
+        if (channel == null || !sameCaller(channel)) {
             responseObserver.onError(io.grpc.Status.NOT_FOUND
                     .withDescription("No channel found for tracking_id: " + trackingId)
                     .asRuntimeException());
@@ -135,6 +206,21 @@ public class AtmosphereGrpcService extends AtmosphereServiceGrpc.AtmosphereServi
             responseObserver.onError(io.grpc.Status.INTERNAL
                     .withDescription(e.getMessage()).asRuntimeException());
         }
+    }
+
+    private static boolean sameCaller(GrpcChannel channel) {
+        var caller = GrpcAuthentication.caller();
+        return channel.caller() == null ? caller == null : channel.caller().is(caller);
+    }
+
+    /** Fails a call that reached this service without going through the application's authentication. */
+    private boolean unauthenticated(StreamObserver<AtmosphereMessage> responseObserver) {
+        if (!authenticate || GrpcAuthentication.caller() != null || !processor.authentication().required()) {
+            return false;
+        }
+        responseObserver.onError(io.grpc.Status.UNAUTHENTICATED
+                .withDescription("Authentication required").asRuntimeException());
+        return true;
     }
 
     /** Fails a call whose topic names a channel the framework keeps for itself. */

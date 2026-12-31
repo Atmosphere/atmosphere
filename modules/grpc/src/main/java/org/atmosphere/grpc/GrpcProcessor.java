@@ -24,6 +24,7 @@ import org.atmosphere.cpr.AtmosphereResource.TRANSPORT;
 import org.atmosphere.cpr.AtmosphereResourceImpl;
 import org.atmosphere.cpr.AtmosphereResponseImpl;
 import org.atmosphere.cpr.Broadcaster;
+import org.atmosphere.cpr.FrameworkConfig;
 import org.atmosphere.cpr.HeaderConfig;
 import org.atmosphere.cpr.InternalChannels;
 import org.atmosphere.grpc.proto.AtmosphereMessage;
@@ -49,10 +50,12 @@ public class GrpcProcessor {
 
     private final AtmosphereFramework framework;
     private final GrpcHandler handler;
+    private final GrpcAuthentication authentication;
     private final Map<String, GrpcChannel> channels = new ConcurrentHashMap<>();
 
     public GrpcProcessor(AtmosphereFramework framework, GrpcHandler handler) {
         this.framework = framework;
+        this.authentication = new GrpcAuthentication(framework);
         this.handler = handler;
     }
 
@@ -60,10 +63,22 @@ public class GrpcProcessor {
         var config = framework.getAtmosphereConfig();
         var uuid = config.uuidProvider().generateUuid();
 
+        var caller = GrpcAuthentication.caller();
         var channel = new GrpcChannel(responseObserver, uuid);
         channel.handler(handler);
+        channel.caller(caller);
 
+        // Any thread that handles the connection may set attributes of its request.
+        Map<String, Object> attributes = new ConcurrentHashMap<>();
+        if (caller != null) {
+            attributes.put(FrameworkConfig.AUTH_PRINCIPAL, caller.identity().principal());
+            attributes.put(FrameworkConfig.AUTH_VALIDATOR, caller.validator());
+            if (caller.identity().claims() != null) {
+                attributes.put(FrameworkConfig.AUTH_CLAIMS, caller.identity().claims());
+            }
+        }
         var request = new AtmosphereRequestImpl.Builder()
+                .attributes(attributes)
                 .headers(Map.of(
                         HeaderConfig.X_ATMOSPHERE_TRANSPORT, HeaderConfig.GRPC_TRANSPORT,
                         HeaderConfig.X_ATMOSPHERE_TRACKING_ID, uuid))
@@ -137,6 +152,10 @@ public class GrpcProcessor {
         handler.onClose(channel);
         channel.close();
         logger.debug("gRPC channel closed: {}", uuid);
+    }
+
+    GrpcAuthentication authentication() {
+        return authentication;
     }
 
     public GrpcChannel getChannel(String uuid) {

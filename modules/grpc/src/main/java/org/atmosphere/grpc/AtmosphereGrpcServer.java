@@ -37,14 +37,23 @@ public class AtmosphereGrpcServer implements AutoCloseable {
 
     private final Server server;
     private final GrpcProcessor processor;
+    private final boolean warnIfOpen;
 
-    private AtmosphereGrpcServer(Server server, GrpcProcessor processor) {
+    private AtmosphereGrpcServer(Server server, GrpcProcessor processor, boolean warnIfOpen) {
+        this.warnIfOpen = warnIfOpen;
         this.server = server;
         this.processor = processor;
     }
 
     public void start() throws IOException {
         server.start();
+        // Looked up on every start: an application that stops before its first call has no interceptor left.
+        var authenticated = processor.authentication().required();
+        if (warnIfOpen && !authenticated) {
+            logger.warn("The gRPC server on port {} does not authenticate its clients: any of them may subscribe and "
+                    + "publish to the application's broadcasters. Install an AuthInterceptor with a TokenValidator, "
+                    + "or add a ServerInterceptor.", server.getPort());
+        }
         logger.info("Atmosphere gRPC server started on port {}", server.getPort());
     }
 
@@ -89,6 +98,7 @@ public class AtmosphereGrpcServer implements AutoCloseable {
         private int port = 9090;
         private GrpcHandler handler = new GrpcHandlerAdapter();
         private boolean enableReflection = true;
+        private boolean authenticate = true;
         private final List<ServerInterceptor> interceptors = new ArrayList<>();
 
         public Builder framework(AtmosphereFramework framework) {
@@ -116,6 +126,21 @@ public class AtmosphereGrpcServer implements AutoCloseable {
             return this;
         }
 
+        /**
+         * Whether the application's {@link org.atmosphere.interceptor.AuthInterceptor}, when
+         * it has one, decides on gRPC calls too. {@code true} by default. Turn it off only
+         * for a server whose {@link #interceptor(ServerInterceptor) interceptors}
+         * authenticate the calls in another way, such as with client certificates.
+         *
+         * @param authenticate {@code false} to leave authentication to the interceptors of this server
+         * @return this builder
+         * @since 4.0.86
+         */
+        public Builder authenticate(boolean authenticate) {
+            this.authenticate = authenticate;
+            return this;
+        }
+
         @SuppressWarnings("deprecation")
         public AtmosphereGrpcServer build() throws IOException {
             if (framework == null) {
@@ -127,10 +152,10 @@ public class AtmosphereGrpcServer implements AutoCloseable {
             }
 
             var processor = new GrpcProcessor(framework, handler);
-            var service = new AtmosphereGrpcService(processor);
+            var service = new AtmosphereGrpcService(processor, authenticate);
 
             var serverBuilder = ServerBuilder.forPort(port)
-                    .addService(service);
+                    .addService(service.definition());
 
             if (enableReflection) {
                 serverBuilder.addService(ProtoReflectionService.newInstance());
@@ -141,7 +166,7 @@ public class AtmosphereGrpcServer implements AutoCloseable {
             }
 
             var server = serverBuilder.build();
-            return new AtmosphereGrpcServer(server, processor);
+            return new AtmosphereGrpcServer(server, processor, authenticate && interceptors.isEmpty());
         }
     }
 }

@@ -36,6 +36,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 /**
  * Authentication interceptor that validates tokens on every inbound request.
@@ -248,6 +249,44 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
             logger.debug("Token refresh failure", e);
             return Optional.empty();
         }
+    }
+
+    /**
+     * What this interceptor says of a token that reaches the application by another
+     * way than an Atmosphere request, such as a gRPC call: the same validator and
+     * refresher decide, and the outcome is counted with the others.
+     *
+     * @param token     the token, {@code null} when there is none
+     * @param refreshed told the token that replaces an expired one, when it is accepted
+     * @return {@link TokenValidator.Valid}, whose principal is never {@code null}, or why it is refused
+     * @since 4.0.86
+     */
+    public TokenValidator.Result authenticate(String token, Consumer<String> refreshed) {
+        TokenValidator.Result result = new TokenValidator.Invalid("No authentication token provided");
+        if (validator != null && token != null && !token.isBlank()) {
+            result = TokenValidator.resultOf(validator, token);
+            if (result instanceof TokenValidator.Expired && refresher != null) {
+                var newToken = refresh(token);
+                if (newToken.isPresent()
+                        && TokenValidator.resultOf(validator, newToken.get()) instanceof TokenValidator.Valid valid) {
+                    totalRefreshed.incrementAndGet();
+                    refreshed.accept(newToken.get());
+                    return valid;
+                }
+            }
+        }
+        if (!(result instanceof TokenValidator.Valid)) {
+            totalRejected.incrementAndGet();
+        }
+        return result;
+    }
+
+    /**
+     * @return the validator that decides on tokens; {@code null} when none is configured
+     * @since 4.0.86
+     */
+    public TokenValidator tokenValidator() {
+        return validator;
     }
 
     /**
