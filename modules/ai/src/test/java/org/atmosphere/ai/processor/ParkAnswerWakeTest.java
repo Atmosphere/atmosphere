@@ -267,7 +267,9 @@ class ParkAnswerWakeTest {
         var streaming = node.deploy(ParkTestSupport.ParkingEndpoint.class, ParkTestSupport.PARAMETERS, runtime,
                 memory, Map.of(org.atmosphere.ai.human.HumanDesk.class,
                         org.atmosphere.ai.human.HumanDesk.of(node.config())), 30_000L);
-        var alice = node.connection("alice");
+        // Admitted as on a deployed endpoint: the woken run adds to the conversation of an id
+        // that is in use only when its owner holds it, and the answer puts the run back under it.
+        var alice = node.opened(streaming, "alice", java.util.UUID.randomUUID().toString());
         assertTrue(streaming.dispatchPrompt(alice, "order 4"));
         var id = ParkTestSupport.questionShownTo(node, alice);
         var runId = parkedRun(alice);
