@@ -18,12 +18,14 @@ package org.atmosphere.room;
 import org.atmosphere.cpr.Action;
 import org.atmosphere.cpr.ApplicationConfig;
 import org.atmosphere.cpr.AtmosphereConfig;
+import org.atmosphere.cpr.AtmosphereHandler;
 import org.atmosphere.cpr.AtmosphereInterceptorAdapter;
 import org.atmosphere.cpr.AtmosphereRequest;
 import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.AtmosphereResourceEvent;
 import org.atmosphere.cpr.AtmosphereResourceEventListenerAdapter;
 import org.atmosphere.cpr.AtmosphereResourceImpl;
+import org.atmosphere.handler.AnnotatedProxy;
 import org.atmosphere.interceptor.InvokationOrder;
 import org.atmosphere.room.auth.RoomAuth;
 import org.atmosphere.room.auth.RoomAuthorizer;
@@ -88,7 +90,8 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
     static final int DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
 
     private RoomManager roomManager;
-    private RoomAuthorizer authorizer;
+    private AtmosphereConfig config;
+    private volatile RoomAuthorizer authorizer;
     private int maxBodyBytes = DEFAULT_MAX_BODY_BYTES;
 
     /**
@@ -110,8 +113,8 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
         this.roomManager = RoomManager.getOrCreate(config.framework());
         this.maxBodyBytes = maxBodyBytes(config);
 
-        // Scan for @RoomAuth on registered AtmosphereHandler classes
-        scanAuthorizer(config);
+        this.config = config;
+        this.authorizer = scanAuthorizer(config);
 
         logger.info("RoomProtocolInterceptor configured");
     }
@@ -177,12 +180,11 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
     }
 
     private void handleJoin(AtmosphereResource r, RoomProtocolMessage.Join join) {
-        var room = roomManager.room(join.room());
-
         if (!authorize(r, join.room(), RoomAction.JOIN)) {
             sendError(r, join.room(), "Unauthorized");
             return;
         }
+        var room = roomManager.room(join.room());
 
         var member = join.memberId() != null
                 ? new RoomMember(join.memberId(), join.metadata())
@@ -246,6 +248,11 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
     }
 
     private void handleLeave(AtmosphereResource r, RoomProtocolMessage.Leave leave) {
+        // A member may always leave. Nobody else has anything to leave, or to tell the room.
+        if (!roomManager.exists(leave.room()) || !isMember(r, leave.room())) {
+            logger.debug("{} is not in room '{}', nothing to leave", r.uuid(), leave.room());
+            return;
+        }
         var room = roomManager.room(leave.room());
 
         // Look up member info before leaving (for presence broadcast)
@@ -267,13 +274,19 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
         logger.debug("Handled LEAVE for {} in room '{}'", r.uuid(), leave.room());
     }
 
-    private void handleBroadcast(AtmosphereResource r, RoomProtocolMessage.Broadcast broadcast) {
-        var room = roomManager.room(broadcast.room());
+    /** By connection id: a long-polling client leaves with another request than the one it joined on. */
+    private boolean isMember(AtmosphereResource r, String roomName) {
+        var room = roomManager.room(roomName);
+        return dropAnnouncers.containsKey(membershipKey(r, roomName)) || room.memberOf(r).isPresent()
+                || room.members().stream().anyMatch(member -> member.uuid().equals(r.uuid()));
+    }
 
+    private void handleBroadcast(AtmosphereResource r, RoomProtocolMessage.Broadcast broadcast) {
         if (!authorize(r, broadcast.room(), RoomAction.BROADCAST)) {
             sendError(r, broadcast.room(), "Unauthorized");
             return;
         }
+        var room = roomManager.room(broadcast.room());
 
         // Look up sender's member ID for the "from" field
         var fromId = room.memberOf(r).map(RoomMember::id).orElse(null);
@@ -288,12 +301,11 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
     }
 
     private void handleDirect(AtmosphereResource r, RoomProtocolMessage.Direct direct) {
-        var room = roomManager.room(direct.room());
-
         if (!authorize(r, direct.room(), RoomAction.SEND_TO)) {
             sendError(r, direct.room(), "Unauthorized");
             return;
         }
+        var room = roomManager.room(direct.room());
 
         // Resolve member ID to resource UUID
         var targetUuid = resolveTargetUuid(room, direct.targetId());
@@ -311,6 +323,10 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
     }
 
     private void handleTyping(AtmosphereResource r, RoomProtocolMessage.Typing typing) {
+        if (!authorize(r, typing.room(), RoomAction.BROADCAST)) {
+            sendError(r, typing.room(), "Unauthorized");
+            return;
+        }
         var room = roomManager.room(typing.room());
         var memberId = room.memberOf(r).map(RoomMember::id).orElse(null);
         var encoded = RoomProtocolCodec.encodeTyping(typing.room(), memberId, typing.typing());
@@ -402,12 +418,18 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
     }
 
     private boolean authorize(AtmosphereResource r, String roomName, RoomAction action) {
-        if (authorizer == null) {
-            return true;
+        var decider = authorizer;
+        if (decider == null) {
+            // A handler may be registered after this interceptor was configured.
+            decider = scanAuthorizer(config);
+            if (decider == null) {
+                return true;
+            }
+            authorizer = decider;
         }
         try {
-            return authorizer.authorize(r, roomName, action);
-        } catch (Exception e) {
+            return decider.authorize(r, roomName, action);
+        } catch (Exception | LinkageError e) {
             logger.warn("Authorization error for {} in room '{}': {}",
                     r.uuid(), roomName, e.getMessage());
             return false;
@@ -548,22 +570,46 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
         return DEFAULT_MAX_BODY_BYTES;
     }
 
-    private void scanAuthorizer(AtmosphereConfig config) {
-        for (var entry : config.handlers().entrySet()) {
-            var handlerClass = entry.getValue().atmosphereHandler().getClass();
-            var auth = handlerClass.getAnnotation(RoomAuth.class);
+    /**
+     * The authorizer the application declares; {@code null} when it declares none.
+     * One that cannot be created refuses everything: the application asked for its
+     * rooms to be protected.
+     */
+    private static RoomAuthorizer scanAuthorizer(AtmosphereConfig config) {
+        for (var wrapper : config.handlers().values()) {
+            var auth = roomAuth(wrapper.atmosphereHandler());
             if (auth != null) {
                 try {
-                    this.authorizer = config.framework()
-                            .newClassInstance(RoomAuthorizer.class, auth.authorizer());
-                    logger.info("Using RoomAuthorizer: {}", auth.authorizer().getName());
-                } catch (Exception e) {
-                    logger.error("Failed to instantiate RoomAuthorizer: {}",
+                    var authorizer = config.framework().newClassInstance(RoomAuthorizer.class, auth.authorizer());
+                    if (authorizer != null) {
+                        logger.info("Using RoomAuthorizer: {}", auth.authorizer().getName());
+                        return authorizer;
+                    }
+                    logger.error("RoomAuthorizer {} was not created: every room operation is refused",
+                            auth.authorizer().getName());
+                } catch (Exception | LinkageError e) {
+                    logger.error("Failed to instantiate RoomAuthorizer {}: every room operation is refused",
                             auth.authorizer().getName(), e);
                 }
-                break;
+                return (resource, room, action) -> false;
             }
         }
+        return null;
+    }
+
+    /**
+     * Read from the application's own class: a {@code @ManagedService} is registered
+     * through a proxy, and a container may subclass either.
+     */
+    private static RoomAuth roomAuth(AtmosphereHandler handler) {
+        var target = handler instanceof AnnotatedProxy proxy && proxy.target() != null ? proxy.target() : handler;
+        for (Class<?> c = target.getClass(); c != null; c = c.getSuperclass()) {
+            var auth = c.getAnnotation(RoomAuth.class);
+            if (auth != null) {
+                return auth;
+            }
+        }
+        return null;
     }
 
     @Override

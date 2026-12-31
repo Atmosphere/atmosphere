@@ -38,9 +38,8 @@ and pinned by their tests:
 - **`@Singleton` and `@PathParam` do not mix.** `ManagedServiceInterceptor.mapAnnotatedService`
   skips per-request instantiation for a singleton, so a shared `@PathParam` field becomes
   whatever the last request wrote.
-- **`@RoomAuth` only resolves on the registered handler class.** On a `@ManagedService` or
-  `@RoomService` POJO the registered handler is a `ManagedAtmosphereHandler` wrapper, so the
-  annotation is silently ignored and no authorizer is installed.
+- **One `@RoomAuth` authorizer decides for the whole application.** The first handler that declares
+  one is used, for every room.
 
 ### AI / LLM Streaming
 

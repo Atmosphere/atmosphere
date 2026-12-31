@@ -268,14 +268,20 @@ public class AuthInterceptorTest {
     }
 
     @Test
-    public void testNoValidatorContinues() {
-        interceptor = new AuthInterceptor();
-        // configure() not called or no validator set
-
-        var resource = mockResource("client-no-validator", "some-token", null);
-        var action = interceptor.inspect(resource);
-
-        assertEquals(Action.CONTINUE, action);
+    public void withoutAValidatorEveryRequestIsRejected() {
+        for (var disconnectOnFailure : new boolean[]{true, false}) {
+            interceptor = new AuthInterceptor();
+            var config = mock(AtmosphereConfig.class);
+            when(config.getInitParameter(anyString(), anyString())).thenAnswer(i -> i.getArgument(1));
+            when(config.getInitParameter(ApplicationConfig.AUTH_DISCONNECT_ON_FAILURE, true)).thenReturn(disconnectOnFailure);
+            interceptor.configure(config);
+            for (var token : new String[]{"some-token", null}) {
+                var resource = mockResource("client-no-validator", token, null);
+                assertEquals(disconnectOnFailure ? Action.CANCELLED : Action.SKIP_ATMOSPHEREHANDLER,
+                        interceptor.inspect(resource));
+                verify(resource.getResponse()).setStatus(401);
+            }
+        }
     }
 
     @Test

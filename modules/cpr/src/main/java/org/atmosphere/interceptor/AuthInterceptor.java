@@ -84,7 +84,8 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
     /**
      * Create an AuthInterceptor configured via init-params.
      * The {@link TokenValidator} will be loaded from the
-     * {@code org.atmosphere.auth.tokenValidator} init-param.
+     * {@code org.atmosphere.auth.tokenValidator} init-param. Without one,
+     * every request is rejected.
      */
     public AuthInterceptor() {
     }
@@ -94,12 +95,12 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
         if (validator == null) {
             var validatorClass = config.getInitParameter(ApplicationConfig.AUTH_TOKEN_VALIDATOR);
             if (validatorClass == null || validatorClass.isBlank()) {
-                logger.warn("AuthInterceptor configured without a TokenValidator. " +
-                        "Set {} init-param or use the programmatic constructor.",
+                logger.error("AuthInterceptor has no TokenValidator: every request is rejected. " +
+                        "Set the {} init-param, use the programmatic constructor, or remove the interceptor.",
                         ApplicationConfig.AUTH_TOKEN_VALIDATOR);
-                return;
+            } else {
+                validator = instantiate(validatorClass, TokenValidator.class);
             }
-            validator = instantiate(validatorClass, TokenValidator.class);
         }
 
         if (refresher == null) {
@@ -126,10 +127,6 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
     public Action inspect(AtmosphereResource r) {
         super.inspect(r);
 
-        if (validator == null) {
-            return Action.CONTINUE;
-        }
-
         // Skip auth for post-upgrade WebSocket messages — the connection
         // was already authenticated on the initial handshake. The mark is read from
         // that handshake: another connection may be authenticated under the same uuid.
@@ -150,6 +147,9 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
     }
 
     private Action authenticate(AtmosphereResource r) {
+        if (validator == null) {
+            return reject(r, "No TokenValidator configured");
+        }
         var token = extractToken(r);
         if (token == null || token.isBlank()) {
             return reject(r, "No authentication token provided");

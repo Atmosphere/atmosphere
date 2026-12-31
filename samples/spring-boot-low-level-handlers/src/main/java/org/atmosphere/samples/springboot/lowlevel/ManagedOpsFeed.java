@@ -35,8 +35,8 @@ import org.slf4j.LoggerFactory;
  * what {@code @ManagedService} sugars: verb routing, suspend/resume bookkeeping, and
  * encoder/decoder plumbing.</p>
  *
- * <p>What you give up by moving up a layer is visible in the sibling: {@code @RoomAuth}
- * cannot work here, because this class is not the registered handler.</p>
+ * <p>{@code @RoomAuth} is on the sibling only: an application has one authorizer, whichever
+ * handler declares it.</p>
  */
 @Singleton
 @ManagedService(path = "/atmosphere/managed/ops")

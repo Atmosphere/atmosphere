@@ -37,6 +37,16 @@ Already on 4.0? Go to
 - **Two policies with the same name** count as one for `PolicyAdmissionGate` and the
   admin routes, as they do for the endpoints: the first applies.
 
+- **`AuthInterceptor` without a `TokenValidator` rejects every request**, with an
+  error in the log. It let every request through. Set
+  `org.atmosphere.auth.tokenValidator`, pass a validator to its constructor, or
+  remove the interceptor.
+- **`@RoomAuth` applies on a `@ManagedService`**, where it was ignored, and an
+  authorizer that cannot be created refuses every room operation instead of
+  allowing it.
+- **A typing notice needs the right to `BROADCAST`** from your `RoomAuthorizer`, and
+  a leave from a client that is not in the room is ignored.
+
 ### To 4.0.85, from 4.0.84
 
 - **A request whose token cannot be read is rejected.** With `AuthInterceptor`,

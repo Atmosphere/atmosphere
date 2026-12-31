@@ -77,6 +77,16 @@ class AuthInterceptorConnectionTest {
     }
 
     @Test
+    void withoutAValidatorNobodyConnects() throws Exception {
+        server = new TrackingIdTestServer(new AuthInterceptor());
+        for (var transport : List.of(HeaderConfig.LONG_POLLING_TRANSPORT, HeaderConfig.SSE_TRANSPORT)) {
+            assertEquals(401, server.http("GET", transport, ALICE));
+        }
+        assertTrue(server.open(PATH, ALICE).closed);
+        assertEquals(List.of(), server.handled);
+    }
+
+    @Test
     void aRejectedHttpRequestThatIsNotDisconnectedIsNotSuspended() throws Exception {
         start(false);
         var alice = server.open(PATH, ALICE);

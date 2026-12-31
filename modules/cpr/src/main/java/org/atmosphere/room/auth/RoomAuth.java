@@ -22,8 +22,11 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * Annotation for {@link org.atmosphere.cpr.AtmosphereHandler} classes to
- * declare authorization requirements for room operations.
+ * Annotation for {@link org.atmosphere.cpr.AtmosphereHandler} and
+ * {@link org.atmosphere.config.service.ManagedService} classes to declare
+ * authorization requirements for room operations. One authorizer decides for
+ * all the rooms of the application; if it cannot be created, every operation
+ * is refused.
  *
  * <pre>{@code
  * @RoomAuth(authorizer = MyAuthorizer.class)

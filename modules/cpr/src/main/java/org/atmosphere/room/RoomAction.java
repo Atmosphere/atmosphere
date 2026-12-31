@@ -23,7 +23,9 @@ package org.atmosphere.room;
  */
 public enum RoomAction {
     JOIN,
+    /** Not asked for a client's own leave: a member may always leave. */
     LEAVE,
+    /** Sending to the whole room, a typing notice included. */
     BROADCAST,
     SEND_TO
 }

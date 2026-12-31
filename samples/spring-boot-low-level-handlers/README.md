@@ -24,28 +24,22 @@ sugars — and what you lose by moving up.
 | Suspend / resume | you call `resource.suspend()` | `@Ready`, `@Resume` |
 | Encoders / decoders | you read the body yourself | `@Message(encoders=…, decoders=…)` |
 | Is the registered handler | **yes — your class** | no, a `ManagedAtmosphereHandler` wrapper |
-| `@RoomAuth` works | **yes** | **no, silently** |
+| `@RoomAuth` works | yes | yes, read through the wrapper |
 
-## Why `@RoomAuth` is on the raw handler and cannot move
+## Where `@RoomAuth` goes
 
-`RoomProtocolInterceptor.scanAuthorizer` reads `@RoomAuth` off the class of the
-**registered** handler. For a `@ManagedService` or `@RoomService` POJO the registered handler
-is a `ManagedAtmosphereHandler` wrapper, so an annotation on your class is never seen and **no
-authorizer is installed** — with no error. That is worse than having none, because the
-annotation reads as protection that is not there.
+`RoomProtocolInterceptor` reads `@RoomAuth` from the application's own class, whether it is the
+registered handler (`@AtmosphereHandlerService`) or behind the `ManagedAtmosphereHandler` wrapper of
+a `@ManagedService`. An authorizer that cannot be created refuses every room operation.
 
-It resolves only when your class *is* the registered handler, which is what
-`@AtmosphereHandlerService` produces. `RawVsManagedParityTest` asserts both halves: that the
-raw handler carries it, and that the managed twin deliberately does not.
-
-**Caveat:** `scanAuthorizer` stops at the first match, so exactly one `RoomAuthorizer` is
-installed framework-wide no matter how many handlers declare one.
+**Caveat:** the first match is used, so exactly one `RoomAuthorizer` is installed framework-wide no
+matter how many handlers declare one. That is why only the raw feed of this sample declares it.
 
 `OncallRoomAuthorizer` **fails closed**: an absent or unknown identity may read, never
 publish. Flipping that to fail open fails the test that names it.
 
 **`@RoomAuth` guards Room Protocol frames only.** `RoomProtocolInterceptor` asks the
-authorizer about join, broadcast and send-to frames, and consumes them. A plain HTTP `POST`
+authorizer about join, broadcast, typing and send-to frames, and consumes them. A plain HTTP `POST`
 to the raw feed is not a Room Protocol frame, so `OpsFeedHandler` asks the same authorizer
 itself before broadcasting: without an on-call `X-Ops-User` the publish is refused with `403`
 and nobody receives it (`OpsFeedHandlerAuthTest`).

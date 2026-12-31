@@ -56,20 +56,16 @@ class RawVsManagedParityTest {
     }
 
     @Test
-    void roomAuthSitsOnTheRawHandlerBecauseThatIsTheOnlyPlaceItResolves() {
+    void theRawHandlerDeclaresTheAuthorizer() {
         RoomAuth auth = OpsFeedHandler.class.getAnnotation(RoomAuth.class);
-        assertNotNull(auth, "@RoomAuth belongs on the registered handler class");
+        assertNotNull(auth);
         assertEquals(OncallRoomAuthorizer.class, auth.authorizer());
     }
 
     @Test
-    void roomAuthIsAbsentFromTheManagedTwinOnPurpose() {
-        // RoomProtocolInterceptor.scanAuthorizer reads @RoomAuth off the REGISTERED handler.
-        // For a @ManagedService POJO that is a ManagedAtmosphereHandler wrapper, so the
-        // annotation would be silently ignored — worse than absent, because it reads as
-        // protection that is not there.
-        assertFalse(ManagedOpsFeed.class.isAnnotationPresent(RoomAuth.class),
-                "@RoomAuth on a @ManagedService POJO installs no authorizer and silently reads as security");
+    void onlyOneOfTheTwinsDeclaresAnAuthorizer() {
+        // The application has one RoomAuthorizer, from the first handler that declares it.
+        assertFalse(ManagedOpsFeed.class.isAnnotationPresent(RoomAuth.class));
     }
 
     @Test

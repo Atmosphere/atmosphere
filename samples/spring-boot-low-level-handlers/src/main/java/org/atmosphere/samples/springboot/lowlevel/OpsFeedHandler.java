@@ -33,17 +33,10 @@ import org.slf4j.LoggerFactory;
  * no annotated POJO and no proxy in front of it. Compare with {@link ManagedOpsFeed}, which
  * answers the same verbs through {@code @ManagedService}.
  *
- * <p><strong>Why {@code @RoomAuth} lives here and cannot live on the managed twin.</strong>
- * {@code RoomProtocolInterceptor.scanAuthorizer} reads {@code @RoomAuth} off the class of the
- * <em>registered</em> handler. For a {@code @ManagedService} or {@code @RoomService} POJO the
- * registered handler is a {@code ManagedAtmosphereHandler} wrapper, so an annotation on the
- * user class is never seen and no authorizer is installed — silently. It resolves only when
- * the user class is itself the handler, which is exactly what
- * {@code @AtmosphereHandlerService} produces.</p>
- *
- * <p><strong>Caveat worth knowing:</strong> {@code scanAuthorizer} stops at the first match,
- * so exactly one {@link org.atmosphere.room.auth.RoomAuthorizer} is installed framework-wide
- * no matter how many handlers declare one.</p>
+ * <p><strong>One authorizer for the application.</strong> {@code RoomProtocolInterceptor} uses the
+ * first {@code @RoomAuth} it finds, on a raw handler or on a {@code @ManagedService}, so exactly
+ * one {@link org.atmosphere.room.auth.RoomAuthorizer} is installed framework-wide. This handler
+ * declares it; the managed twin does not.</p>
  *
  * <p><strong>{@code @RoomAuth} guards Room Protocol frames only.</strong>
  * {@code RoomProtocolInterceptor} asks the authorizer about join, broadcast and send-to
