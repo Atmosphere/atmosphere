@@ -21,6 +21,7 @@ import type {
   RoomMember,
   PresenceEvent,
   Subscription,
+  SubscriptionHandlers,
   AtmosphereRequest,
 } from '../../src/types';
 import { Atmosphere } from '../../src/core/atmosphere';
@@ -99,13 +100,122 @@ describe('AtmosphereRooms', () => {
       const sent = JSON.parse(mock.mockSub.pushed[0]) as RoomMessage;
       expect(sent.type).toBe('join');
       expect(sent.room).toBe('lobby');
-      expect(sent.member).toEqual(member);
+      expect(sent).toEqual({ type: 'join', room: 'lobby', memberId: 'user-1', metadata: { name: 'Alice' } });
     });
 
     it('should return a RoomHandle', async () => {
       const handle = await rooms.join('lobby', member);
       expect(handle.name).toBe('lobby');
       expect(handle.members.has('user-1')).toBe(true);
+    });
+  });
+
+  describe('join over a transport that POSTs', () => {
+    let handlers: SubscriptionHandlers;
+    let sub: ReturnType<typeof createMockSubscription> & { uuid: string };
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    function connectOver(request: Partial<AtmosphereRequest>) {
+      sub = Object.assign(createMockSubscription(), { uuid: '0' });
+      return new AtmosphereRooms({
+        subscribe: vi.fn(async (_req: AtmosphereRequest, given: SubscriptionHandlers) => {
+          handlers = given;
+          return sub;
+        }),
+      } as unknown as Atmosphere, { url: '/room', enableProtocol: true, ...request });
+    }
+
+    it.each(['sse', 'streaming'] as const)('%s joins once the server gave the tracking id', async (transport) => {
+      const joining = connectOver({ transport }).join('lobby', member);
+      await settle();
+      expect(sub.pushed).toEqual([]);
+
+      sub.uuid = 'abc';
+      handlers.open!({} as never);
+      await joining;
+      expect(sub.pushed).toHaveLength(1);
+    });
+
+    it('does not take the padding a server writes first for the tracking id', async () => {
+      const joining = connectOver({ transport: 'streaming' }).join('lobby', member);
+      await settle();
+      handlers.message!({ responseBody: ' '.repeat(2048) } as never);
+      await settle();
+      expect(sub.pushed).toEqual([]);
+
+      sub.uuid = 'abc';
+      handlers.open!({} as never);
+      await joining;
+      expect(sub.pushed).toHaveLength(1);
+    });
+
+    it('fails, and closes the connection, when the rooms are left before it is there', async () => {
+      const over = connectOver({ transport: 'websocket' });
+      const refused = expect(over.join('lobby', member)).rejects.toThrow('left');
+      await over.leaveAll();
+      await refused;
+      expect(sub.close).toHaveBeenCalledOnce();
+      expect(sub.pushed).toEqual([]);
+    });
+
+    it('sends every join made meanwhile, on one connection', async () => {
+      const over = connectOver({ transport: 'sse' });
+      const joining = Promise.all([over.join('lobby', member), over.join('chat', member)]);
+      await settle();
+      expect(sub.pushed).toEqual([]);
+
+      sub.uuid = 'abc';
+      handlers.open!({} as never);
+      await joining;
+      expect(sub.pushed.map((sent) => (JSON.parse(sent) as RoomMessage).room)).toEqual(['lobby', 'chat']);
+    });
+
+    it('waits after a fallback from WebSocket', async () => {
+      const over = connectOver({ transport: 'websocket', fallbackTransport: 'sse' });
+      const subscribe = over['atmosphere'].subscribe as ReturnType<typeof vi.fn>;
+      const original = subscribe.getMockImplementation()!;
+      subscribe.mockImplementation(async (req: AtmosphereRequest, given: SubscriptionHandlers) => {
+        given.transportFailure!('refused', req);
+        return original(req, given);
+      });
+      const joining = over.join('lobby', member);
+      await settle();
+      expect(sub.pushed).toEqual([]);
+      sub.uuid = 'abc';
+      handlers.open!({} as never);
+      await joining;
+      expect(sub.pushed).toHaveLength(1);
+    });
+
+    it('does not wait over a WebSocket, whose frames need no id', async () => {
+      await connectOver({ transport: 'websocket' }).join('lobby', member);
+      expect(sub.pushed).toHaveLength(1);
+    });
+
+    it('fails, and can be tried again, when the connection fails first', async () => {
+      const over = connectOver({ transport: 'sse' });
+      const joining = over.join('lobby', member);
+      const refused = expect(joining).rejects.toThrow('gone');
+      await settle();
+      handlers.error!(Object.assign(new Error('gone'), { willRetry: false }) as never);
+      await refused;
+      expect(sub.close).toHaveBeenCalledOnce();
+
+      const again = over.join('lobby', member);
+      await settle();
+      sub.uuid = 'abc';
+      handlers.open!({} as never);
+      await again;
+      expect(sub.pushed).toHaveLength(1);
+    });
+
+    it('fails when the rooms are left first', async () => {
+      const over = connectOver({ transport: 'sse' });
+      const refused = expect(over.join('lobby', member)).rejects.toThrow('left');
+      await settle();
+      await over.leaveAll();
+      await refused;
+      expect(sub.pushed).toEqual([]);
     });
   });
 
@@ -132,7 +242,7 @@ describe('AtmosphereRooms', () => {
       handle.sendTo('user-2', 'whisper');
       const sent = JSON.parse(mock.mockSub.pushed[1]) as RoomMessage;
       expect(sent.type).toBe('direct');
-      expect(sent.target).toBe('user-2');
+      expect(sent).toMatchObject({ targetId: 'user-2' });
       expect(sent.data).toBe('whisper');
     });
   });
@@ -144,7 +254,6 @@ describe('AtmosphereRooms', () => {
       const sent = JSON.parse(mock.mockSub.pushed[1]) as RoomMessage;
       expect(sent.type).toBe('leave');
       expect(sent.room).toBe('lobby');
-      expect(sent.member).toEqual(member);
     });
 
     it('should remove self from members', async () => {
@@ -315,6 +424,37 @@ describe('AtmosphereRooms', () => {
           data: 'ignored',
         } as RoomMessage),
       );
+    });
+  });
+
+  // As RoomProtocolCodec writes them.
+  describe("the server's messages", () => {
+    it('tells who is in the room, comes, talks and leaves', async () => {
+      const seen: unknown[] = [];
+      const handle = await rooms.join('lobby', member, {
+        joined: (_room, members) => seen.push(['joined', members.map((m) => m.id)]),
+        join: (event) => seen.push(['join', event.member]),
+        leave: (event) => seen.push(['leave', event.member.id]),
+        message: (data, sender) => seen.push(['message', data, sender]),
+        error: (error) => seen.push(['error', error.message]),
+      });
+      const bob = { id: 'bob', info: { name: 'Bob' } };
+      for (const sent of [
+        { type: 'join_ack', room: 'lobby', members: [{ id: 'user-1', metadata: {} }, { id: 'zoe', metadata: {} }] },
+        { type: 'presence', room: 'lobby', action: 'join', memberId: 'bob', metadata: { name: 'Bob' } },
+        { type: 'message', room: 'lobby', id: 1, from: 'bob', data: 'hi' },
+        { type: 'presence', room: 'lobby', action: 'leave', memberId: 'bob', metadata: {} },
+        { type: 'error', room: 'lobby', data: 'Unauthorized' },
+      ]) mock.triggerMessage(JSON.stringify(sent));
+
+      expect(seen).toEqual([
+        ['joined', ['user-1', 'zoe']],
+        ['join', bob],
+        ['message', 'hi', bob],
+        ['leave', 'bob'],
+        ['error', 'Unauthorized'],
+      ]);
+      expect([...handle.members.keys()]).toEqual(['user-1', 'zoe']);
     });
   });
 

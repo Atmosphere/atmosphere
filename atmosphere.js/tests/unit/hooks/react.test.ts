@@ -306,7 +306,7 @@ describe('React: useRoom (integration via AtmosphereRooms)', () => {
     expect(msgs[1].type).toBe('broadcast');
     expect(msgs[1].data).toBe('hello');
     expect(msgs[2].type).toBe('direct');
-    expect(msgs[2].target).toBe('user-2');
+    expect(msgs[2].targetId).toBe('user-2');
   });
 
   it('should cleanup on leaveAll', async () => {

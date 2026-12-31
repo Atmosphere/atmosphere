@@ -23,6 +23,7 @@ import type {
   RoomHandle,
   PresenceEvent,
   TypingEvent,
+  TransportType,
 } from '../types';
 import { Atmosphere } from '../core/atmosphere';
 import { logger } from '../utils/logger';
@@ -32,8 +33,7 @@ import { logger } from '../utils/logger';
  * joining/leaving rooms with presence tracking.
  *
  * Works with the server-side `org.atmosphere.room.RoomManager` and
- * `RoomInterceptor`. Messages are JSON-encoded {@link RoomMessage}
- * envelopes that the server parses.
+ * `RoomProtocolInterceptor`, whose JSON messages it sends and reads.
  *
  * ```typescript
  * const rooms = new AtmosphereRooms(atmosphere, {
@@ -59,6 +59,12 @@ export class AtmosphereRooms {
   private baseRequest: AtmosphereRequest;
   private subscription: Subscription | null = null;
   private rooms = new Map<string, ManagedRoom>();
+  /** The first join's connection, shared by the joins made before it is open. */
+  private connecting: Promise<void> | null = null;
+  /** How many times all the rooms were left. */
+  private left = 0;
+  /** Ends the wait of {@link connecting} for the tracking id. */
+  private settle: ((failure: string | null) => void) | null = null;
 
   constructor(atmosphere: Atmosphere, baseRequest: AtmosphereRequest) {
     this.atmosphere = atmosphere;
@@ -77,8 +83,10 @@ export class AtmosphereRooms {
     handlers: RoomHandlers<T> = {},
   ): Promise<RoomHandle> {
     // Ensure connection exists
-    if (!this.subscription) {
-      await this.connect();
+    if (!this.subscription || this.connecting) {
+      this.connecting ??= this.connect().finally(() => { this.connecting = null; });
+      await this.connecting;
+      if (!this.subscription) throw new Error('Cannot join a room: the rooms were left');
     }
 
     // Create managed room
@@ -86,7 +94,12 @@ export class AtmosphereRooms {
     this.rooms.set(roomName, room);
 
     // Send join command
-    this.send({ type: 'join', room: roomName, member });
+    this.subscription!.push(JSON.stringify({
+      type: 'join',
+      room: roomName,
+      memberId: member.id,
+      metadata: member.info,
+    }));
 
     logger.info(`Joined room '${roomName}' as ${member.id}`);
     return room;
@@ -111,9 +124,12 @@ export class AtmosphereRooms {
       room.leave();
     }
     this.rooms.clear();
+    this.left++;
     if (this.subscription) {
-      await this.subscription.close();
+      const subscription = this.subscription;
       this.subscription = null;
+      this.settle?.('the rooms were left');
+      await subscription.close();
     }
   }
 
@@ -132,20 +148,70 @@ export class AtmosphereRooms {
   }
 
   private async connect(): Promise<void> {
-    this.subscription = await this.atmosphere.subscribe(this.baseRequest, {
+    let transport: TransportType | undefined = this.baseRequest.transport;
+    let settled = false;
+    const left = this.left;
+    const identified = new Promise<string | null>((resolve) => {
+      this.settle = (failure) => {
+        settled = true;
+        resolve(failure);
+      };
+    });
+    const settle = this.settle!;
+    let opened: Subscription | undefined;
+    // Not on any message: a server may write padding before it says who the client is.
+    const identify = () => {
+      if (opened && opened.uuid !== '0') settle(null);
+    };
+
+    const subscription = await this.atmosphere.subscribe(this.baseRequest, {
+      open: identify,
       message: (response) => {
+        identify();
         this.handleMessage(response.responseBody as unknown as string);
       },
+      close: () => {
+        if (!this.baseRequest.reconnect) settle('The connection closed');
+      },
       error: (error) => {
+        if (!settled && !error.willRetry) settle(error.message);
         for (const room of this.rooms.values()) {
           room.handlers.error?.(error);
         }
       },
+      transportFailure: () => {
+        transport = this.baseRequest.fallbackTransport;
+      },
+      failureToReconnect: () => settle('The connection could not be re-established'),
     });
+    opened = subscription;
+    if (this.left !== left) {
+      await subscription.close();
+      throw new Error('Cannot join a room: the rooms were left');
+    }
+    this.subscription = subscription;
+
+    // Everything but a WebSocket sends with a POST of its own, which the server
+    // matches to the connection by tracking id. subscribe() can resolve before
+    // the server gave one: a join sent then would name no connection.
+    if (transport !== 'websocket' && transport !== 'webtransport' && subscription.uuid === '0') {
+      if (this.baseRequest.enableProtocol) {
+        const failure = await identified;
+        if (failure !== null) {
+          if (this.subscription === subscription) {
+            this.subscription = null;
+            await subscription.close();
+          }
+          throw new Error(`Cannot join a room: ${failure}`);
+        }
+      } else if (transport) {
+        logger.warn(`Rooms over ${transport} need enableProtocol: true, the server cannot tell who joins`);
+      }
+    }
   }
 
   private handleMessage(raw: string): void {
-    let msg: RoomMessage;
+    let msg: ServerMessage;
     try {
       msg = typeof raw === 'string' ? JSON.parse(raw) : raw;
     } catch {
@@ -161,12 +227,29 @@ export class AtmosphereRooms {
 
     room.handleIncoming(msg);
   }
+}
 
-  private send(msg: RoomMessage): void {
-    if (this.subscription) {
-      this.subscription.push(JSON.stringify(msg));
-    }
-  }
+/**
+ * What the server's `RoomProtocolCodec` writes. The {@link RoomMessage} shapes,
+ * which an application may broadcast itself, are read too.
+ */
+interface ServerMessage extends Omit<RoomMessage, 'type'> {
+  readonly type: RoomMessage['type'] | 'join_ack' | 'message' | 'error';
+  readonly members?: ServerMember[];
+  readonly action?: 'join' | 'leave';
+  readonly memberId?: string;
+  readonly metadata?: Record<string, unknown>;
+  readonly from?: string;
+  readonly typing?: boolean;
+}
+
+interface ServerMember {
+  readonly id: string;
+  readonly metadata?: Record<string, unknown>;
+}
+
+function toMember(id: string, metadata?: Record<string, unknown>): RoomMember {
+  return metadata && Object.keys(metadata).length > 0 ? { id, info: metadata } : { id };
 }
 
 /**
@@ -201,19 +284,17 @@ class ManagedRoom implements RoomHandle {
 
   broadcast(data: unknown): void {
     if (this._left) throw new Error(`Already left room '${this.name}'`);
-    const msg: RoomMessage = { type: 'broadcast', room: this.name, data };
-    this.subscription.push(JSON.stringify(msg));
+    this.subscription.push(JSON.stringify({ type: 'broadcast', room: this.name, data }));
   }
 
   sendTo(memberId: string, data: unknown): void {
     if (this._left) throw new Error(`Already left room '${this.name}'`);
-    const msg: RoomMessage = {
+    this.subscription.push(JSON.stringify({
       type: 'direct',
       room: this.name,
+      targetId: memberId,
       data,
-      target: memberId,
-    };
-    this.subscription.push(JSON.stringify(msg));
+    }));
   }
 
   setTyping(typing: boolean): void {
@@ -228,12 +309,7 @@ class ManagedRoom implements RoomHandle {
   leave(): void {
     if (this._left) return;
     this._left = true;
-    const msg: RoomMessage = {
-      type: 'leave',
-      room: this.name,
-      member: this.localMember,
-    };
-    this.subscription.push(JSON.stringify(msg));
+    this.subscription.push(JSON.stringify({ type: 'leave', room: this.name }));
     this._members.delete(this.localMember.id);
     logger.info(`Left room '${this.name}'`);
   }
@@ -241,39 +317,54 @@ class ManagedRoom implements RoomHandle {
   /**
    * Handle an incoming room protocol message.
    */
-  handleIncoming(msg: RoomMessage): void {
+  handleIncoming(msg: ServerMessage): void {
     switch (msg.type) {
       case 'presence': {
-        if (!msg.member) break;
+        // A member that joined without an id has none to tell.
+        const member = msg.member ?? (msg.memberId ? toMember(msg.memberId, msg.metadata) : null);
+        if (!member) break;
         const event: PresenceEvent = {
-          type: msg.data === 'leave' ? 'leave' : 'join',
+          type: (msg.action ?? msg.data) === 'leave' ? 'leave' : 'join',
           room: this.name,
-          member: msg.member,
+          member,
           timestamp: Date.now(),
         };
         if (event.type === 'join') {
-          this._members.set(msg.member.id, msg.member);
+          this._members.set(member.id, member);
           this.handlers.join?.(event);
         } else {
-          this._members.delete(msg.member.id);
+          this._members.delete(member.id);
           this.handlers.leave?.(event);
         }
         break;
       }
+      case 'message':
       case 'broadcast':
       case 'direct': {
-        const sender: RoomMember = msg.member ?? { id: 'unknown' };
+        const sender: RoomMember = msg.member
+          ?? (msg.from ? this._members.get(msg.from) ?? { id: msg.from } : { id: 'unknown' });
         this.handlers.message?.(msg.data, sender);
         break;
       }
       case 'typing': {
         const typingEvent: TypingEvent = {
           room: this.name,
-          memberId: (msg as unknown as { memberId?: string }).memberId ?? null,
-          typing: (msg as unknown as { typing?: boolean }).typing ?? true,
+          memberId: msg.memberId ?? null,
+          typing: msg.typing ?? true,
           timestamp: Date.now(),
         };
         this.handlers.typing?.(typingEvent);
+        break;
+      }
+      case 'join_ack': {
+        for (const m of msg.members ?? []) {
+          this._members.set(m.id, toMember(m.id, m.metadata));
+        }
+        this.handlers.joined?.(this.name, Array.from(this._members.values()));
+        break;
+      }
+      case 'error': {
+        this.handlers.error?.(new Error(String(msg.data)));
         break;
       }
       case 'join': {

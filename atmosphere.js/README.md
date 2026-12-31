@@ -1117,6 +1117,9 @@ const rooms = new AtmosphereRooms(atmosphere, {
   transport: 'websocket',
 });
 
+// Over 'sse', 'streaming' or 'long-polling' (also as fallbackTransport), add
+// enableProtocol: true and trackMessageLength: true.
+
 // Join a room
 const lobby = await rooms.join('lobby', { id: 'user-1' }, {
   joined: (roomName, memberList) => {
