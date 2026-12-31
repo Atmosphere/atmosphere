@@ -30,6 +30,7 @@ import java.io.StringWriter;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 
 import static org.atmosphere.cpr.ApplicationConfig.PROPERTY_USE_STREAM;
 
@@ -95,7 +96,7 @@ final class ResponseWriter {
      * {@link #writeThrough} installed is in effect on.
      */
     private boolean forced() {
-        if (forceAsyncIOWriter) {
+        if (forceAsyncIOWriter && !insideWriter()) {
             return true;
         }
         for (var w = THREAD_WRITERS.get(); w != null; w = w.outer()) {
@@ -127,6 +128,77 @@ final class ResponseWriter {
             } else {
                 THREAD_WRITERS.remove();
             }
+        }
+    }
+
+    /** A response whose {@link AsyncIOWriter} the current thread is in, over an outer one, if any. */
+    private record InWriter(ResponseWriter owner, InWriter outer) {
+    }
+
+    private static final ThreadLocal<InWriter> IN_WRITER = new ThreadLocal<>();
+
+    /**
+     * Whether the calling thread is in a call to the {@link AsyncIOWriter}, which
+     * writes to this response in turn: that write goes to the native response, or
+     * it would never end. Only for that thread: another one that wrote meanwhile
+     * would skip the interceptors.
+     */
+    private boolean insideWriter() {
+        for (var w = IN_WRITER.get(); w != null; w = w.outer()) {
+            if (w.owner() == this) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void enterWriter() {
+        IN_WRITER.set(new InWriter(this, IN_WRITER.get()));
+    }
+
+    private static void leaveWriter(InWriter outer) {
+        if (outer != null) {
+            IN_WRITER.set(outer);
+        } else {
+            IN_WRITER.remove();
+        }
+    }
+
+    // -- One frame at a time --
+
+    /**
+     * Held while one frame is written to the native response: what the
+     * interceptors put before it, its payload and what they put after it.
+     * A connection in several broadcasters is written to by a thread of each, and
+     * by its heartbeat, while a container's response takes one thread at a time.
+     * No handler, listener or broadcaster runs with it held, only the
+     * {@link AsyncIOInterceptor}s that make the frame: holding it any longer lets a
+     * handler that waits for another broadcast wait for a thread that waits for it.
+     */
+    private final ReentrantLock frame = new ReentrantLock();
+    // The first write of the frame that failed. Guarded by frame.
+    private Exception failure;
+
+    /** @return whether {@link #endFrame} must be called */
+    private boolean startFrame() {
+        // A WebSocket and a WebTransport session order their own frames, and a
+        // writer of this thread alone collects them.
+        if (writer() instanceof KeepOpenStreamAware || writer() != asyncIOWriter) {
+            return false;
+        }
+        frame.lock();
+        return true;
+    }
+
+    private void endFrame(AtmosphereResponseImpl response) {
+        Exception failed = null;
+        if (frame.getHoldCount() == 1) {
+            failed = failure;
+            failure = null;
+        }
+        frame.unlock();
+        if (failed != null) {
+            handleException(response, failed);
         }
     }
 
@@ -250,11 +322,14 @@ final class ResponseWriter {
         if (forced() || !delegateToNativeResponse) {
             response.setStatus(sc);
 
-            // Prevent StackOverflow — temporarily clear field; restored after write
-            boolean b = forceAsyncIOWriter;
-            forceAsyncIOWriter = false; // read by asyncIOWriter.writeError()
-            writer().writeError(response, sc, msg);
-            forceAsyncIOWriter = b;
+            // Prevent StackOverflow
+            var outer = IN_WRITER.get();
+            enterWriter();
+            try {
+                writer().writeError(response, sc, msg);
+            } finally {
+                leaveWriter(outer);
+            }
         } else {
             if (!nativeResponse.isCommitted()) {
                 nativeResponse.sendError(sc, msg);
@@ -267,11 +342,14 @@ final class ResponseWriter {
     void sendErrorNoMessage(AtmosphereResponseImpl response, HttpServletResponse nativeResponse, int sc) throws IOException {
         if (forced() || !delegateToNativeResponse) {
             response.setStatus(sc);
-            // Prevent StackOverflow — temporarily clear field; restored after write
-            boolean b = forceAsyncIOWriter;
-            forceAsyncIOWriter = false; // read by asyncIOWriter.writeError()
-            writer().writeError(response, sc, "");
-            forceAsyncIOWriter = b;
+            // Prevent StackOverflow
+            var outer = IN_WRITER.get();
+            enterWriter();
+            try {
+                writer().writeError(response, sc, "");
+            } finally {
+                leaveWriter(outer);
+            }
         } else {
             if (!nativeResponse.isCommitted()) {
                 nativeResponse.sendError(sc);
@@ -283,11 +361,14 @@ final class ResponseWriter {
 
     void sendRedirect(AtmosphereResponseImpl response, HttpServletResponse nativeResponse, String location) throws IOException {
         if (forced() || !delegateToNativeResponse) {
-            // Prevent StackOverflow — temporarily clear field; restored after write
-            boolean b = forceAsyncIOWriter;
-            forceAsyncIOWriter = false; // read by asyncIOWriter.redirect()
-            writer().redirect(response, location);
-            forceAsyncIOWriter = b;
+            // Prevent StackOverflow
+            var outer = IN_WRITER.get();
+            enterWriter();
+            try {
+                writer().redirect(response, location);
+            } finally {
+                leaveWriter(outer);
+            }
         } else {
             nativeResponse.sendRedirect(location);
         }
@@ -328,6 +409,7 @@ final class ResponseWriter {
         // Sanitized above via HtmlEncoder.encode() in sanitizeForOutput() —
         // CodeQL doesn't recognize the custom sanitizer (security/code-scanning#43).
         String sanitized = sanitizeForOutput(data);
+        var framed = startFrame();
         try {
             if (isUsingStream(response)) {
                 try {
@@ -343,6 +425,10 @@ final class ResponseWriter {
         } catch (Exception ex) {
             handleException(response, ex);
             throw new RuntimeException("I/O write failure", ex);
+        } finally {
+            if (framed) {
+                endFrame(response);
+            }
         }
     }
 
@@ -357,6 +443,7 @@ final class ResponseWriter {
             writeUsingOriginalResponse = false;
         }
 
+        var framed = startFrame();
         try {
             if (isUsingStream(response)) {
                 try {
@@ -372,6 +459,10 @@ final class ResponseWriter {
         } catch (Exception ex) {
             handleException(response, ex);
             throw new RuntimeException("I/O write failure", ex);
+        } finally {
+            if (framed) {
+                endFrame(response);
+            }
         }
     }
 
@@ -386,6 +477,7 @@ final class ResponseWriter {
             writeUsingOriginalResponse = false;
         }
 
+        var framed = startFrame();
         try {
             if (isUsingStream(response)) {
                 try {
@@ -401,6 +493,27 @@ final class ResponseWriter {
         } catch (Exception ex) {
             handleException(response, ex);
             throw new RuntimeException("I/O write failure", ex);
+        } finally {
+            if (framed) {
+                endFrame(response);
+            }
+        }
+    }
+
+    void flush(AtmosphereResponseImpl response, HttpServletResponse nativeResponse) throws IOException {
+        var framed = startFrame();
+        try {
+            nativeResponse.flushBuffer();
+        } catch (NullPointerException ex) {
+            //https://github.com/Atmosphere/atmosphere/issues/1943
+            handleException(response, ex);
+        } catch (IOException ex) {
+            handleException(response, ex);
+            throw ex;
+        } finally {
+            if (framed) {
+                endFrame(response);
+            }
         }
     }
 
@@ -463,6 +576,13 @@ final class ResponseWriter {
     // -- Exception handling --
 
     void handleException(AtmosphereResponseImpl response, Exception ex) {
+        if (frame.isHeldByCurrentThread()) {
+            // Told once the frame is released: listeners run application code.
+            if (failure == null) {
+                failure = ex;
+            }
+            return;
+        }
         AtmosphereResource r = response.resource();
         if (r != null) {
             r.notifyListeners(
@@ -478,7 +598,6 @@ final class ResponseWriter {
 
     void writeWithBuffering(AtmosphereResponseImpl response, Object data) throws IOException {
         if (NO_BUFFERING.get() != null) {
-            boolean b = forceAsyncIOWriter;
             try {
                 if (data instanceof String s) {
                     writer().write(response, s);
@@ -488,15 +607,12 @@ final class ResponseWriter {
             } catch (IOException e) {
                 handleException(response, e);
                 throw e;
-            } finally {
-                forceAsyncIOWriter = b;
             }
         } else {
             try {
                 NO_BUFFERING.set(Boolean.TRUE);
                 Object previous = buffered.getAndSet(data);
                 if (previous != null) {
-                    boolean b = forceAsyncIOWriter;
                     try {
                         if (previous instanceof String s) {
                             writer().write(response, s);
@@ -506,8 +622,6 @@ final class ResponseWriter {
                     } catch (IOException e) {
                         handleException(response, e);
                         throw e;
-                    } finally {
-                        forceAsyncIOWriter = b;
                     }
                 }
             } finally {
@@ -575,12 +689,13 @@ final class ResponseWriter {
         @Override
         public void write(byte[] bytes) throws IOException {
             // Prevent StackOverflow
-            boolean b = forceAsyncIOWriter;
+            var framed = startFrame();
+            var outer = IN_WRITER.get();
             try {
                 validAsyncIOWriter(response.uuid());
                 writeStatusAndHeaders(response);
 
-                forceAsyncIOWriter = false;
+                enterWriter();
                 if (buffering && !ResponseWriter.this.completed()) {
                     writeWithBuffering(response, bytes);
                 } else {
@@ -590,19 +705,23 @@ final class ResponseWriter {
                 handleException(response, e);
                 throw e;
             } finally {
-                forceAsyncIOWriter = b;
+                leaveWriter(outer);
+                if (framed) {
+                    endFrame(response);
+                }
             }
         }
 
         @Override
         public void write(byte[] bytes, int start, int offset) throws IOException {
             // Prevent StackOverflow
-            boolean b = forceAsyncIOWriter;
+            var framed = startFrame();
+            var outer = IN_WRITER.get();
             try {
                 validAsyncIOWriter(response.uuid());
                 writeStatusAndHeaders(response);
 
-                forceAsyncIOWriter = false;
+                enterWriter();
                 if (buffering && !ResponseWriter.this.completed()) {
                     byte[] copy = new byte[offset];
                     System.arraycopy(bytes, start, copy, 0, offset);
@@ -614,7 +733,10 @@ final class ResponseWriter {
                 handleException(response, e);
                 throw e;
             } finally {
-                forceAsyncIOWriter = b;
+                leaveWriter(outer);
+                if (framed) {
+                    endFrame(response);
+                }
             }
         }
 
@@ -625,15 +747,15 @@ final class ResponseWriter {
             writeStatusAndHeaders(response);
 
             // Prevent StackOverflow
-            boolean b = forceAsyncIOWriter;
-            forceAsyncIOWriter = false;
+            var outer = IN_WRITER.get();
+            enterWriter();
             try {
                 writer().flush(response);
             } catch (IOException e) {
                 handleException(response, e);
                 throw e;
             } finally {
-                forceAsyncIOWriter = b;
+                leaveWriter(outer);
             }
         }
 
@@ -644,8 +766,8 @@ final class ResponseWriter {
                     || writer() instanceof KeepOpenStreamAware) return;
 
             // Prevent StackOverflow
-            boolean b = forceAsyncIOWriter;
-            forceAsyncIOWriter = false;
+            var outer = IN_WRITER.get();
+            enterWriter();
             try {
                 if (buffering && !ResponseWriter.this.completed()) {
                     writeWithBuffering(response, null);
@@ -655,7 +777,7 @@ final class ResponseWriter {
                 handleException(response, e);
                 throw e;
             } finally {
-                forceAsyncIOWriter = b;
+                leaveWriter(outer);
             }
         }
 
@@ -681,75 +803,91 @@ final class ResponseWriter {
 
         @Override
         public void write(char[] chars, int offset, int lenght) {
-            boolean b = forceAsyncIOWriter;
+            var framed = startFrame();
+            var outer = IN_WRITER.get();
             try {
                 validAsyncIOWriter(response.uuid());
 
                 // Prevent StackOverflow
                 writeStatusAndHeaders(response);
-                forceAsyncIOWriter = false;
+                enterWriter();
                 writer().write(response, new String(chars, offset, lenght));
             } catch (IOException e) {
                 handleException(response, e);
                 throw new RuntimeException("I/O write failure", e);
             } finally {
-                forceAsyncIOWriter = b;
+                leaveWriter(outer);
+                if (framed) {
+                    endFrame(response);
+                }
             }
         }
 
         @Override
         public void write(char[] chars) {
-            boolean b = forceAsyncIOWriter;
+            var framed = startFrame();
+            var outer = IN_WRITER.get();
             try {
                 validAsyncIOWriter(response.uuid());
 
                 writeStatusAndHeaders(response);
                 // Prevent StackOverflow
-                forceAsyncIOWriter = false;
+                enterWriter();
                 writer().write(response, new String(chars));
             } catch (IOException e) {
                 handleException(response, e);
                 throw new RuntimeException("I/O write failure", e);
             } finally {
-                forceAsyncIOWriter = b;
+                leaveWriter(outer);
+                if (framed) {
+                    endFrame(response);
+                }
             }
         }
 
         @Override
         public void write(String s, int offset, int lenght) {
-            boolean b = forceAsyncIOWriter;
+            var framed = startFrame();
+            var outer = IN_WRITER.get();
 
             try {
                 validAsyncIOWriter(response.uuid());
 
                 writeStatusAndHeaders(response);
                 // Prevent StackOverflow
-                forceAsyncIOWriter = false;
+                enterWriter();
                 writer().write(response, s.substring(offset, lenght));
             } catch (IOException e) {
                 handleException(response, e);
                 throw new RuntimeException("I/O write failure", e);
             } finally {
-                forceAsyncIOWriter = b;
+                leaveWriter(outer);
+                if (framed) {
+                    endFrame(response);
+                }
             }
         }
 
         @Override
         public void write(String s) {
 
-            boolean b = forceAsyncIOWriter;
+            var framed = startFrame();
+            var outer = IN_WRITER.get();
             try {
                 validAsyncIOWriter(response.uuid());
 
                 writeStatusAndHeaders(response);
                 // Prevent StackOverflow
-                forceAsyncIOWriter = false;
+                enterWriter();
                 writer().write(response, s);
             } catch (IOException e) {
                 handleException(response, e);
                 throw new RuntimeException("I/O write failure", e);
             } finally {
-                forceAsyncIOWriter = b;
+                leaveWriter(outer);
+                if (framed) {
+                    endFrame(response);
+                }
             }
         }
 
@@ -757,16 +895,16 @@ final class ResponseWriter {
         public void flush() {
             if (!validFlushOrClose(response.uuid())) return;
 
-            boolean b = forceAsyncIOWriter;
+            var outer = IN_WRITER.get();
             try {
                 writeStatusAndHeaders(response);
                 // Prevent StackOverflow
-                forceAsyncIOWriter = false;
+                enterWriter();
                 writer().flush(response);
             } catch (IOException e) {
                 handleException(response, e);
             } finally {
-                forceAsyncIOWriter = b;
+                leaveWriter(outer);
             }
         }
 
@@ -776,14 +914,14 @@ final class ResponseWriter {
                     || writer() instanceof KeepOpenStreamAware) return;
 
             // Prevent StackOverflow
-            boolean b = forceAsyncIOWriter;
-            forceAsyncIOWriter = false;
+            var outer = IN_WRITER.get();
+            enterWriter();
             try {
                 writer().close(response);
             } catch (IOException e) {
                 handleException(response, e);
             } finally {
-                forceAsyncIOWriter = b;
+                leaveWriter(outer);
             }
         }
     }

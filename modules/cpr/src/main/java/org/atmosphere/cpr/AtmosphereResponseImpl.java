@@ -499,15 +499,7 @@ public class AtmosphereResponseImpl extends HttpServletResponseWrapper implement
 
     @Override
     public void flushBuffer() throws IOException {
-        try {
-            response.flushBuffer();
-        } catch (NullPointerException ex) {
-            //https://github.com/Atmosphere/atmosphere/issues/1943
-            writer.handleException(this, ex);
-        } catch (IOException ex) {
-            writer.handleException(this, ex);
-            throw ex;
-        }
+        writer.flush(this, response);
     }
 
     @Override

@@ -27,49 +27,38 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class AtmosphereResourceEventImpl implements AtmosphereResourceEvent {
 
     // Was the remote connection closed.
-    private final AtomicBoolean isCancelled = new AtomicBoolean(false);
+    private final AtomicBoolean isCancelled;
     // Is Resumed on Timeout?
-    private final AtomicBoolean isResumedOnTimeout = new AtomicBoolean(false);
+    private final AtomicBoolean isResumedOnTimeout;
     private volatile Throwable throwable;
     // The current message
     protected volatile Object message;
     protected volatile AtmosphereResourceImpl resource;
-    private final AtomicBoolean isClosedByClient = new AtomicBoolean(false);
+    private final AtomicBoolean isClosedByClient;
     private volatile String uuid;
-    private final AtomicBoolean isClosedByApplication = new AtomicBoolean(false);
+    private final AtomicBoolean isClosedByApplication;
     // The status code of the WebSocket close that ended the resource; -1 when none did.
     private volatile int webSocketCloseCode = -1;
     // Whether the close message that ended the resource said its page is going away.
     private volatile boolean closedGoingAway;
     // The resource's own dispatch, shared by every event built for it.
     private final DisconnectDispatch disconnectDispatch;
+    // The resource's own event when this one is of a single delivery; null otherwise.
+    private final AtmosphereResourceEventImpl shared;
 
     public AtmosphereResourceEventImpl(AtmosphereResourceImpl resource) {
-        this.resource = resource;
-        this.throwable = null;
-        uuid = resource.uuid();
-        disconnectDispatch = disconnectDispatchOf(resource);
+        this(resource, false, false, false, null);
     }
 
     public AtmosphereResourceEventImpl(AtmosphereResourceImpl resource, boolean isCancelled,
                                        boolean isResumedOnTimeout) {
-        this.isCancelled.set(isCancelled);
-        this.isResumedOnTimeout.set(isResumedOnTimeout);
-        this.resource = resource;
-        this.throwable = null;
-        uuid = resource.uuid();
-        disconnectDispatch = disconnectDispatchOf(resource);
+        this(resource, isCancelled, isResumedOnTimeout, false, null);
     }
 
     public AtmosphereResourceEventImpl(AtmosphereResourceImpl resource, boolean isCancelled,
                                        boolean isResumedOnTimeout,
                                        Throwable throwable) {
-        this.isCancelled.set(isCancelled);
-        this.isResumedOnTimeout.set(isResumedOnTimeout);
-        this.resource = resource;
-        this.throwable = throwable;
-        uuid = resource.uuid();
-        disconnectDispatch = disconnectDispatchOf(resource);
+        this(resource, isCancelled, isResumedOnTimeout, false, throwable);
     }
 
     public AtmosphereResourceEventImpl(AtmosphereResourceImpl resource,
@@ -77,13 +66,38 @@ public class AtmosphereResourceEventImpl implements AtmosphereResourceEvent {
                                        boolean isResumedOnTimeout,
                                        boolean isClosedByClient,
                                        Throwable throwable) {
-        this.isCancelled.set(isCancelled);
-        this.isResumedOnTimeout.set(isResumedOnTimeout);
+        this.shared = null;
+        this.isCancelled = new AtomicBoolean(isCancelled);
+        this.isResumedOnTimeout = new AtomicBoolean(isResumedOnTimeout);
+        this.isClosedByClient = new AtomicBoolean(isClosedByClient);
+        this.isClosedByApplication = new AtomicBoolean();
         this.resource = resource;
         this.throwable = throwable;
-        this.isClosedByClient.set(isClosedByClient);
         uuid = resource.uuid();
         disconnectDispatch = disconnectDispatchOf(resource);
+    }
+
+    /**
+     * The event of one delivery. A resource in several
+     * broadcasters is delivered to by several threads, and has one event: each
+     * delivery hands the handler its own, which carries its message and says
+     * everything else as the resource's event does, then and later.
+     */
+    private AtmosphereResourceEventImpl(AtmosphereResourceEventImpl shared, Object message) {
+        this.shared = shared;
+        this.resource = shared.resource;
+        this.message = message;
+        uuid = shared.uuid;
+        isCancelled = shared.isCancelled;
+        isResumedOnTimeout = shared.isResumedOnTimeout;
+        isClosedByClient = shared.isClosedByClient;
+        isClosedByApplication = shared.isClosedByApplication;
+        disconnectDispatch = shared.disconnectDispatch;
+    }
+
+    /** An event for one delivery to the resource this event is of. */
+    AtmosphereResourceEventImpl forDelivery() {
+        return new AtmosphereResourceEventImpl(shared != null ? shared : this, message);
     }
 
     /**
@@ -173,6 +187,10 @@ public class AtmosphereResourceEventImpl implements AtmosphereResourceEvent {
     @Override
     public AtmosphereResourceEventImpl setMessage(Object message) {
         this.message = message;
+        if (shared != null) {
+            // For code that reads it from the resource's own event.
+            shared.message = message;
+        }
         return this;
     }
 
@@ -192,7 +210,7 @@ public class AtmosphereResourceEventImpl implements AtmosphereResourceEvent {
      *         resource (an HTTP transport, or a resource still open)
      */
     public int webSocketCloseCode() {
-        return webSocketCloseCode;
+        return shared != null ? shared.webSocketCloseCode() : webSocketCloseCode;
     }
 
     /**
@@ -203,7 +221,11 @@ public class AtmosphereResourceEventImpl implements AtmosphereResourceEvent {
      * @return this
      */
     public AtmosphereResourceEventImpl webSocketCloseCode(int closeCode) {
-        this.webSocketCloseCode = closeCode;
+        if (shared != null) {
+            shared.webSocketCloseCode(closeCode);
+        } else {
+            this.webSocketCloseCode = closeCode;
+        }
         return this;
     }
 
@@ -218,7 +240,7 @@ public class AtmosphereResourceEventImpl implements AtmosphereResourceEvent {
      * @return {@code true} when the close message said the page is going away
      */
     public boolean closedGoingAway() {
-        return closedGoingAway;
+        return shared != null ? shared.closedGoingAway() : closedGoingAway;
     }
 
     /**
@@ -229,7 +251,11 @@ public class AtmosphereResourceEventImpl implements AtmosphereResourceEvent {
      * @return this
      */
     public AtmosphereResourceEventImpl closedGoingAway(boolean goingAway) {
-        this.closedGoingAway = goingAway;
+        if (shared != null) {
+            shared.closedGoingAway(goingAway);
+        } else {
+            this.closedGoingAway = goingAway;
+        }
         return this;
     }
 
@@ -290,7 +316,7 @@ public class AtmosphereResourceEventImpl implements AtmosphereResourceEvent {
 
     @Override
     public Throwable throwable() {
-        return throwable;
+        return shared != null ? shared.throwable() : throwable;
     }
 
     @Override
@@ -305,7 +331,11 @@ public class AtmosphereResourceEventImpl implements AtmosphereResourceEvent {
     }
 
     public AtmosphereResourceEvent setThrowable(Throwable t) {
-        this.throwable = t;
+        if (shared != null) {
+            shared.setThrowable(t);
+        } else {
+            this.throwable = t;
+        }
         return this;
     }
 

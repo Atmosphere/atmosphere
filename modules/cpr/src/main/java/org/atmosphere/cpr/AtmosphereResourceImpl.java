@@ -31,6 +31,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -118,6 +119,12 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
     private final AtomicBoolean isPendingClose = new AtomicBoolean();
     private final ReentrantLock broadcasterRecoveryLock = new ReentrantLock();
 
+    // The broadcasters writing to this poll now, or TAKEN once taken to be answered by something else.
+    private final AtomicInteger deliveries = new AtomicInteger();
+    private static final int TAKEN = -1;
+    // Run each time the last of them ends.
+    private volatile Runnable whenDelivered;
+
     public AtmosphereResourceImpl() {
     }
 
@@ -181,6 +188,45 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
         transport = configureTransport();
         closeOnCancel = config.getInitParameter(ApplicationConfig.CLOSE_STREAM_ON_CANCEL, false);
         return this;
+    }
+
+    /** Whether the first message ends this resource, as it does a long-polling request. */
+    protected boolean endsWithMessage() {
+        return Utils.resumableTransport(transport());
+    }
+
+    /**
+     * A broadcaster is about to write to this poll.
+     *
+     * @return false when it was taken ({@link #take}): it is as good as resumed.
+     *         Otherwise {@link #delivered()} must follow
+     */
+    boolean deliver() {
+        return deliveries.getAndUpdate(n -> n == TAKEN ? n : n + 1) != TAKEN;
+    }
+
+    void delivered() {
+        if (deliveries.decrementAndGet() == 0) {
+            var next = whenDelivered;
+            if (next != null) {
+                next.run();
+            }
+        }
+    }
+
+    /**
+     * Take {@code poll} to answer and resume it, unless a broadcaster is writing to
+     * it; no broadcaster will from then on.
+     *
+     * @return whether it was taken; otherwise what {@link #whenDelivered} was given runs later
+     */
+    protected static boolean take(AtmosphereResourceImpl poll) {
+        return poll.deliveries.compareAndSet(0, TAKEN);
+    }
+
+    /** Run {@code action} each time no broadcaster writes to {@code poll} any longer. */
+    protected static void whenDelivered(AtmosphereResourceImpl poll, Runnable action) {
+        poll.whenDelivered = action;
     }
 
     protected void setUUID(String uuid) {

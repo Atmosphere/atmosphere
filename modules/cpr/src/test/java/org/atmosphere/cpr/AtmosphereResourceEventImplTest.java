@@ -54,6 +54,26 @@ class AtmosphereResourceEventImplTest {
         assertEquals(event, result);
     }
 
+    /** Two broadcasters deliver to one resource at the same time. */
+    @Test
+    void eachDeliveryHasItsMessageAndTheStateOfTheResource() {
+        var one = event.forDelivery().setMessage("one");
+        var two = event.forDelivery().setMessage("two");
+        assertEquals("one", one.getMessage());
+        assertEquals("two", two.getMessage());
+        assertEquals("two", event.getMessage(), "as code that asks the resource for its event reads it");
+
+        var failure = new RuntimeException("test");
+        one.setThrowable(failure);
+        event.isClosedByClient(true);
+        event.webSocketCloseCode(1001);
+        assertEquals(failure, two.throwable());
+        assertTrue(two.isClosedByClient());
+        assertEquals(1001, two.webSocketCloseCode());
+        assertFalse(one.getAndSetDisconnectDispatched());
+        assertTrue(two.getAndSetDisconnectDispatched(), "the disconnect is dispatched once");
+    }
+
     @Test
     void getResourceReturnsResource() {
         assertEquals(resource, event.getResource());

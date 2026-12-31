@@ -1033,9 +1033,10 @@ public class DefaultBroadcaster implements Broadcaster {
             return;
         }
 
-        final AtmosphereResourceEventImpl event = (AtmosphereResourceEventImpl) token.resource.getAtmosphereResourceEvent();
+        AtmosphereResourceEventImpl event = (AtmosphereResourceEventImpl) token.resource.getAtmosphereResourceEvent();
         final AtmosphereResourceImpl r = (AtmosphereResourceImpl) token.resource;
-        final boolean willBeResumed = Utils.resumableTransport(r.transport());
+        final boolean willBeResumed = r.endsWithMessage();
+        boolean delivering = false;
         List<AtmosphereResourceEventListener> listeners = willBeResumed ? new ArrayList<>() : EMPTY_LISTENERS;
         final AtmosphereRequest request = r.getRequest(false);
         try {
@@ -1047,10 +1048,20 @@ public class DefaultBroadcaster implements Broadcaster {
                 return;
             }
 
+            if (willBeResumed) {
+                delivering = r.deliver();
+                if (!delivering) {
+                    // Not removed: it is still suspended, and the cache would take that for
+                    // the application excluding the client. The resume to come removes it.
+                    logger.trace("AtmosphereResource {} is being answered. Message will be cached", r.uuid());
+                    return;
+                }
+            }
+
             // Only once the resource is accepted: a rejected token must not
             // overwrite the message of the event a closing resource shares.
             accepted = true;
-            event.setMessage(token.msg);
+            event = event.forDelivery().setMessage(token.msg);
 
             bc.getBroadcasterCache().clearCache(getID(), r.uuid(), token.cache);
             try {
@@ -1106,7 +1117,7 @@ public class DefaultBroadcaster implements Broadcaster {
                     }
                     // Listener wil be called later
                 } else if (!event.isResumedOnTimeout()) {
-                    r.notifyListeners();
+                    r.notifyListeners(event);
                 }
             }
 
@@ -1135,6 +1146,9 @@ public class DefaultBroadcaster implements Broadcaster {
                 logger.trace("Request recycled while cleaning broadcast attributes for {}", r.uuid());
             }
             token.destroy();
+            if (delivering) {
+                r.delivered();
+            }
         }
     }
 
@@ -1145,6 +1159,22 @@ public class DefaultBroadcaster implements Broadcaster {
             }
         }
         return true;
+    }
+
+    /** @return whether that ended the resource */
+    private boolean replayCached(AtmosphereResourceImpl r) {
+        var ends = r.endsWithMessage();
+        if (ends && !r.deliver()) {
+            // Being answered: the cache keeps its messages for the next poll.
+            return true;
+        }
+        try {
+            return checkCachedAndPush(r, r.getAtmosphereResourceEvent().forDelivery());
+        } finally {
+            if (ends) {
+                r.delivered();
+            }
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -1186,14 +1216,14 @@ public class DefaultBroadcaster implements Broadcaster {
             }
             e.setMessage(filteredMessage);
 
-            final boolean willBeResumed = Utils.resumableTransport(r.transport());
+            AtmosphereResourceImpl rImpl = (AtmosphereResourceImpl) r;
+            final boolean willBeResumed = rImpl.endsWithMessage();
 
             if (willBeResumed) {
                 filteredMessageClone = new LinkedList<>(filteredMessage);  // Copy constructor
             }
 
             List<AtmosphereResourceEventListener> listeners = willBeResumed ? new ArrayList<>() : EMPTY_LISTENERS;
-            AtmosphereResourceImpl rImpl = (AtmosphereResourceImpl) r;
             if (willBeResumed && !rImpl.atmosphereResourceEventListener().isEmpty()) {
                 listeners.addAll(rImpl.atmosphereResourceEventListener());
             }
@@ -1233,8 +1263,12 @@ public class DefaultBroadcaster implements Broadcaster {
                 }
 
                 switch (r.transport()) {
-                    case UNDEFINED, AJAX, LONG_POLLING -> {
+                    case UNDEFINED, AJAX -> {
                         return true;
+                    }
+                    case LONG_POLLING -> {
+                        // Not a room's long-polling member: it is in for the messages to come.
+                        return willBeResumed;
                     }
                     case SSE -> {}
                     default -> {
@@ -1738,7 +1772,7 @@ public class DefaultBroadcaster implements Broadcaster {
             return;
         }
 
-        boolean wasResumed = checkCachedAndPush(r, r.getAtmosphereResourceEvent());
+        boolean wasResumed = replayCached((AtmosphereResourceImpl) r);
         if (!wasResumed && isAtmosphereResourceValid(r)) {
             logger.trace("Associating AtmosphereResource {} with Broadcaster {}", r.uuid(), getID());
 
