@@ -266,18 +266,30 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
     /**
      * Write {@code answer} and resume this resource, unless it is a long-polling request
      * that is being answered already.
+     *
+     * @return whether it was written and resumed
      */
-    public void answerAndResume(Runnable answer) {
+    public boolean answerAndResume(Runnable answer) {
         if (!endsWithMessage()) {
             answer.run();
             resume();
-        } else if (take(this)) {
-            try {
-                answer.run();
-            } finally {
-                end();
-            }
+            return true;
         }
+        if (!take(this)) {
+            return false;
+        }
+        try {
+            answer.run();
+        } finally {
+            end();
+        }
+        return true;
+    }
+
+    /** Whether this is a long-polling request that somebody ends, or took to end it. */
+    boolean ending() {
+        var n = deliveries.get();
+        return n < 0 || n >= ENDING;
     }
 
     /**
@@ -559,6 +571,8 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
             if (!state.compareAndSet(current, LifecycleState.SUSPENDED)) {
                 return this;
             }
+            // Suspended again after a resume: it can be written to, and resumed, again.
+            deliveries.updateAndGet(n -> n < 0 ? 0 : n & ~ENDING);
 
             Enumeration<String> connection = req.getHeaders("Connection");
             if (connection == null) {
@@ -612,6 +626,10 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
             }
             req.removeAttribute(PRE_SUSPEND);
             register();
+            if (isResumed() || isCancelled()) {
+                // It ended while it was being added, and unregistered before this.
+                unregister();
+            }
             notifyListeners();
         }
         return this;
@@ -1097,9 +1115,10 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
                     }
                 }
 
+                // Before the request is completed: the container may recycle it from then on.
+                SessionTimeoutSupport.restoreTimeout(req);
                 asyncSupport.complete(this);
 
-                SessionTimeoutSupport.restoreTimeout(req);
                 action = new Action(Action.TYPE.CANCELLED, action.timeout());
                 if (asyncSupport != null) asyncSupport.action(this);
                 // We must close the underlying WebSocket as well.

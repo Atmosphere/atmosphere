@@ -401,7 +401,11 @@ public class HeartbeatInterceptor extends AtmosphereInterceptorAdapter {
                         try {
                             logger.trace("Heartbeat for Resource {}", r);
                             if (Utils.resumableTransport(r.transport()) && resumeOnHeartbeat) {
-                                ((AtmosphereResourceImpl) r).answerAndResume(() -> response.write(paddingBytes, false));
+                                if (!((AtmosphereResourceImpl) r).answerAndResume(
+                                        () -> response.write(paddingBytes, false))) {
+                                    // Being answered: due again if that does not end it.
+                                    clock(interval, r, request, response);
+                                }
                             } else {
                                 response.write(paddingBytes, false);
                                 if (flushBuffer) {

@@ -24,10 +24,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatchers;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -39,6 +41,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -190,7 +193,21 @@ class LongPollingStaleWriteTest {
 
     /** A poll whose response writes to {@code container}, when not null, like a servlet poll. */
     private AtmosphereResourceImpl poll(HttpServletResponse container) {
-        var request = new AtmosphereRequestImpl.Builder()
+        return poll(null, container);
+    }
+
+    private AtmosphereResourceImpl poll(HttpServletRequest from, HttpServletResponse container) {
+        return poll(from, container, null);
+    }
+
+    /** {@code whileAdded} is given the poll once it is a member, before it knows the broadcaster. */
+    private AtmosphereResourceImpl poll(HttpServletRequest from, HttpServletResponse container,
+                                        BiConsumer<AtmosphereResource, Broadcaster> whileAdded) {
+        var builder = new AtmosphereRequestImpl.Builder();
+        if (from != null) {
+            builder.request(from);
+        }
+        var request = builder
                 .headers(Map.of(HeaderConfig.X_ATMOSPHERE_TRACKING_ID, TRACKING_ID,
                         HeaderConfig.X_ATMOSPHERE_TRANSPORT, HeaderConfig.LONG_POLLING_TRANSPORT))
                 .build();
@@ -199,7 +216,13 @@ class LongPollingStaleWriteTest {
                 : new AtmosphereResponseImpl.Builder().request(request).response(container).build();
         // Set by the framework on every response: the response's uuid is the client's.
         response.setHeader(HeaderConfig.X_ATMOSPHERE_TRACKING_ID, TRACKING_ID);
-        var resource = new AtmosphereResourceImpl();
+        var resource = whileAdded == null ? new AtmosphereResourceImpl() : new AtmosphereResourceImpl() {
+            @Override
+            public AtmosphereResource addBroadcaster(Broadcaster to) {
+                whileAdded.accept(this, to);
+                return super.addBroadcaster(to);
+            }
+        };
         resource.initialize(config, broadcaster, request, response,
                 mock(BlockingIOCometSupport.class), handler);
         // Set by the AsynchronousProcessor for a real request: how the response finds its resource.
@@ -415,6 +438,92 @@ class LongPollingStaleWriteTest {
         answer.get(WAIT_SECONDS, TimeUnit.SECONDS);
         awaitResumed(poll);
         assertEquals(List.of("answer"), handler.writes.stream().map(Write::message).toList());
+    }
+
+    @Test
+    void aPollSuspendedAgainAfterItWasResumedIsAnsweredAndResumed() throws Exception {
+        start(false);
+        var poll = poll();
+        poll.resume();
+        assertTrue(poll.isResumed());
+        poll.suspend();
+        assertTrue(poll.isSuspended());
+
+        broadcaster.broadcast("answer").get(WAIT_SECONDS, TimeUnit.SECONDS);
+        assertEquals(List.of("answer"), handler.writes.stream().map(Write::message).toList());
+        poll.resume();
+        assertTrue(poll.isResumed());
+    }
+
+    @Test
+    void resumingAllWhileAPollIsAnsweredKeepsCachingForItsClient() throws Exception {
+        start(false, true);
+        var poll = poll();
+        handler.blockNext.set(true);
+        var answer = broadcaster.broadcast("answer", poll);
+        assertTrue(handler.writing.await(WAIT_SECONDS, TimeUnit.SECONDS));
+        broadcaster.resumeAll();
+        handler.release.countDown();
+        answer.get(WAIT_SECONDS, TimeUnit.SECONDS);
+        awaitResumed(poll);
+        broadcaster.broadcast("between").get(WAIT_SECONDS, TimeUnit.SECONDS);
+        handler.writes.clear();
+
+        poll();
+        assertTrue(handler.writes.stream().anyMatch(w -> String.valueOf(w.message()).contains("between")),
+                "the next poll gets what was broadcast before it: " + handler.writes);
+    }
+
+    @Test
+    void aPollReplacesOneWhoseRequestTheContainerRecycles() throws Exception {
+        start(false);
+        var recycled = new AtomicBoolean();
+        var container = mock(HttpServletRequest.class);
+        when(container.getHeaderNames()).thenAnswer(call -> Collections.emptyEnumeration());
+        when(container.getHeaders(any())).thenAnswer(call -> Collections.emptyEnumeration());
+        when(container.getAttributeNames()).thenAnswer(call -> Collections.emptyEnumeration());
+        when(container.getParameterMap()).thenReturn(Map.of());
+        when(container.getSession(false)).thenAnswer(call -> {
+            if (recycled.get()) {
+                throw new IllegalStateException("The request object has been recycled");
+            }
+            return null;
+        });
+        poll(container, null);
+        recycled.set(true);
+
+        var next = poll();
+        assertTrue(isMember(next), "the next poll waits on the broadcaster");
+        assertSame(next, config.resourcesFactory().findResource(TRACKING_ID).orElse(null));
+    }
+
+    @Test
+    void aPollAnsweredWhileItIsAddedDoesNotKeepTheNextOneOut() throws Exception {
+        start(false, true);
+        // A second broadcaster, which the poll does not know until it is added to it.
+        var extra = config.getBroadcasterFactory().get(DefaultBroadcaster.class, "extra");
+        var answered = poll(null, null, (poll, to) -> {
+            if (to == extra) {
+                poll.resume();
+            }
+        });
+        extra.addAtmosphereResource(answered);
+        assertTrue(answered.isResumed());
+        assertTrue(extra.getAtmosphereResources().isEmpty(), "it ended: it is no member");
+
+        extra.broadcast("between").get(WAIT_SECONDS, TimeUnit.SECONDS);
+        var next = poll();
+        extra.addAtmosphereResource(next);
+        assertTrue(handler.writes.stream().anyMatch(w -> w.resource() == next
+                && String.valueOf(w.message()).contains("between")), "it gets what was cached: " + handler.writes);
+    }
+
+    @Test
+    void aPollThatEndsWhileItIsSuspendedIsNotLeftRegistered() throws Exception {
+        start(false);
+        var ended = poll(null, null, (poll, to) -> poll.resume());
+        assertTrue(ended.isResumed());
+        assertTrue(config.resourcesFactory().findResource(TRACKING_ID).isEmpty(), "nobody would unregister it");
     }
 
     @Test

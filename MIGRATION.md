@@ -78,9 +78,11 @@ Already on 4.0? Go to
   together over SSE, streaming or long-polling. A handler's `onStateChange` is now given
   an event of its own for each delivery: compare `event.getResource()`, not the event
   itself, with one kept from an earlier call.
-- **A long-polling request ends after what is being written to it.** `resume()` called
-  while another thread writes the answer takes effect once that is written; the answer
-  was cut short. A heartbeat that is due, or the idle timeout, leaves such a request alone.
+- **`resume()` lets a long-polling request finish its answer.** Called while another
+  thread writes the answer, it takes effect once that is written; the answer was cut
+  short. A heartbeat that is due, or `IdleResourceInterceptor`, leaves such a request
+  alone. `close()`, `cancel()`, the timeout of `suspend` and another request of the same
+  client still end it at once.
 - **An `AsyncIOInterceptor` must not wait for a broadcast to the connection it is
   writing to**: an HTTP connection is written to by one thread at a time, so it would
   wait forever.

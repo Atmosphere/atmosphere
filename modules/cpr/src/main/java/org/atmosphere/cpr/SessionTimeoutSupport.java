@@ -66,7 +66,15 @@ public final class SessionTimeoutSupport {
     }
 
     public static void restoreTimeout(HttpServletRequest request) {
-        restoreTimeout(request.getSession(false));
+        HttpSession session;
+        try {
+            session = request.getSession(false);
+        } catch (IllegalStateException e) {
+            // Another thread completed the request, and the container recycled it.
+            logger.trace("", e);
+            return;
+        }
+        restoreTimeout(session);
     }
 
     private static SessionTimeoutRestorer get(HttpSession s) {

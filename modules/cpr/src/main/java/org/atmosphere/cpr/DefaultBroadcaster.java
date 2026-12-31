@@ -1810,6 +1810,12 @@ public class DefaultBroadcaster implements Broadcaster {
         membership.add(r);
         r.addBroadcaster(this);
         notifyOnAddAtmosphereResourceListener(r);
+        // A broadcast may have answered and ended it before it knew this broadcaster, so it
+        // did not leave. Nothing else would remove it, and the client's next polls, equal to
+        // it, would be taken for duplicates: never written to, and their cache never read.
+        if (r.isResumed() || r.isCancelled()) {
+            removeWrittenResource(r);
+        }
     }
 
     private boolean isAtmosphereResourceValid(AtmosphereResource r) {
@@ -1984,7 +1990,8 @@ public class DefaultBroadcaster implements Broadcaster {
         // client's next poll: the uuid's cache entry, write queue and write lock stay its own.
         boolean uuidStillMember = removed && byIdentity && membership.contains(r);
         if (removed) {
-            if (r.isSuspended() && !uuidStillMember) {
+            // One about to end is not excluded: its client comes back with another poll.
+            if (r.isSuspended() && !((AtmosphereResourceImpl) r).ending() && !uuidStillMember) {
                 logger.trace("Excluded from {} : {}", getID(), r.uuid());
                 bc.getBroadcasterCache().excludeFromCache(getID(), r);
             } else if (!uuidStillMember) {
