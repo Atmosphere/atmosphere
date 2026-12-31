@@ -91,6 +91,11 @@ class CodeExecToolTest {
     }
 
     @Test
+    void itNeedsTheSandboxOfATurn() {
+        assertTrue(CodeExecTool.definition().executor().needsTurn());
+    }
+
+    @Test
     void executorFailsLoudWhenNoSandboxInjected() {
         ToolExecutor exec = CodeExecTool.definition().executor();
         assertThrows(SandboxException.class,

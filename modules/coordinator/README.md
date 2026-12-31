@@ -48,7 +48,7 @@ When the harness `DELEGATION` feature resolves for a `@Coordinator` (on by defau
 
 Safety rails (each pinned by `SpawnSubagentToolTest`):
 - **Governed** — the subtask prompt is evaluated against the installed governance policies (pre-admission, fail-closed) before any dispatch, the same chain `GovernanceFleetInterceptor` applies to the fleet dispatch edge.
-- **Bounded** — recursion depth (`MAX_DEPTH`) and the worker-thread budget cap how deep spawns can nest; a subagent at max depth is refused rather than spawning again.
+- **Bounded** — recursion depth (`MAX_DEPTH`) caps how deep spawns can nest, and a turn can spawn 8 (`MAX_SPAWNS_PER_REQUEST`), counted by its session id: give every turn its own; a subagent at max depth is refused rather than spawning again.
 - **Time-bounded** — a hung subagent is cancelled after `SPAWN_TIMEOUT` and the workspace is cleaned on every exit path.
 
 Only `general-purpose` is spawned dynamically; for a named specialist that already exists in the fleet, the model uses `delegate_task`. A user-declared `@AiTool` named `task` (or `delegate_task`) is authoritative and suppresses the preset tool.
