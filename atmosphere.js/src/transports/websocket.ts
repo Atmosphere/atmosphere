@@ -18,6 +18,9 @@ import { BaseTransport } from './base';
 import type { AtmosphereResponse } from '../types';
 import { logger } from '../utils/logger';
 
+/** A socket open for this long worked, even when nothing was said on it. */
+const STABLE_CONNECTION_MS = 10_000;
+
 /**
  * WebSocket transport implementation.
  *
@@ -26,6 +29,7 @@ import { logger } from '../utils/logger';
  * length-delimited message tracking.
  */
 export class WebSocketTransport<T = unknown> extends BaseTransport<T> {
+  private openedAt = 0;
   private ws: WebSocket | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   /** Set by disconnect(): the close is deliberate, so it neither reports nor reconnects. */
@@ -131,7 +135,10 @@ export class WebSocketTransport<T = unknown> extends BaseTransport<T> {
   }
 
   private handleOpen(): void {
-    this.reconnectAttempts = 0;
+    // reconnectAttempts is not reset here: a server that refuses the client
+    // may accept the socket and close it at once. The connection works once it
+    // delivered a message (deliver()), or stayed open (handleClose()).
+    this.openedAt = Date.now();
     logger.info('WebSocket connection established');
 
     this.protocol.setPushFunction((msg) => this.send(msg));
@@ -176,7 +183,7 @@ export class WebSocketTransport<T = unknown> extends BaseTransport<T> {
         error: null,
         request: this.request,
       };
-      this.notifyMessage(response);
+      this.deliver(response);
       return;
     }
 
@@ -215,14 +222,24 @@ export class WebSocketTransport<T = unknown> extends BaseTransport<T> {
         error: null,
         request: this.request,
       };
-      this.notifyMessage(response);
+      this.deliver(response);
     }
+  }
+
+  /** Hand a message to the subscriber: the connection works, so the reconnect count starts again. */
+  private deliver(response: AtmosphereResponse<T>): void {
+    this.reconnectAttempts = 0;
+    this.notifyMessage(response);
   }
 
   private handleClose(event: CloseEvent): void {
     if (this.aborted || this.request.closed) {
       return;
     }
+    if (this.openedAt > 0 && Date.now() - this.openedAt >= STABLE_CONNECTION_MS) {
+      this.reconnectAttempts = 0;
+    }
+    this.openedAt = 0;
 
     logger.info(`WebSocket closed: code=${event.code}, reason=${event.reason}`);
     this.protocol.stopHeartbeat();

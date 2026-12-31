@@ -129,6 +129,43 @@ describe('WebSocketTransport – reconnect & advanced', () => {
     expect(mockHandlers.failureToReconnect).toHaveBeenCalledTimes(1);
   });
 
+  it('gives up on a server that accepts each socket then closes it', async () => {
+    const transport = createTransport({ maxReconnectOnClose: 2 });
+    const connectPromise = transport.connect();
+    mockWebSocket.onopen?.();
+    await connectPromise;
+
+    for (let i = 0; i < 2; i++) {
+      mockWebSocket.onclose?.({ code: 1000, reason: '' });
+      await vi.advanceTimersByTimeAsync(5000);
+      mockWebSocket.onopen?.();
+    }
+    mockWebSocket.onclose?.({ code: 1000, reason: '' });
+
+    expect(mockHandlers.reconnect).toHaveBeenCalledTimes(2);
+    expect(mockHandlers.failureToReconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['delivered a message', async () => { mockWebSocket.onmessage?.({ data: 'hello' }); }],
+    ['stayed open in silence', async () => { await vi.advanceTimersByTimeAsync(10_000); }],
+  ])('starts the count again after a socket that %s', async (_what, work) => {
+    const transport = createTransport({ maxReconnectOnClose: 1 });
+    const connectPromise = transport.connect();
+    mockWebSocket.onopen?.();
+    await connectPromise;
+
+    for (let i = 0; i < 4; i++) {
+      await work();
+      mockWebSocket.onclose?.({ code: 1006, reason: '' });
+      await vi.advanceTimersByTimeAsync(5000);
+      mockWebSocket.onopen?.();
+    }
+
+    expect(mockHandlers.reconnect).toHaveBeenCalledTimes(4);
+    expect(mockHandlers.failureToReconnect).not.toHaveBeenCalled();
+  });
+
   // ── Close event ──
 
   it('notifies close handler with code and reason', async () => {

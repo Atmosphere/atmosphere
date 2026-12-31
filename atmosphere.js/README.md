@@ -878,6 +878,9 @@ const request = {
 };
 ```
 
+The attempts are counted from the last connection that worked. Over WebSocket that is one that
+delivered a message or stayed open for 10 seconds; over WebTransport, one that delivered a message.
+
 Without a `retryStrategy`, reconnect attempt `n` waits `reconnectInterval * 2^min(n - 1, 5)`
 times a random jitter in `[0.5, 1)`, so `reconnectInterval: 5000` grows to between 80 s and
 160 s. Set `retryStrategy` for another policy: `linear` (`initialDelay * n`), `exponential`

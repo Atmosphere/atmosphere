@@ -110,6 +110,14 @@ describe('ConnectionStatus', () => {
     expect(status.snapshot.lastError?.message).toBe('websocket handshake failed');
   });
 
+  it('says how the last connection ended when no error was raised', () => {
+    const status = new ConnectionStatus();
+    const wrapped = status.wrap({});
+    wrapped.open?.({ transport: 'websocket' } as never);
+    wrapped.failureToReconnect?.({} as never, { status: 1000, reasonPhrase: 'Connection closed' } as never);
+    expect(status.snapshot.lastError?.message).toBe('Connection closed (code 1000)');
+  });
+
   it('transitions reconnecting → lost on failureToReconnect', () => {
     const status = new ConnectionStatus();
     const handlers = status.wrap();

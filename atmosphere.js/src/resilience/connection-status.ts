@@ -26,6 +26,16 @@ import type {
   ConnectionStatusSnapshot,
 } from './types';
 
+/** How the last connection ended, as an error; null when the transport did not say. */
+function closeReason(response: AtmosphereResponse<unknown> | undefined): Error | null {
+  if (!response?.reasonPhrase) {
+    return null;
+  }
+  return new Error(response.status > 0
+    ? `${response.reasonPhrase} (code ${response.status})`
+    : response.reasonPhrase);
+}
+
 /**
  * Tracks the resilience state of an Atmosphere subscription by listening
  * to all eight lifecycle hooks (`open`, `reopen`, `reconnect`, `close`,
@@ -131,7 +141,12 @@ export class ConnectionStatus {
         handlers.clientTimeout?.(request);
       },
       failureToReconnect: (request, response) => {
-        this.markEvent('failureToReconnect', { phase: 'lost' });
+        this.markEvent('failureToReconnect', {
+          phase: 'lost',
+          // A connection the server accepts then closes raises no error: how
+          // the last one ended is the only reason there is.
+          lastError: this.current.lastError ?? closeReason(response),
+        });
         handlers.failureToReconnect?.(request, response);
       },
       message: handlers.message,
