@@ -70,6 +70,12 @@
             <version>${project.version}</version>
             <scope>test</scope>
         </dependency>
+        <!-- Test-scope: the application whose meters the admin metrics read. -->
+        <dependency>
+            <groupId>io.quarkus</groupId>
+            <artifactId>quarkus-micrometer-deployment</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>

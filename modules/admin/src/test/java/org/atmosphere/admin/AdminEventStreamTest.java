@@ -359,4 +359,34 @@ class AdminEventStreamTest {
             closed = true;
         }
     }
+
+    @Test
+    void anEventCountsTheClientsTheMessageWasSentTo() throws Exception {
+        registeredByHand();
+        var client = open(Map.of());
+        var one = open(Map.of("X-Test", "one"));
+        var topic = framework.getBroadcasterFactory().lookup("/app/counted", true);
+        topic.addAtmosphereResource(client.resource());
+        topic.addAtmosphereResource(one.resource());
+
+        assertEquals(2, countOf(client, () -> topic.broadcast("all")));
+        assertEquals(1, countOf(client, () -> topic.broadcast("one", one.resource())));
+        assertEquals(1, countOf(client, () -> topic.broadcast("set", java.util.Set.of(one.resource()))));
+    }
+
+    /** The resource count of the event {@code send} makes the admin stream carry to {@code client}. */
+    private static int countOf(Socket client, Runnable send) throws Exception {
+        client.written.setLength(0);
+        send.run();
+        var event = java.util.regex.Pattern.compile(
+                "\"broadcasterId\":\"/app/counted\",\"resourceCount\":(\\d+)");
+        for (int i = 0; i < 500; i++) {
+            var found = event.matcher(client.written);
+            if (found.find()) {
+                return Integer.parseInt(found.group(1));
+            }
+            Thread.sleep(10);
+        }
+        throw new AssertionError("no event: " + client.written);
+    }
 }

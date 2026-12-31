@@ -170,10 +170,9 @@ public class AdminReadAuthFilter implements ContainerRequestFilter {
                                     String.class)
                             .orElse("false"));
         } catch (RuntimeException e) {
-            // No config backend available (embedded test); default deny
-            // would be too strict for testcontainers, default allow is
-            // safe — the flag is opt-in, so missing config means off.
-            return false;
+            // Not set is off; a setting that cannot be read may be on.
+            logger.debug("Could not read atmosphere.admin.http-read-auth-required; taken as on", e);
+            return true;
         }
     }
 

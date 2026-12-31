@@ -105,7 +105,6 @@ public class AtmosphereAdminAutoConfiguration {
     /** Wires Micrometer metrics into admin — only loaded when Micrometer is on the classpath. */
     @Configuration(proxyBeanMethods = false)
     @ConditionalOnClass(name = "io.micrometer.core.instrument.MeterRegistry")
-    @ConditionalOnBean(AtmosphereAdmin.class)
     static class MicrometerAdminConfiguration implements org.springframework.beans.factory.SmartInitializingSingleton {
         private final AtmosphereAdmin admin;
         private final org.springframework.beans.factory.ObjectProvider<io.micrometer.core.instrument.MeterRegistry> meterRegistryProvider;
@@ -118,7 +117,7 @@ public class AtmosphereAdminAutoConfiguration {
 
         @Override
         public void afterSingletonsInstantiated() {
-            var meterRegistry = meterRegistryProvider.getIfAvailable();
+            var meterRegistry = meterRegistryProvider.getIfUnique();
             if (meterRegistry != null) {
                 admin.setMetricsController(new MetricsController(meterRegistry));
                 logger.debug("Atmosphere Admin: Metrics controller wired (Micrometer)");

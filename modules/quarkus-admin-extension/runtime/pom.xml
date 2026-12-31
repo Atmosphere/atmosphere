@@ -63,6 +63,13 @@
             <optional>true</optional>
         </dependency>
 
+        <!-- Optional: the admin metrics -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-core</artifactId>
+            <optional>true</optional>
+        </dependency>
+
         <!-- Override parent's SLF4J 1.x with Quarkus-compatible version -->
         <dependency>
             <groupId>org.slf4j</groupId>

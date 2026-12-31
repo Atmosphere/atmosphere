@@ -307,4 +307,17 @@ class AdminReadAuthFilterTest {
         when(ctx.getHeaderString("X-Atmosphere-Auth")).thenReturn(authHeader);
         return ctx;
     }
+
+    @Test
+    void aSettingThatCannotBeReadKeepsAnonymousReadsOut() throws Exception {
+        var ctx = mockReadRequest("/api/admin/overview", null, null);
+
+        try (var provider = Mockito.mockStatic(org.eclipse.microprofile.config.ConfigProvider.class)) {
+            provider.when(org.eclipse.microprofile.config.ConfigProvider::getConfig)
+                    .thenThrow(new IllegalStateException("no configuration"));
+            new AdminReadAuthFilter().filter(ctx);
+        }
+
+        verify(ctx).abortWith(Mockito.argThat(response -> response.getStatus() == 401));
+    }
 }

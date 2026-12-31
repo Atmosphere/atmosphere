@@ -196,7 +196,15 @@ public final class AdminEventProducer {
                 return;
             }
             emit(new AdminEvent.MessageBroadcast(
-                    b.getID(), b.getAtmosphereResources().size(), Instant.now()));
+                    b.getID(), recipients(b, deliver), Instant.now()));
+        }
+
+        private static int recipients(Broadcaster b, Deliver deliver) {
+            return switch (deliver.getType()) {
+                case RESOURCE -> 1;
+                case SET -> deliver.getResources().size();
+                case ALL -> b.getAtmosphereResources().size();
+            };
         }
 
         private boolean isAdminBroadcaster(Broadcaster b) {

@@ -172,6 +172,10 @@ public class AdminProducer implements FrameworkInstaller {
             // atmosphere-ai not on classpath
         }
 
+        if (classPresent("io.micrometer.core.instrument.MeterRegistry")) {
+            MetricsAdminWiring.install(wired);
+        }
+
         // Policies, the gateway's check, OWASP matrix and kill switch.
         if (classPresent("org.atmosphere.ai.governance.GovernancePolicy")) {
             GovernanceAdminWiring.install(wired, framework);
