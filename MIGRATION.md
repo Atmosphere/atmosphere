@@ -78,6 +78,12 @@ Already on 4.0? Go to
   together over SSE, streaming or long-polling. A handler's `onStateChange` is now given
   an event of its own for each delivery: compare `event.getResource()`, not the event
   itself, with one kept from an earlier call.
+- **A long-polling request ends after what is being written to it.** `resume()` called
+  while another thread writes the answer takes effect once that is written; the answer
+  was cut short. A heartbeat that is due, or the idle timeout, leaves such a request alone.
+- **An `AsyncIOInterceptor` must not wait for a broadcast to the connection it is
+  writing to**: an HTTP connection is written to by one thread at a time, so it would
+  wait forever.
 - **On a streaming or long-polling connection of an application that uses the room
   protocol, text is sent as UTF-8** unless its content type names a charset. The
   container's default, ISO-8859-1, turned other characters into `?`.
@@ -86,6 +92,8 @@ Already on 4.0? Go to
   its answers: members had no identity, and the `joined`, `join`, `leave` and `message`
   handlers were not called for what `RoomProtocolInterceptor` sends. They are now, and
   `error` is called when the server refuses. The server also understands the older clients.
+- **A direct message reaches every connection of its target**, such as two tabs that
+  joined with the same member id. One of them, in no defined order, got it.
 - **`@RoomAuth` applies on a `@ManagedService`**, and on a handler registered after
   the interceptor or that inherits it, where it was ignored. When handlers declare different
   authorizers, all of them have to agree; one of them, in no defined order, decided

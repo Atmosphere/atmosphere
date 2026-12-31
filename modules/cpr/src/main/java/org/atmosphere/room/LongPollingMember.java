@@ -193,6 +193,20 @@ final class LongPollingMember extends AtmosphereResourceImpl {
         flush();
     }
 
+    /**
+     * The client sent another poll. The one that waits may be a dead connection, which
+     * is closed when the new one is suspended: that is not the client leaving.
+     */
+    void pollsAgain() {
+        lock.lock();
+        try {
+            poll = null;
+            lastPoll = System.nanoTime();
+        } finally {
+            lock.unlock();
+        }
+    }
+
     private void lost(AtmosphereResource disconnected) {
         if (ended(disconnected) && !idle(disconnected)) {
             whenLost.accept(this);
@@ -295,7 +309,7 @@ final class LongPollingMember extends AtmosphereResourceImpl {
                 lock.unlock();
             }
         }
-        waiting.resume();
+        resumeTaken((AtmosphereResourceImpl) waiting);
     }
 
     /**

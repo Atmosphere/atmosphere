@@ -21,6 +21,7 @@ import org.atmosphere.config.service.ManagedService;
 import org.atmosphere.config.service.Message;
 import org.atmosphere.cpr.ApplicationConfig;
 import org.atmosphere.cpr.AtmosphereConfig;
+import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.RawMessage;
 import org.atmosphere.integrationtests.trackingid.TrackingIdServer.Frames;
 import org.atmosphere.room.Room;
@@ -49,6 +50,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -362,8 +364,56 @@ public class RoomTransportsTest {
             var polls = member.polls.get();
             await(() -> member.polls.get() >= polls + 2, "the server ends its idle polls");
             assertTrue(lobby().memberInfo().containsKey(member.id), "it is still a member");
+            // The watcher's idle WebSocket ends in the same sweep as a poll.
+            await(() -> member.text().contains("\"leave\""), "it hears who left: " + member.text());
             lobby().broadcast("{\"type\":\"after\"}");
             await(() -> member.text().contains("after"), "it receives: " + member.text());
+        }
+    }
+
+    /** What a client does whose connection was cut without the server noticing. */
+    @Test
+    void aLongPollingMemberThatPollsAgainWhileItsPollWaitsStaysIn() throws Exception {
+        try (var member = new Client("long-polling")) {
+            member.send(frame("join", "\"memberId\":\"bob\""));
+            await(() -> member.text().contains("join_ack"), "it joins: " + member.text());
+            server.awaitHolder(member.id, "nobody");
+            member.closed = true;
+            var first = server.framework().atmosphereFactory().findResource(member.id).orElseThrow();
+            var second = server.get(PATH, member.id, "long-polling", null);
+            await(() -> server.framework().atmosphereFactory().findResource(member.id)
+                    .filter(r -> r != first && r.isSuspended()).isPresent(), "the second poll waits");
+            assertTrue(lobby().memberInfo().containsKey(member.id), "it is still a member");
+            lobby().broadcast("{\"type\":\"after\"}");
+            assertTrue(second.get(5, TimeUnit.SECONDS).body().contains("after"), "it receives: " + second.get().body());
+            assertFalse(watcher.text().contains("\"leave\""), "nobody is told it left: " + watcher.text());
+        }
+    }
+
+    /** Each of the broadcasters of a long-polling request ends it: not while another one writes to it. */
+    @Test
+    void aPollSharedByBroadcastersIsAnsweredWhole() throws Exception {
+        var extra = server.framework().getBroadcasterFactory().lookup("/extra", true);
+        for (var i = 0; i < 150; i++) {
+            var id = "shared-" + i;
+            var answer = server.get(PATH, id, "long-polling", null);
+            await(() -> server.framework().atmosphereFactory().findResource(id)
+                    .filter(AtmosphereResource::isSuspended).isPresent(), "it polls");
+            var poll = server.framework().atmosphereFactory().findResource(id).orElseThrow();
+            extra.addAtmosphereResource(poll);
+            var both = new CyclicBarrier(2);
+            for (var broadcaster : List.of(server.plainBroadcaster(), extra)) {
+                Thread.ofPlatform().start(() -> {
+                    try {
+                        both.await();
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    }
+                    broadcaster.broadcast(new RawMessage("{\"said\":\"" + "x".repeat(20_000) + "\"}"), poll);
+                });
+            }
+            var body = answer.get(5, TimeUnit.SECONDS).body();
+            assertTrue(body.strip().endsWith("x\"}"), "answer " + i + " is whole: " + body.length());
         }
     }
 
@@ -397,6 +447,32 @@ public class RoomTransportsTest {
             Thread.sleep(300);
             assertFalse(carol.text().contains("psst"), carol.text());
             assertFalse(watcher.text().contains("psst"), watcher.text());
+        }
+    }
+
+    /** A page reloaded without a close message leaves its previous connection in the room for a while. */
+    @Test
+    void aDirectMessageReachesEveryConnectionOfItsTarget() throws Exception {
+        var clients = new ArrayList<Client>();
+        try (var carol = new Client("websocket")) {
+            for (var i = 0; i < 6; i++) {
+                var bob = new Client("long-polling");
+                clients.add(bob);
+                bob.send(frame("join", "\"memberId\":\"bob\""));
+                await(() -> bob.text().contains("join_ack"), "it joins: " + bob.text());
+            }
+            carol.send(frame("join", "\"memberId\":\"carol\""));
+            await(() -> lobby().memberInfo().containsKey(carol.id), "carol joins");
+            carol.send(frame("direct", "\"targetId\":\"bob\",\"data\":\"psst\""));
+            for (var bob : clients) {
+                await(() -> bob.text().contains("psst"), "each hears: " + bob.text());
+                assertEquals(1, bob.text().split("psst", -1).length - 1, "once: " + bob.text());
+            }
+            assertFalse(watcher.text().contains("psst"), watcher.text());
+        } finally {
+            for (var bob : clients) {
+                bob.close();
+            }
         }
     }
 

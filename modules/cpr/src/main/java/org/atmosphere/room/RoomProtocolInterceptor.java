@@ -53,7 +53,7 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Optional;
+import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
@@ -340,6 +340,9 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
         if (Utils.closeMessage(request)) {
             drop(r.uuid());
         } else if (connects && polls) {
+            if (member != null) {
+                member.pollsAgain();
+            }
             // Looked up again then: the client may join while this poll is being suspended.
             r.addEventListener(new PollListener() {
                 @Override
@@ -523,16 +526,19 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
         }
         var room = roomManager.room(direct.room());
 
-        // Resolve member ID to resource UUID
-        var targetUuid = resolveTargetUuid(room, direct.targetId());
-        if (targetUuid.isEmpty()) {
+        // A member may have several connections: two tabs, or a page that was reloaded
+        // while its previous long-polling connection is still held in the room.
+        var targets = connectionsOf(room, direct.targetId());
+        if (targets.isEmpty()) {
             sendError(r, direct.room(), "Member not found: " + direct.targetId());
             return;
         }
 
         var fromId = room.memberOf(r).map(RoomMember::id).orElse(null);
         var encoded = RoomProtocolCodec.encodeMessage(direct.room(), fromId, direct.data());
-        room.sendTo(encoded, targetUuid.get());
+        for (var uuid : targets) {
+            room.sendTo(encoded, uuid);
+        }
 
         logger.debug("Handled DIRECT from {} to {} in room '{}'",
                 r.uuid(), direct.targetId(), direct.room());
@@ -652,13 +658,12 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
         }
     }
 
-    private Optional<String> resolveTargetUuid(Room room, String memberId) {
-        for (var entry : room.memberInfo().entrySet()) {
-            if (entry.getValue().id().equals(memberId)) {
-                return Optional.of(entry.getKey());
-            }
-        }
-        return Optional.empty();
+    /** The uuids of the connections that joined {@code room} as {@code memberId}. */
+    private static List<String> connectionsOf(Room room, String memberId) {
+        return room.memberInfo().entrySet().stream()
+                .filter(entry -> entry.getValue().id().equals(memberId))
+                .map(Map.Entry::getKey)
+                .toList();
     }
 
     /** Take what the room's cache holds for {@code r}'s connection. */
