@@ -68,8 +68,9 @@ public final class PolicyAdmissionGate {
      * the endpoints. An empty list is treated as implicit admit.
      *
      * <p>The caller has to call {@link #postResponse} once, whatever ends the turn, a
-     * denial included. {@link #admit(AtmosphereFramework, AiRequest, TurnAdmission)}
-     * is simpler.</p>
+     * denial included. With a {@link ConcurrencyLimitPolicy}, use
+     * {@link #admit(AtmosphereFramework, AiRequest, TurnAdmission)}: after a denial by
+     * the limit itself, the response phase frees the slot of another turn.</p>
      */
     public static Result admit(AtmosphereFramework framework, AiRequest request) {
         return admit(framework, request, null);

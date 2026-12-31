@@ -51,7 +51,7 @@ Already on 4.0? Go to
   with `PolicyContext.admission().onEnd(...)`; `admission()` is `null` for a caller
   that runs the response phase once per turn instead. A policy that wraps another
   passes it the context, or `context.withRequest(...)`; with a new `PolicyContext`,
-  what the other holds is never given back.
+  what the other holds is given back too early or never.
 - **`PolicyContext` has a fourth component**, `admission`. The constructor with three
   is still there; a record pattern on it needs the fourth.
 - **`AuthInterceptor` without a `TokenValidator` rejects every request**, with an
