@@ -97,17 +97,24 @@ public final class GovernancePolicies {
     }
 
     /**
-     * From the application's class loader, whichever thread asks first. The thread's
-     * counts too when it extends the application's, or when the application has none
-     * to go by; any other may be that of another application.
+     * From the application's class loader and the framework's, whichever thread asks
+     * first. The thread's counts too when it extends the application's, or when the
+     * application has none to go by; any other may be that of another application.
      */
     private static List<GovernancePolicy> load(AtmosphereConfig cfg) {
         var thread = Thread.currentThread().getContextClassLoader();
         var application = applicationLoader(cfg);
         var loaders = new LinkedHashSet<ClassLoader>();
-        loaders.add(application != null ? application : GovernancePolicies.class.getClassLoader());
+        if (application != null) {
+            loaders.add(application);
+        }
+        // An embedded container may give the application a loader that does not see it.
+        loaders.add(GovernancePolicies.class.getClassLoader());
         if (application == null || isAncestor(application, thread)) {
             loaders.add(thread);
+        } else if (loaders.stream().noneMatch(loader -> isAncestor(thread, loader))) {
+            logger.warn("The class loader {} of the current thread is not the application's: "
+                    + "a GovernancePolicy registered in it is NOT enforced", thread);
         }
         var policies = new ArrayList<GovernancePolicy>();
         var seen = new HashSet<Class<?>>();

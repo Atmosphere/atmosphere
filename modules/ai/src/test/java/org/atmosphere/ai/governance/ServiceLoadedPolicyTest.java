@@ -89,6 +89,40 @@ class ServiceLoadedPolicyTest {
         assertEquals(List.of("slots"), names(services, ClassLoader.getPlatformClassLoader()));
     }
 
+    /** As when the container is embedded by an application that has a loader of its own. */
+    @Test
+    void theContainersLoaderMayNotSeeTheApplication() throws Exception {
+        var urls = new URL[]{classPath.toUri().toURL(),
+                GovernancePolicies.class.getProtectionDomain().getCodeSource().getLocation(),
+                Slots.class.getProtectionDomain().getCodeSource().getLocation()};
+        var container = new ClassLoader(ClassLoader.getPlatformClassLoader()) { };
+        var context = org.mockito.Mockito.mock(jakarta.servlet.ServletContext.class);
+        org.mockito.Mockito.when(context.getClassLoader()).thenReturn(container);
+        var embedding = new AtmosphereFramework() {
+            @Override
+            public jakarta.servlet.ServletContext getServletContext() {
+                return context;
+            }
+        };
+        try (var own = new URLClassLoader(urls, before) {
+            @Override
+            protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (!name.startsWith("org.atmosphere.ai.")) {
+                    return super.loadClass(name, resolve);
+                }
+                var loaded = findLoadedClass(name);
+                return loaded != null ? loaded : findClass(name);
+            }
+        }) {
+            Thread.currentThread().setContextClassLoader(own);
+            var found = (List<?>) own.loadClass(GovernancePolicies.class.getName())
+                    .getMethod("installed", AtmosphereFramework.class).invoke(null, embedding);
+            assertEquals(List.of(Unlinkable.class.getName(), Slots.class.getName()), found.stream().map(p -> p.getClass().getName()).toList());
+        } finally {
+            embedding.destroy();
+        }
+    }
+
     @Test
     void aThreadOfAnotherApplicationDoesNotBringItsPolicies() {
         assertEquals(List.of(), names(before, new ClassLoader(null) {

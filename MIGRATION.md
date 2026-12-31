@@ -39,8 +39,8 @@ Already on 4.0? Go to
 - **Two policies with the same name** count as one for `PolicyAdmissionGate` and the
   admin routes, as they do for the endpoints: the first applies, one registered as a
   service before one that is published.
-- **`ConcurrencyLimitPolicy` no longer counts tool calls, dispatches to another agent
-  and subtasks.** Each took a slot that was never given back.
+- **`ConcurrencyLimitPolicy` no longer counts tool calls and subtasks.** Each took a
+  slot that was never given back.
 - **`AuthInterceptor` without a `TokenValidator` rejects every request**, with an
   error in the log. It let every request through. Set
   `org.atmosphere.auth.tokenValidator`, pass a validator to its constructor, or

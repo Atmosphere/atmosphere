@@ -38,8 +38,8 @@ import java.util.function.Function;
  * user's rate is fine, 20 concurrent streams explode the back-pressure
  * budget. A concurrency cap of 2-3 keeps per-user cost bounded.</p>
  *
- * <p>A tool call, a dispatch to another agent and a subtask take no slot and are
- * always admitted: they have no response phase to release it in.</p>
+ * <p>A tool call and a subtask take no slot and are always admitted: they have no
+ * response phase to release it in.</p>
  *
  * <h2>Pair with the pipeline</h2>
  * The post-response phase on this policy is what releases the slot. For
