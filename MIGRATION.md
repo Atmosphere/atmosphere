@@ -79,6 +79,17 @@ Already on 4.0? Go to
 - **wAsync sends the headers of a request over gRPC**, as call metadata, and uses
   TLS for an `https`, `wss` or `grpcs` address. It ignored the headers before, and
   never used TLS: use `http` for a gRPC server that has none.
+- **atmosphere.js gives up on a server that accepts each WebSocket and closes it.** The
+  reconnect count starts again when a connection delivered a message or stayed open for
+  10 seconds, no longer as soon as it opens. The delay between attempts then grows, and
+  `failureToReconnect` is called after `maxReconnectOnClose` attempts, where the client
+  went on for ever.
+- **The MCP endpoint of an agent or a coordinator no longer lists its file, plan and
+  `delegate_task` tools.** They work on what a turn holds, so every call from an MCP
+  client failed. A `ToolExecutor` of yours that needs a turn returns `true` from
+  `needsTurn()` to be left out as well.
+- **`/api/admin/metrics` answers with the application's metrics** when Micrometer is
+  there, on Spring Boot and Quarkus. It said that Micrometer was not on the classpath.
 
 ### To 4.0.85, from 4.0.84
 
