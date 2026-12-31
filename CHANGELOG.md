@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.85] - 2026-12-31
+
+### Fixed
+
+- a request whose token cannot be read is rejected with a 401
+
+### Changed
+
+- the README links to the upgrade notes of every 4.0 release
+
 ## [4.0.84] - 2026-12-30
 
 ### Added
