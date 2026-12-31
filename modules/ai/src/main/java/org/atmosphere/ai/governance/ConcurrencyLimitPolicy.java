@@ -38,9 +38,8 @@ import java.util.function.Function;
  * user's rate is fine, 20 concurrent streams explode the back-pressure
  * budget. A concurrency cap of 2-3 keeps per-user cost bounded.</p>
  *
- * <p>Only turns count. What a turn asks permission for on its way (a tool call, a
- * dispatch to another agent, a subtask) has no response phase to release a slot in,
- * and is always admitted.</p>
+ * <p>A tool call, a dispatch to another agent and a subtask take no slot and are
+ * always admitted: they have no response phase to release it in.</p>
  *
  * <h2>Pair with the pipeline</h2>
  * The post-response phase on this policy is what releases the slot. For
@@ -147,7 +146,7 @@ public final class ConcurrencyLimitPolicy implements GovernancePolicy {
         }
     }
 
-    /** The other intents are built by the framework, which marks them in their metadata. */
+    /** Not a tool call, a dispatch or a subtask, which the framework marks in the metadata. */
     private static boolean isTurn(AiRequest request) {
         var metadata = request.metadata();
         return metadata == null || !(metadata.containsKey("tool_name") && "call_tool".equals(metadata.get("action"))

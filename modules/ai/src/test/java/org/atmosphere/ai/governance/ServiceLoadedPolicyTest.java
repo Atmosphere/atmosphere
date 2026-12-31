@@ -85,21 +85,52 @@ class ServiceLoadedPolicyTest {
     }
 
     @Test
-    void theFirstLookupMayComeFromAThreadThatDoesNotSeeTheApplication() throws Exception {
+    void theFirstLookupMayComeFromAThreadThatDoesNotSeeTheApplication() {
+        assertEquals(List.of("slots"), names(services, ClassLoader.getPlatformClassLoader()));
+    }
+
+    @Test
+    void aThreadOfAnotherApplicationDoesNotBringItsPolicies() {
+        assertEquals(List.of(), names(before, new ClassLoader(null) {
+            @Override
+            protected Class<?> findClass(String name) throws ClassNotFoundException {
+                return services.loadClass(name);
+            }
+
+            @Override
+            protected java.util.Enumeration<URL> findResources(String name) throws java.io.IOException {
+                return services.getResources(name);
+            }
+        }));
+    }
+
+    @Test
+    void aThreadWhoseLoaderExtendsTheApplicationsAddsItsOwn() {
+        assertEquals(List.of("slots"), names(before, services));
+        int created = Slots.CREATED.get();
+        try (var child = new URLClassLoader(new URL[0], services)) {
+            assertEquals(List.of("slots"), names(services, child));
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+        assertEquals(created + 1, Slots.CREATED.get(), "one seen from both loaders is created once");
+    }
+
+    /** What a new application finds when a thread with that loader is the first to ask. */
+    private static List<String> names(ClassLoader application, ClassLoader thread) {
         var context = org.mockito.Mockito.mock(jakarta.servlet.ServletContext.class);
-        org.mockito.Mockito.when(context.getClassLoader()).thenReturn(services);
-        var application = new AtmosphereFramework() {
+        org.mockito.Mockito.when(context.getClassLoader()).thenReturn(application);
+        var framework = new AtmosphereFramework() {
             @Override
             public jakarta.servlet.ServletContext getServletContext() {
                 return context;
             }
         };
         try {
-            Thread.currentThread().setContextClassLoader(ClassLoader.getPlatformClassLoader());
-            assertEquals(List.of("slots"),
-                    GovernancePolicies.installed(application).stream().map(GovernancePolicy::name).toList());
+            Thread.currentThread().setContextClassLoader(thread);
+            return GovernancePolicies.installed(framework).stream().map(GovernancePolicy::name).toList();
         } finally {
-            application.destroy();
+            framework.destroy();
         }
     }
 
@@ -133,6 +164,11 @@ class ServiceLoadedPolicyTest {
 
     /** Keeps state, as a rate limit or a kill switch does. */
     public static final class Slots implements GovernancePolicy {
+        static final java.util.concurrent.atomic.AtomicInteger CREATED = new java.util.concurrent.atomic.AtomicInteger();
+
+        public Slots() {
+            CREATED.incrementAndGet();
+        }
 
         private final GovernancePolicy limit = new ConcurrencyLimitPolicy("slots", 1);
 

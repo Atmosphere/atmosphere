@@ -303,7 +303,7 @@ public class PoliciesConfig {
 
 `AtmosphereAiAutoConfiguration` also bridges Spring-managed `GovernancePolicy` beans onto `POLICIES_PROPERTY` automatically — so custom-coded policies work by dropping an `@Component` bean into the context.
 
-For non-Spring deployments, register a `GovernancePolicy` `ServiceLoader` entry at `META-INF/services/org.atmosphere.ai.governance.GovernancePolicy`. Each application creates one instance of it, which its endpoints, `PolicyAdmissionGate` and the admin routes share.
+For non-Spring deployments, register a `GovernancePolicy` `ServiceLoader` entry at `META-INF/services/org.atmosphere.ai.governance.GovernancePolicy`. Each application uses one instance of it, which its endpoints, `PolicyAdmissionGate` and the admin routes share.
 
 ---
 

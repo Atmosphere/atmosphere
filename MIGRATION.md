@@ -39,14 +39,14 @@ Already on 4.0? Go to
 - **Two policies with the same name** count as one for `PolicyAdmissionGate` and the
   admin routes, as they do for the endpoints: the first applies, one registered as a
   service before one that is published.
-- **`ConcurrencyLimitPolicy` counts turns only.** A tool call, a dispatch to another
-  agent or a subtask took a slot that was never given back.
+- **`ConcurrencyLimitPolicy` no longer counts tool calls, dispatches to another agent
+  and subtasks.** Each took a slot that was never given back.
 - **`AuthInterceptor` without a `TokenValidator` rejects every request**, with an
   error in the log. It let every request through. Set
   `org.atmosphere.auth.tokenValidator`, pass a validator to its constructor, or
   remove the interceptor.
 - **`@RoomAuth` applies on a `@ManagedService`**, and on a handler registered after
-  the interceptor, where it was ignored. When handlers declare different
+  the interceptor or that inherits it, where it was ignored. When handlers declare different
   authorizers, all of them have to agree; one of them, in no defined order, decided
   before. One that cannot be created refuses every room operation instead of
   allowing it.

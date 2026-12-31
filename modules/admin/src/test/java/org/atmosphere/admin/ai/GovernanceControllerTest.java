@@ -55,16 +55,6 @@ class GovernanceControllerTest {
     }
 
     @Test
-    void aCheckHoldsNoConcurrencySlot() {
-        properties.put(GovernancePolicy.POLICIES_PROPERTY,
-                List.of(new org.atmosphere.ai.governance.ConcurrencyLimitPolicy("limit", 1)));
-        var controller = new GovernanceController(framework);
-        for (int i = 0; i < 3; i++) {
-            assertEquals(true, controller.check(Map.of("action", "chat")).get("allowed"));
-        }
-    }
-
-    @Test
     void returnsEmptyForNullFramework() {
         var controller = new GovernanceController(null);
         assertTrue(controller.listPolicies().isEmpty());

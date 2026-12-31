@@ -32,8 +32,6 @@ import org.atmosphere.ai.governance.YamlPolicyParser;
 import org.atmosphere.ai.governance.compliance.ComplianceMatrix;
 import org.atmosphere.ai.governance.owasp.OwaspAgenticMatrix;
 import org.atmosphere.cpr.AtmosphereFramework;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -60,8 +58,6 @@ import java.util.ServiceLoader;
  * intend.</p>
  */
 public final class GovernanceController {
-
-    private static final Logger logger = LoggerFactory.getLogger(GovernanceController.class);
 
     private final AtmosphereFramework framework;
 
@@ -191,7 +187,6 @@ public final class GovernanceController {
         var request = new AiRequest(message == null ? "" : message,
                 "", null, null, null, agentId, null, metadata, List.of());
         var policies = readPolicies();
-        var admittedBy = new ArrayList<GovernancePolicy>(policies.size());
 
         String matchedName = null;
         String matchedSource = null;
@@ -242,10 +237,8 @@ public final class GovernanceController {
                 if (!allowed) {
                     break;
                 }
-                admittedBy.add(policy);
             }
         }
-        release(admittedBy, request);
         var durationMs = (System.nanoTime() - start) / 1_000_000.0;
         var response = new LinkedHashMap<String, Object>();
         response.put("allowed", allowed);
@@ -771,17 +764,6 @@ public final class GovernanceController {
 
     private static String asString(Object value) {
         return value == null ? null : value.toString();
-    }
-
-    /** A check is not followed by a turn: what a policy holds for one, such as a concurrency slot, is given back. */
-    private static void release(List<GovernancePolicy> policies, AiRequest request) {
-        for (var policy : policies) {
-            try {
-                policy.evaluate(PolicyContext.postResponse(request, ""));
-            } catch (RuntimeException e) {
-                logger.warn("Policy {} failed at the end of a check", policy.name(), e);
-            }
-        }
     }
 
     /** The policies the application's endpoints enforce, as the same instances. */
