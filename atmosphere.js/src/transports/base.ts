@@ -72,9 +72,10 @@ export abstract class BaseTransport<T = unknown> {
   private _offlineQueue: OfflineQueue | null = null;
   /**
    * Reconnect attempts made since the connection last worked. Each transport
-   * increments it when it schedules a reconnect and resets it to 0 on open;
-   * WebTransport resets it only once a session delivered a message, so
-   * sessions that open and fail at once still run the quota out.
+   * increments it when it schedules a reconnect and resets it to 0 on open,
+   * but for WebTransport, once a session delivered a message, and WebSocket,
+   * once a socket delivered one or stayed open: connections that open and fail
+   * at once still run the quota out.
    */
   protected reconnectAttempts = 0;
 

@@ -166,6 +166,23 @@ describe('WebSocketTransport – reconnect & advanced', () => {
     expect(mockHandlers.failureToReconnect).not.toHaveBeenCalled();
   });
 
+  it('tells the truth about a retry when a quiet socket fails', async () => {
+    const transport = createTransport({ maxReconnectOnClose: 1 });
+    const connectPromise = transport.connect();
+    mockWebSocket.onopen?.();
+    await connectPromise;
+    mockWebSocket.onclose?.({ code: 1006, reason: '' });
+    await vi.advanceTimersByTimeAsync(5000);
+    mockWebSocket.onopen?.();
+
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    mockWebSocket.onerror?.({});
+    mockWebSocket.onclose?.({ code: 1006, reason: '' });
+
+    expect(mockHandlers.error).toHaveBeenLastCalledWith(expect.objectContaining({ willRetry: true, attempt: 0 }));
+    expect(mockHandlers.reconnect).toHaveBeenCalledTimes(2);
+  });
+
   // ── Close event ──
 
   it('notifies close handler with code and reason', async () => {

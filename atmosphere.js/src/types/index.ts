@@ -240,8 +240,10 @@ export interface AtmosphereError extends Error {
   willRetry?: boolean;
   /**
    * Reconnect attempt this failure belongs to: 0 for the initial connection
-   * or for an open connection that fails, `n` for the n-th reconnect attempt
-   * since the connection was last open.
+   * or for a working connection that fails, `n` for the n-th reconnect attempt
+   * since the connection last worked. A WebSocket works once it delivered a
+   * message or stayed open for 10 seconds, WebTransport once it delivered a
+   * message, the other transports once open.
    */
   attempt?: number;
 }
@@ -399,7 +401,7 @@ export interface AtmosphereInterceptor {
  *
  * `attempt` below is the number of the reconnect attempt being scheduled:
  * 1 for the first reconnect after a drop, 2 for the next, and so on. It goes
- * back to 1 once a connection opens again. Delays computed from a strategy
+ * back to 1 once a connection works again (see {@link AtmosphereError.attempt}). Delays computed from a strategy
  * are deterministic (no jitter); add your own in `customCalculate` if many
  * clients may reconnect at once.
  *

@@ -66,6 +66,7 @@ export class WebSocketTransport<T = unknown> extends BaseTransport<T> {
 
         this.ws.onerror = () => {
           const error = new Error('WebSocket connection error');
+          this.noteConnectionEnded();
           if (!this.aborted) {
             // The browser fires onclose right after onerror, and handleClose
             // reconnects while the quota allows it.
@@ -137,7 +138,7 @@ export class WebSocketTransport<T = unknown> extends BaseTransport<T> {
   private handleOpen(): void {
     // reconnectAttempts is not reset here: a server that refuses the client
     // may accept the socket and close it at once. The connection works once it
-    // delivered a message (deliver()), or stayed open (handleClose()).
+    // delivered a message (deliver()), or stayed open (noteConnectionEnded()).
     this.openedAt = Date.now();
     logger.info('WebSocket connection established');
 
@@ -232,14 +233,19 @@ export class WebSocketTransport<T = unknown> extends BaseTransport<T> {
     this.notifyMessage(response);
   }
 
-  private handleClose(event: CloseEvent): void {
-    if (this.aborted || this.request.closed) {
-      return;
-    }
+  /** The socket failed or closed: one that stayed open worked, so the reconnect count starts again. */
+  private noteConnectionEnded(): void {
     if (this.openedAt > 0 && Date.now() - this.openedAt >= STABLE_CONNECTION_MS) {
       this.reconnectAttempts = 0;
     }
     this.openedAt = 0;
+  }
+
+  private handleClose(event: CloseEvent): void {
+    if (this.aborted || this.request.closed) {
+      return;
+    }
+    this.noteConnectionEnded();
 
     logger.info(`WebSocket closed: code=${event.code}, reason=${event.reason}`);
     this.protocol.stopHeartbeat();

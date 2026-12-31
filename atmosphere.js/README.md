@@ -409,7 +409,8 @@ reconnect attempt and `false` when nothing more is attempted for it: `reconnect`
 reconnect quota is spent (`failureToReconnect` fires as well), the initial SSE, streaming,
 long-polling or WebTransport connection failed (`subscribe()` rejects or falls back), or a
 message was not delivered (`isSendError`). `attempt` is 0 for the initial connection or a
-drop of an open one, and `n` for the n-th reconnect attempt since the connection was last open.
+drop of a working one, and `n` for the n-th reconnect attempt since the connection last worked
+(see [Configuring fallback + reconnect](#configuring-fallback--reconnect)).
 
 ## Framework Hooks
 
