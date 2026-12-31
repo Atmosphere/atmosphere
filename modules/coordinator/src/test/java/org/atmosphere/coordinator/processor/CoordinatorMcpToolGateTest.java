@@ -170,4 +170,21 @@ class CoordinatorMcpToolGateTest {
         assertTrue(result.get("isError").asBoolean(), result.toString());
         assertEquals(List.of(), RAN);
     }
+
+    /** The harness gives the coordinator its workspace, plan and fleet tools: they only work in a turn. */
+    @Test
+    void theToolsThatNeedATurnAreNotListed() {
+        var handler = (McpHandler) framework.getAtmosphereHandlers()
+                .get("/atmosphere/agent/mcp-gate-coordinator/mcp").atmosphereHandler();
+        var resource = mock(AtmosphereResource.class);
+        when(resource.getRequest()).thenReturn(mock(AtmosphereRequest.class));
+        when(resource.uuid()).thenReturn("mcp-caller");
+        var response = handler.protocolHandler().handleMessage(resource,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}");
+        var names = new java.util.TreeSet<String>();
+        JsonMapper.builder().build().readTree(response).get("result").get("tools")
+                .forEach(tool -> names.add(tool.get("name").stringValue()));
+
+        assertEquals(new java.util.TreeSet<>(List.of("order_status", "issue_refund", "delete_user", "task")), names);
+    }
 }

@@ -60,4 +60,16 @@ public interface ToolExecutor {
                            Map<Class<?>, Object> injectables) throws Exception {
         return execute(arguments);
     }
+
+    /**
+     * Whether the tool only works in a model's turn, on what the turn holds (its
+     * workspace, its plan, its fleet, someone to ask). A surface that runs tools
+     * with no turn, such as an MCP server, does not offer it.
+     *
+     * @return {@code false} unless the tool says otherwise
+     * @since 4.0.86
+     */
+    default boolean needsTurn() {
+        return false;
+    }
 }

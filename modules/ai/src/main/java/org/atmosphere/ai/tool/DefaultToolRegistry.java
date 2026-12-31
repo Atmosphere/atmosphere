@@ -163,6 +163,11 @@ public class DefaultToolRegistry implements ToolRegistry {
 
         ToolExecutor executor = new ToolExecutor() {
             @Override
+            public boolean needsTurn() {
+                return instance instanceof TurnTool;
+            }
+
+            @Override
             public Object execute(Map<String, Object> args) throws Exception {
                 return execute(args, Map.of());
             }

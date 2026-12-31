@@ -215,7 +215,9 @@ public final class PolicyAdmissionGate {
      * on EVERY terminal path — success, error, cancel, denial — or acquired state leaks
      * (Correctness Invariant #2: after three leaked slots a 3-max concurrency
      * policy denies the subject forever). The streaming pipeline runs this
-     * phase itself, and a caller that passes a {@link TurnAdmission} closes that instead.</p>
+     * phase itself, and a caller that passes a {@link TurnAdmission} closes that instead,
+     * as one with a {@link ConcurrencyLimitPolicy} has to: called after a denial by the
+     * limit itself, this frees the slot of another turn.</p>
      *
      * <p>Denials are recorded and logged, not returned: by this phase the
      * response has already been delivered, so the value of a deny is the

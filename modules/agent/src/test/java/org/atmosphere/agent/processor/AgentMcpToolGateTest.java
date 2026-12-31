@@ -205,4 +205,21 @@ class AgentMcpToolGateTest {
         assertFalse(callAgent("mcp-gate-store", "wipe", "{}", null).get("isError").asBoolean());
         assertEquals(List.of("wipe"), RAN);
     }
+
+    /** The harness gives the agent its workspace, plan and fleet tools: they only work in a turn. */
+    @Test
+    void theToolsThatNeedATurnAreNotListed() {
+        var handler = (McpHandler) framework.getAtmosphereHandlers()
+                .get("/atmosphere/agent/mcp-gate-shop/mcp").atmosphereHandler();
+        var resource = mock(AtmosphereResource.class);
+        when(resource.getRequest()).thenReturn(mock(AtmosphereRequest.class));
+        when(resource.uuid()).thenReturn("mcp-caller");
+        var response = handler.protocolHandler().handleMessage(resource,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}");
+        var names = new java.util.TreeSet<String>();
+        JsonMapper.builder().build().readTree(response).get("result").get("tools")
+                .forEach(tool -> names.add(tool.get("name").stringValue()));
+
+        assertEquals(new java.util.TreeSet<>(List.of("order_status", "issue_refund", "delete_user")), names);
+    }
 }

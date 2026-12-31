@@ -94,6 +94,11 @@ public final class PlanningTools {
     private static ToolExecutor executor(String defaultAgentId) {
         return new ToolExecutor() {
             @Override
+            public boolean needsTurn() {
+                return true;
+            }
+
+            @Override
             public Object execute(Map<String, Object> arguments) throws Exception {
                 return execute(arguments, Map.of());
             }

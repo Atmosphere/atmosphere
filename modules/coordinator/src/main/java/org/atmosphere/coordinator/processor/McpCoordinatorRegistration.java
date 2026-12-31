@@ -79,8 +79,8 @@ final class McpCoordinatorRegistration {
 
             // Bridge @AiTool methods (from ToolRegistry) into MCP tools.
             for (var tool : toolRegistry.allTools()) {
-                if (org.atmosphere.ai.human.AskHumanTool.isBuiltIn(tool)) {
-                    // An MCP call has no turn to ask a person in.
+                if (tool.executor().needsTurn()) {
+                    // An MCP call has no turn: no workspace, plan or fleet, nobody to ask.
                     continue;
                 }
                 List<McpRegistry.ParamEntry> params = new ArrayList<>();

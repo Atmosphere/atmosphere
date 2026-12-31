@@ -259,6 +259,11 @@ public final class FileSystemTools {
     private static ToolExecutor fsExecutor(FsOperation operation) {
         return new ToolExecutor() {
             @Override
+            public boolean needsTurn() {
+                return true;
+            }
+
+            @Override
             public Object execute(Map<String, Object> arguments) throws Exception {
                 return execute(arguments, Map.of());
             }

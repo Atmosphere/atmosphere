@@ -118,6 +118,11 @@ public final class AskHumanTool {
     /** Asks through the turn's desk; with no injectables there is no turn, and it says so. */
     private static final class Executor implements ToolExecutor {
         @Override
+        public boolean needsTurn() {
+            return true;
+        }
+
+        @Override
         public Object execute(Map<String, Object> arguments) {
             return execute(arguments, Map.of());
         }

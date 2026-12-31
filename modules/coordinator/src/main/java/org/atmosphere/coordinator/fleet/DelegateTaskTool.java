@@ -18,6 +18,7 @@ package org.atmosphere.coordinator.fleet;
 import org.atmosphere.ai.annotation.AiTool;
 import org.atmosphere.ai.annotation.Param;
 import org.atmosphere.ai.tool.ToolFailedException;
+import org.atmosphere.ai.tool.TurnTool;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -41,7 +42,7 @@ import java.util.Map;
  * and the model reads the {@code delegate_task …} text, for a deny the
  * synthetic failure text of the denied {@link AgentResult}.</p>
  */
-public final class DelegateTaskTool {
+public final class DelegateTaskTool implements TurnTool {
 
     private static final Logger logger = LoggerFactory.getLogger(DelegateTaskTool.class);
 
