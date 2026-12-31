@@ -354,4 +354,24 @@ public class AtmosphereInterceptorTest {
         }
         assertTrue(postInspected.get());
     }
+
+    @Test
+    public void aRemapKeepsTheSkipAnInterceptorAskedFor() throws ServletException, IOException {
+        framework.addAtmosphereHandler("/*", handler);
+        var action = new Action[]{Action.CONTINUE};
+        framework.interceptor(new AtmosphereInterceptorAdapter() {
+            @Override
+            public Action inspect(AtmosphereResource r) {
+                r.getRequest().setAttribute(FrameworkConfig.NEW_MAPPING, "true");
+                return action[0];
+            }
+        });
+
+        processor.service(new AtmosphereRequestImpl.Builder().pathInfo("/a").build(), AtmosphereResponseImpl.newInstance());
+        Mockito.verify(handler, Mockito.times(1)).onRequest(Mockito.any());
+
+        action[0] = Action.SKIP_ATMOSPHEREHANDLER;
+        processor.service(new AtmosphereRequestImpl.Builder().pathInfo("/a").build(), AtmosphereResponseImpl.newInstance());
+        Mockito.verify(handler, Mockito.times(1)).onRequest(Mockito.any());
+    }
 }

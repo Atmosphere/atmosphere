@@ -239,6 +239,10 @@ public abstract class AsynchronousProcessor implements AsyncSupport<AtmosphereRe
                 }
                 resource = configureWorkflow(resource, handlerWrapper, req, res);
                 resource.setBroadcaster(handlerWrapper.broadcaster());
+                if (a.type() == Action.TYPE.SKIP_ATMOSPHEREHANDLER) {
+                    // Asked for the request, whatever handler it is mapped to now.
+                    req.setAttribute(SKIP_ATMOSPHEREHANDLER.name(), Boolean.TRUE);
+                }
             }
 
             //Unit test mock the request and will throw NPE.
