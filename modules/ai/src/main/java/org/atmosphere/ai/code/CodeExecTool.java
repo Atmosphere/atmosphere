@@ -67,6 +67,11 @@ public final class CodeExecTool {
     private static ToolExecutor executor() {
         return new ToolExecutor() {
             @Override
+            public boolean needsTurn() {
+                return true;
+            }
+
+            @Override
             public Object execute(Map<String, Object> arguments) throws Exception {
                 // No injectables available — code execution requires a session sandbox.
                 return execute(arguments, Map.of());
