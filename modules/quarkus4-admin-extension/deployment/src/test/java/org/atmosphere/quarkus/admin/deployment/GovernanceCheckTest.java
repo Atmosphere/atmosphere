@@ -19,7 +19,10 @@ import io.quarkus.test.QuarkusExtensionTest;
 import io.quarkus.test.common.http.TestHTTPResource;
 import org.atmosphere.ai.governance.DenyListPolicy;
 import org.atmosphere.ai.governance.GovernancePolicy;
+import org.atmosphere.ai.governance.PolicyContext;
+import org.atmosphere.ai.governance.PolicyDecision;
 import org.atmosphere.quarkus.runtime.LazyAtmosphereConfigurator;
+import org.jboss.shrinkwrap.api.asset.StringAsset;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
@@ -39,7 +42,9 @@ public class GovernanceCheckTest {
 
     @RegisterExtension
     static final QuarkusExtensionTest unitTest = new QuarkusExtensionTest()
-            .withApplicationRoot(jar -> jar.addClass(GovernanceCheckTest.class))
+            .withApplicationRoot(jar -> jar.addClass(GovernanceCheckTest.class)
+                    .addAsResource(new StringAsset(Registered.class.getName()),
+                            "META-INF/services/" + GovernancePolicy.class.getName()))
             .overrideConfigKey("quarkus.http.test-port", "0");
 
     @TestHTTPResource("/api/admin/governance/")
@@ -58,6 +63,40 @@ public class GovernanceCheckTest {
 
         assertTrue(send(request("policies").GET()).contains("no-drop"));
         assertFalse(send(request("owasp").GET()).contains("\"total_rows\":0"));
+    }
+
+    @Test
+    public void aPolicyRegisteredAsAServiceIsAnsweredFor() throws Exception {
+        var denied = check("a word nobody may say: xyzzy");
+        assertTrue(denied.contains("\"allowed\":false"), denied);
+        assertTrue(denied.contains("\"matched_policy\":\"registered\""), denied);
+        assertTrue(send(request("policies").GET()).contains("registered"));
+    }
+
+    /** Registered in {@code META-INF/services}, as an application without Spring does. */
+    public static class Registered implements GovernancePolicy {
+
+        private final GovernancePolicy words = new DenyListPolicy("registered", "xyzzy");
+
+        @Override
+        public String name() {
+            return words.name();
+        }
+
+        @Override
+        public String source() {
+            return words.source();
+        }
+
+        @Override
+        public String version() {
+            return words.version();
+        }
+
+        @Override
+        public PolicyDecision evaluate(PolicyContext context) {
+            return words.evaluate(context);
+        }
     }
 
     private String check(String message) throws Exception {

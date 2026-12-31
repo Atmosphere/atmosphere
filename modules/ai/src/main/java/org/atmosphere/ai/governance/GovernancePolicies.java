@@ -15,11 +15,13 @@
  */
 package org.atmosphere.ai.governance;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
 
+import org.atmosphere.cpr.AtmosphereConfig;
 import org.atmosphere.cpr.AtmosphereFramework;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -45,38 +47,70 @@ public final class GovernancePolicies {
 
     private static final Logger logger = LoggerFactory.getLogger(GovernancePolicies.class);
 
+    /** Holds the discovered policies of a framework, among its own properties. */
+    private static final String DISCOVERED_PROPERTY = GovernancePolicies.class.getName() + ".discovered";
+
+    /** A class path that cannot be read at all fails on every attempt. */
+    private static final int MAX_LOAD_FAILURES = 100;
+
     private GovernancePolicies() {
     }
 
     /**
      * Merge ServiceLoader-discovered and framework-scoped governance policies,
-     * deduplicated by name. Returns an empty list when {@code framework} is
-     * {@code null} or no policies are installed.
+     * deduplicated by name. Returns an empty list when no policies are installed.
+     *
+     * <p>The discovered policies are loaded once per framework, so every caller
+     * gets the same instances: a policy that keeps state (a rate limit, a kill
+     * switch) has one, whichever surface evaluates or changes it.</p>
      */
     public static List<GovernancePolicy> installed(AtmosphereFramework framework) {
         var merged = new LinkedHashMap<String, GovernancePolicy>();
-        try {
-            for (var p : ServiceLoader.load(GovernancePolicy.class)) {
-                if (p != null) {
-                    merged.putIfAbsent(p.name(), p);
-                }
-            }
-        } catch (ServiceConfigurationError e) {
-            logger.warn("GovernancePolicy ServiceLoader lookup failed: {}", e.getMessage());
+        var cfg = framework == null ? null : framework.getAtmosphereConfig();
+        for (var p : discovered(cfg)) {
+            merged.putIfAbsent(p.name(), p);
         }
-        if (framework != null) {
-            var cfg = framework.getAtmosphereConfig();
-            if (cfg != null) {
-                var bridged = cfg.properties().get(GovernancePolicy.POLICIES_PROPERTY);
-                if (bridged instanceof List<?> list) {
-                    for (var p : list) {
-                        if (p instanceof GovernancePolicy policy) {
-                            merged.putIfAbsent(policy.name(), policy);
-                        }
-                    }
+        if (cfg != null && cfg.properties().get(GovernancePolicy.POLICIES_PROPERTY) instanceof List<?> list) {
+            for (var p : list) {
+                if (p instanceof GovernancePolicy policy) {
+                    merged.putIfAbsent(policy.name(), policy);
                 }
             }
         }
         return List.copyOf(merged.values());
     }
+
+    private static List<GovernancePolicy> discovered(AtmosphereConfig cfg) {
+        if (cfg == null) {
+            return load();
+        }
+        if (cfg.properties().get(DISCOVERED_PROPERTY) instanceof Discovered known) {
+            return known.policies();
+        }
+        // Not computeIfAbsent: a provider may use the properties while it is created.
+        var loaded = new Discovered(load());
+        return cfg.properties().putIfAbsent(DISCOVERED_PROPERTY, loaded) instanceof Discovered first
+                ? first.policies() : loaded.policies();
+    }
+
+    private static List<GovernancePolicy> load() {
+        var policies = new ArrayList<GovernancePolicy>();
+        var providers = ServiceLoader.load(GovernancePolicy.class).iterator();
+        int failures = 0;
+        while (failures < MAX_LOAD_FAILURES) {
+            try {
+                if (!providers.hasNext()) {
+                    break;
+                }
+                policies.add(providers.next());
+            } catch (ServiceConfigurationError e) {
+                failures++;
+                // The iterator goes on with the next provider.
+                logger.error("A GovernancePolicy registered in META-INF/services cannot be loaded and is NOT enforced", e);
+            }
+        }
+        return List.copyOf(policies);
+    }
+
+    private record Discovered(List<GovernancePolicy> policies) { }
 }

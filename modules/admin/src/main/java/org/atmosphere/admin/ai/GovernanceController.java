@@ -20,6 +20,7 @@ import org.atmosphere.ai.governance.AuditEntry;
 import org.atmosphere.ai.governance.DryRunPolicy;
 import org.atmosphere.ai.governance.GovernanceDecisionLog;
 import org.atmosphere.ai.governance.GovernanceHealthReport;
+import org.atmosphere.ai.governance.GovernancePolicies;
 import org.atmosphere.ai.governance.GovernancePolicy;
 import org.atmosphere.ai.governance.KillSwitchPolicy;
 import org.atmosphere.ai.governance.PolicyContext;
@@ -42,7 +43,7 @@ import java.util.ServiceLoader;
 /**
  * Admin-plane controller for the Atmosphere governance policy stack. Mixed
  * read + mutating surface: most endpoints enumerate policies currently
- * installed on the framework via {@link GovernancePolicy#POLICIES_PROPERTY}
+ * installed on the framework (see {@link GovernancePolicies#installed})
  * so operators can answer "which policies are active on this deployment?"
  * without reaching into framework internals; the
  * {@link #armKillSwitch(String, String)} / {@link #disarmKillSwitch()} /
@@ -765,24 +766,9 @@ public final class GovernanceController {
         return value == null ? null : value.toString();
     }
 
+    /** The policies the application's endpoints enforce, as the same instances. */
     private List<GovernancePolicy> readPolicies() {
-        if (framework == null) {
-            return List.of();
-        }
-        var config = framework.getAtmosphereConfig();
-        if (config == null) {
-            return List.of();
-        }
-        var raw = config.properties().get(GovernancePolicy.POLICIES_PROPERTY);
-        if (!(raw instanceof List<?> list)) {
-            return List.of();
-        }
-        var result = new ArrayList<GovernancePolicy>(list.size());
-        for (var entry : list) {
-            if (entry instanceof GovernancePolicy policy) {
-                result.add(policy);
-            }
-        }
-        return List.copyOf(result);
+        return framework == null || framework.getAtmosphereConfig() == null
+                ? List.of() : GovernancePolicies.installed(framework);
     }
 }

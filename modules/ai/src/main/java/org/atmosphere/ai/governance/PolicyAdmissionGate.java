@@ -39,8 +39,8 @@ import java.util.Map;
  * <p>Without this gate, any {@code @Prompt} handler that writes directly to
  * {@link org.atmosphere.ai.StreamingSession#send(String)} bypasses the policy
  * plane — the sample's demo fallback was the first victim. The gate makes
- * "reach for governance" a one-liner: read policies from the framework's
- * {@link GovernancePolicy#POLICIES_PROPERTY} bag, evaluate the chain, return
+ * "reach for governance" a one-liner: read the framework's
+ * {@linkplain GovernancePolicies#installed installed policies}, evaluate the chain, return
  * the {@link Result} so the caller decides how to render denial / redaction.</p>
  *
  * <p>Fail-closed: a policy that throws during evaluation denies the turn.
@@ -64,10 +64,8 @@ public final class PolicyAdmissionGate {
 
     /**
      * Run the admission chain against the message and return the outcome.
-     * Policies are loaded from the framework's
-     * {@link GovernancePolicy#POLICIES_PROPERTY} (populated by
-     * {@code AiEndpointProcessor}, Spring / Quarkus auto-config, or direct
-     * programmatic publish). An empty list is treated as implicit admit.
+     * The policies are those of {@link GovernancePolicies#installed}, as for
+     * the endpoints. An empty list is treated as implicit admit.
      */
     public static Result admit(AtmosphereFramework framework, AiRequest request) {
         if (framework == null || request == null) {
@@ -103,8 +101,7 @@ public final class PolicyAdmissionGate {
                     current.agentId(), current.conversationId(),
                     Map.copyOf(mutableMeta), current.history());
         }
-        var raw = config.properties().get(GovernancePolicy.POLICIES_PROPERTY);
-        var installedPolicies = raw instanceof List<?> list ? list : List.of();
+        var installedPolicies = GovernancePolicies.installed(framework);
         if (requestScope == null && installedPolicies.isEmpty()) {
             return new Result.Admitted(current);
         }
@@ -112,11 +109,7 @@ public final class PolicyAdmissionGate {
         if (requestScope != null) {
             effectiveChain.add(requestScope);
         }
-        for (var entry : installedPolicies) {
-            if (entry instanceof GovernancePolicy gp) {
-                effectiveChain.add(gp);
-            }
-        }
+        effectiveChain.addAll(installedPolicies);
         return runChain(effectiveChain, current);
     }
 
@@ -214,20 +207,16 @@ public final class PolicyAdmissionGate {
         if (framework == null || request == null) {
             return;
         }
-        var config = framework.getAtmosphereConfig();
-        if (config == null) {
+        if (framework.getAtmosphereConfig() == null) {
             return;
         }
-        var raw = config.properties().get(GovernancePolicy.POLICIES_PROPERTY);
-        if (!(raw instanceof List<?> installedPolicies) || installedPolicies.isEmpty()) {
+        var installedPolicies = GovernancePolicies.installed(framework);
+        if (installedPolicies.isEmpty()) {
             return;
         }
         var ctx = PolicyContext.postResponse(request,
                 accumulatedResponse == null ? "" : accumulatedResponse);
-        for (var entry : installedPolicies) {
-            if (!(entry instanceof GovernancePolicy policy)) {
-                continue;
-            }
+        for (var policy : installedPolicies) {
             var startNs = System.nanoTime();
             try {
                 var decision = policy.evaluate(ctx);

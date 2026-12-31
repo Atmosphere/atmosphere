@@ -27,6 +27,16 @@ Already on 4.0? Go to
 
 ## Upgrading from an earlier 4.0 release
 
+### To 4.0.86, from 4.0.85
+
+- **A `GovernancePolicy` registered in `META-INF/services` applies everywhere.**
+  `PolicyAdmissionGate`, which also decides on tool calls, and the governance admin
+  routes ignored it; only the endpoints enforced it. An application has one instance
+  of it: a rate or concurrency limit now counts over all its endpoints, as one
+  declared as a Spring bean does, rather than for each.
+- **Two policies with the same name** count as one for `PolicyAdmissionGate` and the
+  admin routes, as they do for the endpoints: the first applies.
+
 ### To 4.0.85, from 4.0.84
 
 - **A request whose token cannot be read is rejected.** With `AuthInterceptor`,
