@@ -81,6 +81,18 @@ public class RoomProtocolCodecTest {
         assertEquals("hello world", broadcast.data());
     }
 
+    /** What atmosphere.js sent before it named the fields as the server does. */
+    @Test
+    public void testDecodeOlderClient() {
+        var join = (RoomProtocolMessage.Join) RoomProtocolCodec.decode("""
+                {"type":"join","room":"lobby","member":{"id":"alice","info":{"name":"Alice"}}}""");
+        assertEquals("alice", join.memberId());
+        assertEquals("Alice", join.metadata().get("name"));
+        var direct = (RoomProtocolMessage.Direct) RoomProtocolCodec.decode("""
+                {"type":"direct","room":"lobby","target":"bob","data":"hi bob"}""");
+        assertEquals("bob", direct.targetId());
+    }
+
     @Test
     public void testDecodeDirect() {
         var json = """

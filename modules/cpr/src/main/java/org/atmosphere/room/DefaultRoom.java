@@ -99,6 +99,10 @@ public class DefaultRoom implements Room {
             @Override
             public void onRemoveAtmosphereResource(Broadcaster b, AtmosphereResource r) {
                 firePresence(PresenceEvent.Type.LEAVE, r);
+                // Unless the client is still there on another connection.
+                if (!b.getAtmosphereResources().contains(r)) {
+                    memberRegistry.remove(r.uuid());
+                }
             }
         });
     }
@@ -117,24 +121,32 @@ public class DefaultRoom implements Room {
     public Room join(AtmosphereResource resource, RoomMember member) {
         if (destroyed) throw new IllegalStateException("Room '" + name + "' is destroyed");
 
-        broadcaster.addAtmosphereResource(resource);
+        // A long-polling member joining again: adding it twice would close the client's waiting poll,
+        // which the broadcaster takes for a dead connection of the same client.
+        var again = resource instanceof LongPollingMember
+                && broadcaster.getAtmosphereResources().stream().anyMatch(joined -> joined == resource);
+        if (!again) {
+            broadcaster.addAtmosphereResource(resource);
+        }
 
         if (member != null) {
             memberRegistry.put(resource.uuid(), member);
         }
 
-        // Auto-leave on disconnect
-        resource.addEventListener(new AtmosphereResourceEventListenerAdapter() {
-            @Override
-            public void onDisconnect(org.atmosphere.cpr.AtmosphereResourceEvent event) {
-                leave(event.getResource());
-            }
+        if (!again) {
+            // Auto-leave on disconnect
+            resource.addEventListener(new AtmosphereResourceEventListenerAdapter() {
+                @Override
+                public void onDisconnect(org.atmosphere.cpr.AtmosphereResourceEvent event) {
+                    leave(event.getResource());
+                }
 
-            @Override
-            public void onClose(org.atmosphere.cpr.AtmosphereResourceEvent event) {
-                leave(event.getResource());
-            }
-        });
+                @Override
+                public void onClose(org.atmosphere.cpr.AtmosphereResourceEvent event) {
+                    leave(event.getResource());
+                }
+            });
+        }
 
         firePresence(PresenceEvent.Type.JOIN, resource);
         logger.debug("Resource {} joined room '{}'", resource.uuid(), name);

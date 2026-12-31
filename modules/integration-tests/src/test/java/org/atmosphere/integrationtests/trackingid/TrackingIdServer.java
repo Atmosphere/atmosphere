@@ -38,6 +38,7 @@ import java.security.Principal;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
@@ -63,6 +64,13 @@ final class TrackingIdServer implements AutoCloseable {
      */
     TrackingIdServer(boolean authenticated, String annotations,
                      List<Class<? extends AtmosphereInterceptor>> interceptors) throws Exception {
+        this(authenticated, annotations, interceptors, Map.of());
+    }
+
+    /** @param initParams further init parameters */
+    TrackingIdServer(boolean authenticated, String annotations,
+                     List<Class<? extends AtmosphereInterceptor>> interceptors,
+                     Map<String, String> initParams) throws Exception {
         var installed = new ArrayList<>(interceptors);
         if (authenticated) {
             installed.add(AuthInterceptor.class);
@@ -74,6 +82,7 @@ final class TrackingIdServer implements AutoCloseable {
                         installed.stream().map(Class::getName).collect(Collectors.joining(",")))
                 .withInitParam(ApplicationConfig.AUTH_TOKEN_VALIDATOR, NamedTokenValidator.class.getName())
                 .withInitOnStart();
+        initParams.forEach(server::withInitParam);
         framework().addAtmosphereHandler(PATH, new AbstractReflectorAtmosphereHandler() {
             @Override
             public void onRequest(AtmosphereResource r) throws IOException {

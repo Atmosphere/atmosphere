@@ -78,15 +78,16 @@ public final class RoomProtocolCodec {
         return switch (type) {
             case "join" -> new RoomProtocolMessage.Join(
                     room,
-                    optString(obj, "memberId"),
-                    toMap(obj.get("metadata")),
+                    memberId(obj),
+                    toMap(obj.has("metadata") ? obj.get("metadata") : obj.path("member").get("info")),
                     optLong(obj, "sinceId")
             );
             case "leave" -> new RoomProtocolMessage.Leave(room);
             case "broadcast" -> new RoomProtocolMessage.Broadcast(room, nodeToValue(obj.get("data")));
             case "direct" -> new RoomProtocolMessage.Direct(
                     room,
-                    requireText(obj, "targetId"),
+                    // Older atmosphere.js clients name it so.
+                    requireText(obj, obj.has("target") && !obj.has("targetId") ? "target" : "targetId"),
                     nodeToValue(obj.get("data"))
             );
             case "typing" -> new RoomProtocolMessage.Typing(room, optBoolean(obj, "typing", true));
@@ -178,6 +179,13 @@ public final class RoomProtocolCodec {
         }
         obj.put("typing", typing);
         return obj.toString();
+    }
+
+    /** Older atmosphere.js clients send {@code "member": {"id": ..., "info": {...}}}. */
+    private static String memberId(JsonNode obj) {
+        var member = obj.get("member");
+        return obj.has("memberId") || member == null || !member.isObject()
+                ? optString(obj, "memberId") : optString(member, "id");
     }
 
     private static String requireText(JsonNode obj, String key) {

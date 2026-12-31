@@ -25,12 +25,15 @@ import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.AtmosphereResourceEvent;
 import org.atmosphere.cpr.AtmosphereResourceEventListenerAdapter;
 import org.atmosphere.cpr.AtmosphereResourceImpl;
+import org.atmosphere.cpr.RawMessage;
 import org.atmosphere.handler.AnnotatedProxy;
+import org.atmosphere.interceptor.AllowInterceptor;
 import org.atmosphere.interceptor.InvokationOrder;
 import org.atmosphere.room.auth.RoomAuth;
 import org.atmosphere.room.auth.RoomAuthorizer;
 import org.atmosphere.room.protocol.RoomProtocolCodec;
 import org.atmosphere.room.protocol.RoomProtocolMessage;
+import org.atmosphere.util.ExecutorsFactory;
 import org.atmosphere.util.IOUtils;
 import org.atmosphere.util.ReaderInputStream;
 import org.atmosphere.util.Utils;
@@ -49,11 +52,15 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Bridges the atmosphere.js client room protocol to the server-side
@@ -88,6 +95,18 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
      */
     public static final String MAX_BODY_BYTES_PARAM = "org.atmosphere.room.protocol.maxBytes";
 
+    /**
+     * Init-param: the most long-polling clients that can be in a room at the same
+     * time. The server keeps their messages between two polls; one more is
+     * answered with an error when it joins.
+     *
+     * @since 4.0.86
+     */
+    public static final String MAX_POLLERS_PARAM = "org.atmosphere.room.protocol.maxLongPollingMembers";
+
+    /** Default {@link #MAX_POLLERS_PARAM}. */
+    static final int DEFAULT_MAX_POLLERS = 10_000;
+
     /** Default {@link #MAX_BODY_BYTES_PARAM}: 1 MiB. */
     static final int DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
 
@@ -114,10 +133,27 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
     private final Set<Room> watchedRooms = Collections.synchronizedSet(
             Collections.newSetFromMap(new WeakHashMap<>()));
 
+    /**
+     * The long-polling clients in a room, by uuid. An entry leaves with the
+     * client: its close message, its lost poll, or no poll for
+     * {@link #pollerIdleNanos}.
+     */
+    private final ConcurrentMap<String, LongPollingMember> pollers = new ConcurrentHashMap<>();
+    private final AtomicReference<ScheduledFuture<?>> pollerSweep = new AtomicReference<>();
+    private long pollerIdleNanos;
+    private int maxKept;
+    private int maxPollers = DEFAULT_MAX_POLLERS;
+
     @Override
     public void configure(AtmosphereConfig config) {
+        // The same bounds as for a client the broadcaster cache keeps messages for.
+        this.pollerIdleNanos = TimeUnit.SECONDS.toNanos(Long.parseLong(
+                config.getInitParameter(ApplicationConfig.UUIDBROADCASTERCACHE_CLIENT_IDLETIME, "60")));
+        this.maxKept = Integer.parseInt(
+                config.getInitParameter(ApplicationConfig.UUIDBROADCASTERCACHE_MAX_PER_CLIENT, "1000"));
         this.roomManager = RoomManager.getOrCreate(config.framework());
-        this.maxBodyBytes = maxBodyBytes(config);
+        this.maxBodyBytes = positive(config, MAX_BODY_BYTES_PARAM, DEFAULT_MAX_BODY_BYTES);
+        this.maxPollers = positive(config, MAX_POLLERS_PARAM, DEFAULT_MAX_POLLERS);
 
         this.config = config;
         scanAuthorizers();
@@ -128,6 +164,11 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
     @Override
     public Action inspect(AtmosphereResource r) {
         var request = r.getRequest();
+        if (!follow(r)) {
+            logger.debug("Refusing a request that names the long-polling client of another user");
+            r.getResponse().setStatus(403);
+            return Action.CANCELLED;
+        }
         var body = readBody(r, request);
 
         if (body == null || body.isBlank()) {
@@ -149,12 +190,14 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
         }
 
         var connection = connectionOf(r);
+        // Who is allowed is read from the request that carries the frame, unless it came through the connection.
+        var sender = Utils.webSocketMessage(r) ? connection : r;
         switch (message) {
-            case RoomProtocolMessage.Join join -> handleJoin(connection, join);
+            case RoomProtocolMessage.Join join -> handleJoin(sender, connection, join);
             case RoomProtocolMessage.Leave leave -> handleLeave(connection, leave);
-            case RoomProtocolMessage.Broadcast broadcast -> handleBroadcast(connection, broadcast);
-            case RoomProtocolMessage.Direct direct -> handleDirect(connection, direct);
-            case RoomProtocolMessage.Typing typing -> handleTyping(connection, typing);
+            case RoomProtocolMessage.Broadcast broadcast -> handleBroadcast(sender, connection, broadcast);
+            case RoomProtocolMessage.Direct direct -> handleDirect(sender, connection, direct);
+            case RoomProtocolMessage.Typing typing -> handleTyping(sender, connection, typing);
         }
 
         // Consume the message — don't let downstream interceptors re-broadcast
@@ -162,22 +205,171 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
     }
 
     /**
-     * The connection a room frame belongs to. A frame that arrives over a
+     * The connection a room frame belongs to, which is the member, and where the
+     * client reads what is sent to it. A frame that arrives over a
      * WebSocket, or over WebTransport, which is bridged onto the WebSocket
      * processor, is dispatched on a resource created for that one frame: it
      * has the connection's uuid, is never suspended and is gone once the frame
      * is handled. Joining that resource put a resource that was never
      * suspended into the room's broadcaster ({@code DefaultBroadcaster} warned
      * "is not suspended ... Suspend first" on every join) and hung the drop
-     * announcer on a resource whose disconnect never fires. The suspended
-     * connection is the member; a frame from any other transport is handled on
-     * its own resource, as before.
+     * announcer on a resource whose disconnect never fires. The same goes for a
+     * frame posted by a client that listens over SSE, streaming or long-polling:
+     * its connection is the one suspended under its uuid, or its
+     * {@link LongPollingMember}. A client with no connection is handled on the
+     * resource of its request.
      */
-    private static AtmosphereResource connectionOf(AtmosphereResource r) {
-        if (r instanceof AtmosphereResourceImpl && Utils.webSocketMessage(r)) {
+    private AtmosphereResource connectionOf(AtmosphereResource r) {
+        if (!(r instanceof AtmosphereResourceImpl)) {
+            return r;
+        }
+        if (Utils.webSocketMessage(r)) {
             return Utils.websocketResource(r);
         }
-        return r;
+        var live = suspended(r);
+        if (live != null && live.transport() != AtmosphereResource.TRANSPORT.LONG_POLLING) {
+            return live;
+        }
+        var member = pollers.get(r.uuid());
+        if (member != null) {
+            return member;
+        }
+        return live != null ? live : r;
+    }
+
+    /** The connection waiting under the uuid of {@code r}, {@code null} for none. */
+    private AtmosphereResource suspended(AtmosphereResource r) {
+        var factory = config != null ? config.resourcesFactory() : null;
+        return factory == null ? null : factory.findResource(r.uuid())
+                .filter(AtmosphereResource::isSuspended).orElse(null);
+    }
+
+    /**
+     * The resource that joins for {@code connection}: a poll ends with the first
+     * message, so it cannot. {@code null} when there are too many long-polling members.
+     */
+    private AtmosphereResource joining(AtmosphereResource r, AtmosphereResource connection) {
+        if (connection instanceof LongPollingMember || !(r instanceof AtmosphereResourceImpl)
+                || connection.transport() != AtmosphereResource.TRANSPORT.LONG_POLLING) {
+            return connection;
+        }
+        var created = pollers.compute(r.uuid(), (uuid, member) -> {
+            if (member != null && !member.isCancelled()) {
+                member.joins();
+                return member;
+            }
+            // Approximate while several join at once.
+            return member == null && pollers.size() >= maxPollers ? null
+                    : new LongPollingMember(config, r, maxKept, this::drop);
+        });
+        if (created == null) {
+            return null;
+        }
+        watchPollers();
+        var poll = suspended(r);
+        if (poll != null) {
+            created.take(poll);
+        }
+        return created;
+    }
+
+    /** Ends the memberships of a long-polling client. */
+    private void drop(String uuid) {
+        var member = pollers.get(uuid);
+        if (member != null) {
+            drop(member);
+        }
+    }
+
+    /** By identity: the client may have joined again since. */
+    private void drop(LongPollingMember member) {
+        pollers.computeIfPresent(member.uuid(), (uuid, current) -> current == member ? null : current);
+        member.removeFromAllBroadcasters();
+    }
+
+    private void watchPollers() {
+        if (pollerSweep.get() == null) {
+            var delay = Math.max(1, pollerIdleNanos / 4);
+            var sweep = ExecutorsFactory.getScheduler(config)
+                    .scheduleWithFixedDelay(this::dropExpired, delay, delay, TimeUnit.NANOSECONDS);
+            if (!pollerSweep.compareAndSet(null, sweep)) {
+                sweep.cancel(false);
+            }
+        }
+    }
+
+    private void dropExpired() {
+        pollers.forEach((uuid, member) -> {
+            try {
+                // In compute(), as joining() is: a client that joins meanwhile is not dropped.
+                var expired = new boolean[1];
+                pollers.computeIfPresent(uuid, (id, current) -> {
+                    expired[0] = current == member && member.expired(pollerIdleNanos);
+                    return expired[0] ? null : current;
+                });
+                if (expired[0]) {
+                    member.removeFromAllBroadcasters();
+                }
+            } catch (RuntimeException e) {
+                logger.warn("Could not end the memberships of long-polling client {}", uuid, e);
+            }
+        });
+    }
+
+    /**
+     * Follows the polls of a long-polling client, and its close message.
+     *
+     * @return false when the request names the uuid of another user's client
+     */
+    private boolean follow(AtmosphereResource r) {
+        if (!(r instanceof AtmosphereResourceImpl impl) || Utils.webSocketMessage(r)) {
+            return true;
+        }
+        var request = impl.getRequest(false);
+        var member = pollers.get(r.uuid());
+        if (member != null && !member.belongsTo(request)) {
+            return false;
+        }
+        var connects = "GET".equals(request.getMethod());
+        var polls = r.transport() == AtmosphereResource.TRANSPORT.LONG_POLLING;
+        if (connects && (polls || r.transport() == AtmosphereResource.TRANSPORT.STREAMING)
+                && !namesCharset(r.getResponse().getContentType())) {
+            // The container's default loses what is not Latin-1, and the length of a message with it.
+            r.getResponse().setCharacterEncoding("UTF-8");
+        }
+        if (Utils.closeMessage(request)) {
+            drop(r.uuid());
+        } else if (connects && polls) {
+            // Looked up again then: the client may join while this poll is being suspended.
+            r.addEventListener(new PollListener() {
+                @Override
+                public void onSuspend(AtmosphereResourceEvent event) {
+                    var joined = pollers.get(r.uuid());
+                    if (joined != null && joined.belongsTo(request)) {
+                        joined.take(r);
+                    }
+                }
+            });
+        }
+        return true;
+    }
+
+    private static boolean namesCharset(String contentType) {
+        return contentType != null && contentType.toLowerCase(Locale.ROOT).contains("charset=");
+    }
+
+    /** Told of every poll: a {@code SuspendTrackerInterceptor} keeps the others for the first. */
+    private abstract static class PollListener extends AtmosphereResourceEventListenerAdapter
+            implements AllowInterceptor {
+    }
+
+    @Override
+    public void destroy() {
+        var sweep = pollerSweep.getAndSet(null);
+        if (sweep != null) {
+            sweep.cancel(false);
+        }
+        pollers.clear();
     }
 
     @Override
@@ -185,10 +377,21 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
         return InvokationOrder.BEFORE_DEFAULT;
     }
 
-    private void handleJoin(AtmosphereResource r, RoomProtocolMessage.Join join) {
-        if (!authorize(r, join.room(), RoomAction.JOIN)) {
-            sendError(r, join.room(), "Unauthorized");
+    private void handleJoin(AtmosphereResource sender, AtmosphereResource connection, RoomProtocolMessage.Join join) {
+        if (!authorize(sender, join.room(), RoomAction.JOIN)) {
+            sendError(connection, join.room(), "Unauthorized");
             return;
+        }
+        var r = joining(sender, connection);
+        if (r == null) {
+            logger.warn("Refused a long-polling client in room '{}': {} are in a room, the most {} allows",
+                    join.room(), maxPollers, MAX_POLLERS_PARAM);
+            sendError(connection, join.room(), "Too many long-polling members");
+            return;
+        }
+        if (!(r instanceof LongPollingMember)) {
+            // The client changed transport: its connection is the member now.
+            drop(r.uuid());
         }
         var room = roomManager.room(join.room());
 
@@ -215,10 +418,16 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
             room.join(r);
         }
 
+        if (r instanceof LongPollingMember && pollers.get(r.uuid()) != r) {
+            // The client left while it was joining.
+            r.removeFromAllBroadcasters();
+            return;
+        }
+
         // Send join ack with current member list
         var members = new ArrayList<>(room.memberInfo().values());
         var ack = RoomProtocolCodec.encodeJoinAck(join.room(), members);
-        sendToResource(r, ack);
+        sendToResource(r, room, ack);
 
         // Broadcast presence to other members
         var presence = RoomProtocolCodec.encodePresence(join.room(), "join", member);
@@ -230,7 +439,7 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
             replayHistorySince(r, history, join);
             for (var message : held) {
                 if (!isRoomMessage(message)) {
-                    sendToResource(r, message.toString());
+                    sendToResource(r, room, message.toString());
                 }
             }
         }
@@ -245,7 +454,7 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
         for (var entry : entries) {
             var encoded = RoomProtocolCodec.encodeMessage(
                     join.room(), entry.id(), entry.fromMemberId(), entry.data());
-            sendToResource(r, encoded);
+            sendToResource(r, room, encoded);
         }
         if (logger.isDebugEnabled()) {
             logger.debug("Replayed {} entries to {} (sinceId={})",
@@ -268,7 +477,7 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
         // must not announce it a second time.
         var announcer = dropAnnouncers.remove(membershipKey(r, leave.room()));
         if (announcer != null) {
-            r.removeEventListener(announcer);
+            announcer.resource.removeEventListener(announcer);
         }
 
         room.leave(r);
@@ -287,8 +496,9 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
                 || room.members().stream().anyMatch(member -> member.uuid().equals(r.uuid()));
     }
 
-    private void handleBroadcast(AtmosphereResource r, RoomProtocolMessage.Broadcast broadcast) {
-        if (!authorize(r, broadcast.room(), RoomAction.BROADCAST)) {
+    private void handleBroadcast(AtmosphereResource sender, AtmosphereResource r,
+                                 RoomProtocolMessage.Broadcast broadcast) {
+        if (!authorize(sender, broadcast.room(), RoomAction.BROADCAST)) {
             sendError(r, broadcast.room(), "Unauthorized");
             return;
         }
@@ -306,8 +516,8 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
         logger.debug("Handled BROADCAST from {} in room '{}'", r.uuid(), broadcast.room());
     }
 
-    private void handleDirect(AtmosphereResource r, RoomProtocolMessage.Direct direct) {
-        if (!authorize(r, direct.room(), RoomAction.SEND_TO)) {
+    private void handleDirect(AtmosphereResource sender, AtmosphereResource r, RoomProtocolMessage.Direct direct) {
+        if (!authorize(sender, direct.room(), RoomAction.SEND_TO)) {
             sendError(r, direct.room(), "Unauthorized");
             return;
         }
@@ -328,8 +538,8 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
                 r.uuid(), direct.targetId(), direct.room());
     }
 
-    private void handleTyping(AtmosphereResource r, RoomProtocolMessage.Typing typing) {
-        if (!authorize(r, typing.room(), RoomAction.BROADCAST)) {
+    private void handleTyping(AtmosphereResource sender, AtmosphereResource r, RoomProtocolMessage.Typing typing) {
+        if (!authorize(sender, typing.room(), RoomAction.BROADCAST)) {
             sendError(r, typing.room(), "Unauthorized");
             return;
         }
@@ -477,8 +687,23 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
         }
     }
 
-    private void sendToResource(AtmosphereResource r, String message) {
+    /** @param room the room {@code r} is in, {@code null} when it may be in none */
+    private void sendToResource(AtmosphereResource r, Room room, String message) {
+        if (r instanceof LongPollingMember member) {
+            member.send(message);
+            return;
+        }
+        if (r.isSuspended() && r.transport() != AtmosphereResource.TRANSPORT.WEBSOCKET) {
+            // Another request's thread. A member is answered through the room's queue: in order with its messages.
+            var broadcaster = room instanceof DefaultRoom joined ? joined.broadcaster() : r.getBroadcaster();
+            broadcaster.broadcast(new RawMessage(message), r);
+            return;
+        }
         try {
+            if (r.transport() != AtmosphereResource.TRANSPORT.WEBSOCKET) {
+                // Without one, what is written is escaped for HTML.
+                r.getResponse().setContentType("application/json");
+            }
             r.getResponse().write(message);
             r.getResponse().flushBuffer();
         } catch (IOException e) {
@@ -487,7 +712,7 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
     }
 
     private void sendError(AtmosphereResource r, String room, String message) {
-        sendToResource(r, RoomProtocolCodec.encodeError(room, message));
+        sendToResource(r, null, RoomProtocolCodec.encodeError(room, message));
     }
 
     private String readBody(AtmosphereResource r, AtmosphereRequest request) {
@@ -559,10 +784,10 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
         }
     }
 
-    private static int maxBodyBytes(AtmosphereConfig config) {
-        String value = config.getInitParameter(MAX_BODY_BYTES_PARAM);
+    private static int positive(AtmosphereConfig config, String name, int byDefault) {
+        String value = config.getInitParameter(name);
         if (value == null) {
-            return DEFAULT_MAX_BODY_BYTES;
+            return byDefault;
         }
         try {
             int max = Integer.parseInt(value.trim());
@@ -572,8 +797,8 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
         } catch (NumberFormatException e) {
             logger.trace("", e);
         }
-        logger.warn("{}={} is not a usable size, using {}", MAX_BODY_BYTES_PARAM, value, DEFAULT_MAX_BODY_BYTES);
-        return DEFAULT_MAX_BODY_BYTES;
+        logger.warn("{}={} is not a usable size, using {}", name, value, byDefault);
+        return byDefault;
     }
 
     /**

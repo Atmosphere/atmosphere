@@ -58,6 +58,34 @@ Already on 4.0? Go to
   error in the log. It let every request through. Set
   `org.atmosphere.auth.tokenValidator`, pass a validator to its constructor, or
   remove the interceptor.
+- **Rooms work over SSE, streaming and long-polling.** A client that joined with a
+  `POST` was dropped at the first message. What the room protocol answers (`join_ack`,
+  history, errors) now comes on the client's connection, as over a WebSocket, and no
+  longer in the reply to the `POST`; a client with no connection still gets it there,
+  as `application/json`. With atmosphere.js, set `enableProtocol` and
+  `trackMessageLength` on these transports: the first tells the server who joins, the
+  second lets the client tell apart messages that come together.
+- **A long-polling client stays in its rooms between two polls**, for as long, and with
+  as many messages kept, as `org.atmosphere.cache.UUIDBroadcasterCache.clientIdleTime`
+  (60 seconds) and `maxPerClient` (1000) say, up to 4 MiB. At most 10,000 such clients
+  can be in a room at the same time, one more gets an error when it joins:
+  `org.atmosphere.room.protocol.maxLongPollingMembers` changes that. In a presence
+  event the `AtmosphereResource` of such a client is not one of its polls. It has the
+  headers, parameters and addresses of the request it joined with, but not its
+  attributes or session, and what is written to its response goes nowhere: use the room.
+- **A client in several broadcasters gets every message.** One that was in several, such
+  as its endpoint's and a room's, could lose messages or be dropped when they wrote
+  together over SSE, streaming or long-polling. A handler's `onStateChange` is now given
+  an event of its own for each delivery: compare `event.getResource()`, not the event
+  itself, with one kept from an earlier call.
+- **On a streaming or long-polling connection of an application that uses the room
+  protocol, text is sent as UTF-8** unless its content type names a charset. The
+  container's default, ISO-8859-1, turned other characters into `?`.
+- **`AtmosphereRooms` of atmosphere.js speaks the server's room protocol.** It named the
+  member and the target of a direct message as the server does not read them, and ignored
+  its answers: members had no identity, and the `joined`, `join`, `leave` and `message`
+  handlers were not called for what `RoomProtocolInterceptor` sends. They are now, and
+  `error` is called when the server refuses. The server also understands the older clients.
 - **`@RoomAuth` applies on a `@ManagedService`**, and on a handler registered after
   the interceptor or that inherits it, where it was ignored. When handlers declare different
   authorizers, all of them have to agree; one of them, in no defined order, decided
@@ -91,7 +119,7 @@ Already on 4.0? Go to
   `TurnTool`.
 - **`/api/admin/metrics` answers with the application's metrics.** It always said that
   Micrometer was not on the classpath. On Spring Boot it reads the `MeterRegistry` bean,
-  the primary one when there are several; on Quarkus, Micrometer's global registry,
+  the primary one when there are several, and none if none is primary; on Quarkus, Micrometer's global registry,
   whose values are zero until a registry backend is added.
 
 ### To 4.0.85, from 4.0.84
