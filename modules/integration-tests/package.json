@@ -14,13 +14,13 @@
     "report": "npx playwright show-report"
   },
   "devDependencies": {
-    "@grpc/grpc-js": "^1.14.5",
+    "@grpc/grpc-js": "^1.14.7",
     "@grpc/proto-loader": "^0.8.0",
     "@playwright/test": "^1.59.1",
     "@types/eventsource": "^1.1.15",
     "@types/ws": "^8.18.1",
     "eventsource": "^4.1.0",
-    "ws": "^8.21.0"
+    "ws": "^8.23.4"
   },
   "dependencies": {
     "protobufjs": "7.6.6"

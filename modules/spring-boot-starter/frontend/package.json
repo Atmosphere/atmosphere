@@ -23,7 +23,7 @@
     "@volar/source-map": "^2.4.28",
     "@vue/language-core": "^3.3.11",
     "@vue/test-utils": "^2.5.0",
-    "jsdom": "^26.0.0",
+    "jsdom": "^26.1.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.4",
     "vitest": "^4.1.12"
@@ -33,6 +33,6 @@
     "happy-dom": ">=20.0.0",
     "nanoid": "^3.3.18",
     "minimatch": ">=11.0.8",
-    "glob": "^14.0.6"
+    "glob": "^15.0.14"
   }
 }
