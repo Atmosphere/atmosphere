@@ -43,12 +43,15 @@ Already on 4.0? Go to
   failed, was cancelled or was denied by another policy kept its slot until a restart,
   and a long reply freed the slot of another turn. A tool call, a dispatch to another
   agent and a subtask no longer take one; a call to an `@AgentSkill` method takes one
-  while the method runs. Do not call `PolicyAdmissionGate.postResponse` after a
-  denial: nothing is held for a denied request any more.
+  while the method runs. Remove a hook of yours that calls
+  `ConcurrencyLimitPolicy.release(subject)` when a session of an endpoint ends: it
+  would free the slot of another turn. An agent that a tool calls for the same user
+  is a turn as well, so leave room for it in the limit.
 - **A policy of yours that holds something for a turn** registers how to give it back
   with `PolicyContext.admission().onEnd(...)`; `admission()` is `null` for a caller
   that runs the response phase once per turn instead. A policy that wraps another
-  passes it the context, or `context.withRequest(...)`.
+  passes it the context, or `context.withRequest(...)`; with a new `PolicyContext`,
+  what the other holds is never given back.
 - **`PolicyContext` has a fourth component**, `admission`. The constructor with three
   is still there; a record pattern on it needs the fourth.
 - **`AuthInterceptor` without a `TokenValidator` rejects every request**, with an

@@ -1957,7 +1957,8 @@ public class AiStreamingSession implements StreamingSession {
 
     /**
      * The body of {@link #stream(String, List)}: admission, then the model call.
-     * What the policies hold in {@code admission} is theirs until this returns.
+     * What the policies hold in {@code admission} is given back when the reply has
+     * ended, before the interceptors post-process it, or else when this returns.
      */
     private void streamTurn(String message, List<Content> inputParts,
                             org.atmosphere.ai.governance.TurnAdmission admission) {
@@ -2202,6 +2203,7 @@ public class AiStreamingSession implements StreamingSession {
                     approvalRegistry, cancelPending::get, turnDeadline,
                     routing.decisionModel() != null ? null : environment()));
             if (outcome == IntentDispatch.Outcome.HANDLED) {
+                admission.close();
                 postProcess(request);
                 return;
             }
@@ -2516,6 +2518,7 @@ public class AiStreamingSession implements StreamingSession {
         if (recordedTurn.isPresent()) {
             replayModelTurn(modelTurn, recordedTurn.get(), context, target,
                     request.model() != null ? request.model() : model);
+            admission.close();
             postProcess(finalRequest);
             return;
         }
@@ -2629,6 +2632,8 @@ public class AiStreamingSession implements StreamingSession {
             }
         }
         // Post-process follows execution
+        // The user has the reply: a slow interceptor does not hold back the next turn.
+        admission.close();
         postProcess(finalRequest);
     }
 

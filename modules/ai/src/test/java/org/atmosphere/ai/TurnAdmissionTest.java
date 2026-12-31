@@ -41,7 +41,8 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -61,12 +62,9 @@ class TurnAdmissionTest {
         ENDPOINT {
             @Override
             void turn(List<GovernancePolicy> policies, AgentRuntime runtime) {
-                var resource = mock(AtmosphereResource.class);
-                when(resource.getRequest()).thenReturn(mock(AtmosphereRequest.class));
-                when(resource.uuid()).thenReturn("uuid");
                 var guardrails = new ArrayList<AiGuardrail>();
                 policies.forEach(policy -> guardrails.add(new PolicyAsGuardrail(policy)));
-                new AiStreamingSession(new CollectingSession("turn"), runtime, null, null, List.of(), resource,
+                new AiStreamingSession(new CollectingSession("turn"), runtime, null, null, List.of(), resource(),
                         null, null, guardrails, List.of()).stream("hi");
             }
         };
@@ -151,6 +149,40 @@ class TurnAdmissionTest {
         assertEquals(0, taken(), "replaced during the turn");
     }
 
+    /** Extracting what to remember may take another call to the model. */
+    @Test
+    void aSlowInterceptorDoesNotHoldBackTheNextTurn() {
+        var after = new AtomicInteger(-1);
+        var resource = resource();
+        new AiStreamingSession(new CollectingSession("turn"), new Model(StreamingSession::complete), null, null,
+                List.of(new AiInterceptor() {
+                    @Override
+                    public void postProcess(AiRequest request, AtmosphereResource r) {
+                        after.set(taken());
+                    }
+                }), resource, null, null, List.of(new PolicyAsGuardrail(limit)), List.of()).stream("hi");
+        assertEquals(0, after.get());
+    }
+
+    @Test
+    void aPolicyAmongTheGuardrailsOfAPipelineCountsTheTurn() {
+        var during = new AtomicInteger();
+        new AiPipeline(new Model(session -> {
+            during.set(taken());
+            session.complete();
+        }), null, null, null, null, List.of(new PolicyAsGuardrail(limit)), List.of(), List.of(), null, null)
+                .execute("c1", "hi", new CollectingSession("turn"));
+        assertEquals(1, during.get());
+        assertEquals(0, taken());
+    }
+
+    private static AtmosphereResource resource() {
+        var resource = mock(AtmosphereResource.class);
+        when(resource.getRequest()).thenReturn(mock(AtmosphereRequest.class));
+        when(resource.uuid()).thenReturn("uuid");
+        return resource;
+    }
+
     /** They came from an interceptor that forwards what the client sent. */
     @Test
     void metadataDoesNotMakeATurnSomethingElse() {
@@ -162,27 +194,30 @@ class TurnAdmissionTest {
     }
 
     @Test
-    void theGateGivesBackWhatADeniedRequestTook() {
+    void theGateTellsTheAdmissionOrLeavesItToTheResponsePhase() {
         var framework = new AtmosphereFramework();
+        var admissions = new ArrayList<TurnAdmission>();
         try {
             framework.getAtmosphereConfig().properties().put(GovernancePolicy.POLICIES_PROPERTY,
-                    List.of(limit, policy(c -> "no".equals(c.request().message())
-                            ? PolicyDecision.deny("no") : PolicyDecision.admit())));
-            assertInstanceOf(PolicyAdmissionGate.Result.Denied.class,
-                    PolicyAdmissionGate.admit(framework, new AiRequest("no")));
-            assertEquals(0, taken());
+                    List.of(limit, policy(c -> {
+                        admissions.add(c.admission());
+                        return "no".equals(c.request().message()) ? PolicyDecision.deny("no") : PolicyDecision.admit();
+                    })));
+            for (var message : List.of("no", "yes")) {
+                var request = new AiRequest(message);
+                try (var admission = new TurnAdmission()) {
+                    PolicyAdmissionGate.admit(framework, request, admission);
+                    assertSame(admission, admissions.getLast());
+                    assertEquals(1, taken());
+                }
+                assertEquals(0, taken());
 
-            var yes = new AiRequest("yes");
-            assertInstanceOf(PolicyAdmissionGate.Result.Admitted.class, PolicyAdmissionGate.admit(framework, yes));
-            assertEquals(1, taken());
-            PolicyAdmissionGate.postResponse(framework, yes, "");
-            assertEquals(0, taken());
-
-            try (var admission = new TurnAdmission()) {
-                PolicyAdmissionGate.admit(framework, yes, admission);
+                PolicyAdmissionGate.admit(framework, request);
+                assertNull(admissions.getLast(), "as documented for a caller that runs the response phase");
                 assertEquals(1, taken());
+                PolicyAdmissionGate.postResponse(framework, request, "");
+                assertEquals(0, taken());
             }
-            assertEquals(0, taken());
         } finally {
             framework.destroy();
         }

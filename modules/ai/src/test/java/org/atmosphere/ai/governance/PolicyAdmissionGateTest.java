@@ -89,17 +89,19 @@ class PolicyAdmissionGateTest {
 
     @Test
     void postResponseRunsEveryPolicyEvenWhenOneDenies() {
-        // A policy ahead of the concurrency limit denies the reply, which must
-        // not halt the chain: the slot is given back after it.
+        // Chain: concurrency acquires first, then a downstream policy denies
+        // the turn. The acquired slot is leaked unless postResponse still
+        // reaches the concurrency policy — and the denying policy denies
+        // again at post-response, which must not halt the chain.
         var concurrency = new ConcurrencyLimitPolicy("limit", 3);
         properties.put(GovernancePolicy.POLICIES_PROPERTY, List.of(
-                new PhaseScopedPolicy(new FixedPolicy("strict-pii", PolicyDecision.deny("PII present")),
-                        java.util.Set.of(PolicyContext.Phase.POST_RESPONSE)),
-                concurrency));
+                concurrency,
+                new FixedPolicy("strict-pii", PolicyDecision.deny("PII present"))));
         var request = new AiRequest("hi");
-        assertInstanceOf(PolicyAdmissionGate.Result.Admitted.class,
+        assertInstanceOf(PolicyAdmissionGate.Result.Denied.class,
                 PolicyAdmissionGate.admit(framework, request));
-        assertEquals(1, concurrency.inFlightFor("anonymous"));
+        assertEquals(1, concurrency.inFlightFor("anonymous"),
+                "the slot acquired before the denier is held");
 
         PolicyAdmissionGate.postResponse(framework, request, "");
         assertEquals(0, concurrency.inFlightFor("anonymous"),

@@ -25,6 +25,7 @@ import org.atmosphere.ai.governance.GovernancePolicy;
 import org.atmosphere.ai.governance.MsAgentOsPolicy;
 import org.atmosphere.ai.governance.PolicyAdmissionGate;
 import org.atmosphere.ai.governance.TimedPolicy;
+import org.atmosphere.ai.governance.TurnAdmission;
 import org.atmosphere.cpr.AtmosphereResource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -132,26 +133,19 @@ public class MsGovernanceChat {
         request = identity.preProcess(request, resource);
         request = faqRetrieval.preProcess(request, resource);
         request = ticketClassifier.preProcess(request, resource);
-        var gate = PolicyAdmissionGate.admit(resource, request);
-        switch (gate) {
-            case PolicyAdmissionGate.Result.Denied denied -> {
-                logger.info("Denied by policy {}: {}", denied.policyName(), denied.reason());
-                // The framework's own denial type: same error frame for the
-                // client, one log line instead of an ERROR with a stack trace.
-                session.error(new RequestDeniedException(
-                        "Denied by policy '" + denied.policyName() + "': " + denied.reason()));
-            }
-            case PolicyAdmissionGate.Result.Admitted admitted -> {
-                // The admission pass ACQUIRED stateful policy resources (the
-                // concurrency slot). The post-response phase is their paired
-                // release — it must run on every terminal path of this turn,
-                // success or exception, or after three turns the concurrency
-                // policy denies this user forever (Invariant #2).
-                try {
-                    respond(admitted, session, resource);
-                } finally {
-                    PolicyAdmissionGate.postResponse(resource, admitted.request(), "");
+        // The policies may hold something for the turn (the concurrency slot).
+        // Closing the admission gives it back, whatever ends the turn, or after
+        // three turns the concurrency policy denies this user forever (Invariant #2).
+        try (var admission = new TurnAdmission()) {
+            switch (PolicyAdmissionGate.admit(resource, request, admission)) {
+                case PolicyAdmissionGate.Result.Denied denied -> {
+                    logger.info("Denied by policy {}: {}", denied.policyName(), denied.reason());
+                    // The framework's own denial type: same error frame for the
+                    // client, one log line instead of an ERROR with a stack trace.
+                    session.error(new RequestDeniedException(
+                            "Denied by policy '" + denied.policyName() + "': " + denied.reason()));
                 }
+                case PolicyAdmissionGate.Result.Admitted admitted -> respond(admitted, session, resource);
             }
         }
     }

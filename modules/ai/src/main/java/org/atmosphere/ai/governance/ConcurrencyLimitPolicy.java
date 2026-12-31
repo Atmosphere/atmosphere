@@ -97,7 +97,8 @@ public final class ConcurrencyLimitPolicy implements GovernancePolicy {
 
     /**
      * Gives a slot back, for a caller that evaluates the policy without a
-     * {@link TurnAdmission}. Never drives the counter below zero.
+     * {@link TurnAdmission} only: the slot of a turn of the framework is given back
+     * when it ends, and this would free that of another turn. Never drives the counter below zero.
      */
     public void release(String subject) {
         release(subject, inFlight.get(subject));

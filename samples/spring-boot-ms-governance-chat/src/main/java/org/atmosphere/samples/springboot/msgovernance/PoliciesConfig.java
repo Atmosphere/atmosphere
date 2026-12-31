@@ -198,12 +198,9 @@ public class PoliciesConfig {
         // CardNumberFieldPolicy hands the YAML the Luhn-checked
         // message_has_card_number field its credit-card rule tests.
         yamlPolicies.forEach(p -> composed.add(TimedPolicy.of(new CardNumberFieldPolicy(p))));
-        // Concurrency guard runs LAST on purpose: its pre-admission phase
-        // ACQUIRES an in-flight slot that must be paired with a release
-        // (post-response phase). Last place means a deny by any other policy
-        // never acquires — so only admitted turns hold slots, and the
-        // @Prompt handler's finally-block PolicyAdmissionGate.postResponse
-        // releases exactly those (Correctness Invariant #2).
+        // Concurrency guard runs LAST: a turn that any other policy denies never
+        // takes a slot. The @Prompt handler's TurnAdmission gives back the slot of
+        // an admitted one (Correctness Invariant #2).
         composed.add(TimedPolicy.of(concurrencyLimit));
 
         framework.getAtmosphereConfig().properties()

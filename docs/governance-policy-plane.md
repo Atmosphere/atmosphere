@@ -154,12 +154,14 @@ var ring = PolicyRing.builder("layered-defence")
 `org.atmosphere.ai.governance.PolicyAdmissionGate` — utility that runs the policy chain on an `AiRequest` **outside the pipeline**. Exists because some `@Prompt` handlers respond locally (demo producers, canned responders) and therefore never invoke `AiPipeline.execute`. Without the gate those paths would bypass governance entirely — the classroom sample was the first casualty.
 
 ```java
-var gate = PolicyAdmissionGate.admit(resource, new AiRequest(message));
-switch (gate) {
-    case PolicyAdmissionGate.Result.Denied denied ->
-            session.error(new RequestDeniedException("Denied by " + denied.policyName()));
-    case PolicyAdmissionGate.Result.Admitted admitted ->
-            // forward admitted.request().message() to your local responder
+// Closed when the turn ends: a concurrency limit gives its slot back.
+try (var admission = new TurnAdmission()) {
+    switch (PolicyAdmissionGate.admit(resource, new AiRequest(message), admission)) {
+        case PolicyAdmissionGate.Result.Denied denied ->
+                session.error(new RequestDeniedException("Denied by " + denied.policyName()));
+        case PolicyAdmissionGate.Result.Admitted admitted ->
+                respond(admitted.request().message());   // your local responder
+    }
 }
 ```
 

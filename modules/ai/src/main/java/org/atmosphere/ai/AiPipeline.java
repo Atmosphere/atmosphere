@@ -850,7 +850,9 @@ public class AiPipeline {
         // Guardrails: inspect request (pre)
         for (var guardrail : guardrails) {
             try {
-                var result = guardrail.inspectRequest(request);
+                var result = guardrail instanceof PolicyAsGuardrail policy
+                        ? policy.inspectRequest(request, admission)
+                        : guardrail.inspectRequest(request);
                 switch (result) {
                     case AiGuardrail.GuardrailResult.Block block -> {
                         logger.warn("Request blocked by guardrail {}: {}",

@@ -67,17 +67,12 @@ public final class PolicyAdmissionGate {
      * The policies are those of {@link GovernancePolicies#installed}, as for
      * the endpoints. An empty list is treated as implicit admit.
      *
-     * <p>An admitted caller has to call {@link #postResponse} once, whatever ends the
-     * turn, and a denied one must not. {@link #admit(AtmosphereFramework, AiRequest, TurnAdmission)} is simpler.</p>
+     * <p>The caller has to call {@link #postResponse} once, whatever ends the turn, a
+     * denial included. {@link #admit(AtmosphereFramework, AiRequest, TurnAdmission)}
+     * is simpler.</p>
      */
     public static Result admit(AtmosphereFramework framework, AiRequest request) {
-        // Not closed for an admitted turn: postResponse gives back what it holds.
-        var admission = new TurnAdmission();
-        var result = admit(framework, request, admission);
-        if (result instanceof Result.Denied) {
-            admission.close();
-        }
-        return result;
+        return admit(framework, request, null);
     }
 
     /**
@@ -215,11 +210,11 @@ public final class PolicyAdmissionGate {
      * {@link ConcurrencyLimitPolicy}'s in-flight slot); response-inspecting
      * policies see the accumulated text.
      *
-     * <p>Callers admitted by {@link #admit(AtmosphereFramework, AiRequest)} MUST invoke
-     * this once on EVERY terminal path — success, error, cancel — or acquired state leaks
+     * <p>Callers of {@link #admit(AtmosphereFramework, AiRequest)} MUST invoke this once
+     * on EVERY terminal path — success, error, cancel, denial — or acquired state leaks
      * (Correctness Invariant #2: after three leaked slots a 3-max concurrency
      * policy denies the subject forever). The streaming pipeline runs this
-     * phase itself; only manual {@code admit(...)} call sites need it.</p>
+     * phase itself, and a caller that passes a {@link TurnAdmission} closes that instead.</p>
      *
      * <p>Denials are recorded and logged, not returned: by this phase the
      * response has already been delivered, so the value of a deny is the
