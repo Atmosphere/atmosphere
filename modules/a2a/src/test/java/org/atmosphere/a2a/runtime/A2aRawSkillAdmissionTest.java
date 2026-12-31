@@ -125,6 +125,31 @@ class A2aRawSkillAdmissionTest {
     }
 
     @Test
+    void aConcurrencySlotIsTakenWhileTheSkillRuns() {
+        var limit = new org.atmosphere.ai.governance.ConcurrencyLimitPolicy("limit", 1);
+        var handler = handlerFor(new FailingAgent(limit), limit);
+        for (int i = 0; i < 3; i++) {
+            var response = handler.handleMessage(sendMessage("failing", "hello"));
+            assertTrue(response.contains("1 in flight"), "the skill ran, and failed; got: " + response);
+        }
+        assertEquals(0, limit.inFlightFor("anonymous"));
+    }
+
+    static class FailingAgent {
+        private final org.atmosphere.ai.governance.ConcurrencyLimitPolicy limit;
+
+        FailingAgent(org.atmosphere.ai.governance.ConcurrencyLimitPolicy limit) {
+            this.limit = limit;
+        }
+
+        @AgentSkill(id = "failing", name = "Failing", description = "Fails")
+        @AgentSkillHandler
+        public void fail(TaskContext task, @AgentSkillParam(name = "message") String message) {
+            throw new IllegalStateException(limit.inFlightFor("anonymous") + " in flight");
+        }
+    }
+
+    @Test
     void pipelineBackedSkillIsNotAdmittedTwice() {
         PipelineAgent.EXECUTED.set(false);
         // Deny-everything: if the handler wrongly gated the pipeline-backed

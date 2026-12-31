@@ -28,6 +28,7 @@ import org.atmosphere.ai.governance.PolicyDecision;
 import org.atmosphere.ai.governance.PolicyParser;
 import org.atmosphere.ai.governance.SwappablePolicy;
 import org.atmosphere.ai.governance.TimedPolicy;
+import org.atmosphere.ai.governance.TurnAdmission;
 import org.atmosphere.ai.governance.YamlPolicyParser;
 import org.atmosphere.ai.governance.compliance.ComplianceMatrix;
 import org.atmosphere.ai.governance.owasp.OwaspAgenticMatrix;
@@ -197,9 +198,11 @@ public final class GovernanceController {
             reason = "no policies installed";
         } else {
             reason = "no rule matched";
+            // No turn follows a check: what the policies take for one is given back below.
+            var admission = new TurnAdmission();
             for (var policy : policies) {
                 try {
-                    var decision = policy.evaluate(PolicyContext.preAdmission(request));
+                    var decision = policy.evaluate(PolicyContext.preAdmission(request, admission));
                     switch (decision) {
                         case PolicyDecision.Deny deny -> {
                             allowed = false;
@@ -238,6 +241,7 @@ public final class GovernanceController {
                     break;
                 }
             }
+            admission.close();
         }
         var durationMs = (System.nanoTime() - start) / 1_000_000.0;
         var response = new LinkedHashMap<String, Object>();

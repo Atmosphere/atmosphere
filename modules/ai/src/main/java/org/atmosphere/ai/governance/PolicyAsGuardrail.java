@@ -59,9 +59,15 @@ public final class PolicyAsGuardrail implements AiGuardrail {
         return policy;
     }
 
+    /** The policy holds nothing for the request: nobody would give it back. */
     @Override
     public GuardrailResult inspectRequest(AiRequest request) {
-        var ctx = PolicyContext.preAdmission(request);
+        return inspectRequest(request, TurnAdmission.NONE);
+    }
+
+    /** Inspect the request of a turn whose end closes {@code admission}. */
+    public GuardrailResult inspectRequest(AiRequest request, TurnAdmission admission) {
+        var ctx = PolicyContext.preAdmission(request, admission);
         var startNs = System.nanoTime();
         try {
             var decision = policy.evaluate(ctx);
@@ -112,7 +118,10 @@ public final class PolicyAsGuardrail implements AiGuardrail {
         // identity-scoped output authorization (e.g. AcsManifestPolicy's
         // userId/sessionId/agentId/conversationId snapshot) keeps its
         // subject at the output intervention point.
-        var ctx = PolicyContext.postResponse(originatingRequest, accumulatedResponse);
+        // A reply is checked several times while it streams: it does not end
+        // the turn, so it gives nothing back.
+        var ctx = new PolicyContext(PolicyContext.Phase.POST_RESPONSE, originatingRequest,
+                accumulatedResponse, TurnAdmission.NONE);
         var startNs = System.nanoTime();
         try {
             var decision = policy.evaluate(ctx);

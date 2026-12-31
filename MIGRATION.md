@@ -39,8 +39,18 @@ Already on 4.0? Go to
 - **Two policies with the same name** count as one for `PolicyAdmissionGate` and the
   admin routes, as they do for the endpoints: the first applies, one registered as a
   service before one that is published.
-- **`ConcurrencyLimitPolicy` no longer counts tool calls and subtasks.** Each took a
-  slot that was never given back.
+- **`ConcurrencyLimitPolicy` counts turns, and gives each slot back once.** A turn that
+  failed, was cancelled or was denied by another policy kept its slot until a restart,
+  and a long reply freed the slot of another turn. A tool call, a dispatch to another
+  agent and a subtask no longer take one; a call to an `@AgentSkill` method takes one
+  while the method runs. Do not call `PolicyAdmissionGate.postResponse` after a
+  denial: nothing is held for a denied request any more.
+- **A policy of yours that holds something for a turn** registers how to give it back
+  with `PolicyContext.admission().onEnd(...)`; `admission()` is `null` for a caller
+  that runs the response phase once per turn instead. A policy that wraps another
+  passes it the context, or `context.withRequest(...)`.
+- **`PolicyContext` has a fourth component**, `admission`. The constructor with three
+  is still there; a record pattern on it needs the fourth.
 - **`AuthInterceptor` without a `TokenValidator` rejects every request**, with an
   error in the log. It let every request through. Set
   `org.atmosphere.auth.tokenValidator`, pass a validator to its constructor, or

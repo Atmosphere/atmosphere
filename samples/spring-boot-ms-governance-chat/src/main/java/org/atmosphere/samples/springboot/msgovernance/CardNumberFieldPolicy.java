@@ -88,8 +88,6 @@ public final class CardNumberFieldPolicy implements GovernancePolicy {
         // are read as one space (the Luhn check keeps integers out either way).
         var hasCard = PiiPatterns.find(PiiPatterns.CREDIT_CARD, request.message())
                 || PiiPatterns.find(PiiPatterns.CREDIT_CARD, request.message().replaceAll("\\s+", " "));
-        return delegate.evaluate(new PolicyContext(context.phase(),
-                request.withMetadata(Map.of(FIELD, hasCard)),
-                context.accumulatedResponse()));
+        return delegate.evaluate(context.withRequest(request.withMetadata(Map.of(FIELD, hasCard))));
     }
 }

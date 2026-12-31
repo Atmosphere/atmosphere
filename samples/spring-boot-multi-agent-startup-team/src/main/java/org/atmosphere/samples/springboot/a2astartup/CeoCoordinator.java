@@ -22,6 +22,7 @@ import org.atmosphere.ai.annotation.AgentScope;
 import org.atmosphere.ai.annotation.Prompt;
 import org.atmosphere.ai.governance.GovernancePolicy;
 import org.atmosphere.ai.governance.PolicyAdmissionGate;
+import org.atmosphere.ai.governance.TurnAdmission;
 import org.atmosphere.config.service.Disconnect;
 import org.atmosphere.config.service.Ready;
 import org.atmosphere.coordinator.annotation.AgentRef;
@@ -220,7 +221,8 @@ public class CeoCoordinator {
         // installed GovernancePolicy chain (kill switch, rate limit, ...)
         // BEFORE any dispatch decision; a denial short-circuits here, so the
         // specialist agents never see that traffic.
-        var admission = PolicyAdmissionGate.admit(resource, new AiRequest(message));
+        // The synthesis below is the turn that counts for a concurrency limit.
+        var admission = PolicyAdmissionGate.admit(resource, new AiRequest(message), TurnAdmission.NONE);
         if (admission instanceof PolicyAdmissionGate.Result.Denied denied) {
             logger.info("Admission denied by {}: {}", denied.policyName(), denied.reason());
             session.error(new SecurityException(

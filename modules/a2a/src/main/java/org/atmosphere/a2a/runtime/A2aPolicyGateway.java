@@ -60,6 +60,7 @@ final class A2aPolicyGateway {
 
     private static final Method ADMIT;
     private static final Constructor<?> AI_REQUEST_CTOR;
+    private static final Constructor<?> ADMISSION_CTOR;
     private static final Class<?> DENIED_CLASS;
     private static final Method DENIED_POLICY_NAME;
     private static final Method DENIED_REASON;
@@ -67,13 +68,16 @@ final class A2aPolicyGateway {
     static {
         Method admit = null;
         Constructor<?> requestCtor = null;
+        Constructor<?> admissionCtor = null;
         Class<?> denied = null;
         Method deniedPolicyName = null;
         Method deniedReason = null;
         try {
             var gateClass = Class.forName("org.atmosphere.ai.governance.PolicyAdmissionGate");
             var requestClass = Class.forName("org.atmosphere.ai.AiRequest");
-            admit = gateClass.getMethod("admit", AtmosphereFramework.class, requestClass);
+            var admissionClass = Class.forName("org.atmosphere.ai.governance.TurnAdmission");
+            admissionCtor = admissionClass.getConstructor();
+            admit = gateClass.getMethod("admit", AtmosphereFramework.class, requestClass, admissionClass);
             requestCtor = requestClass.getConstructor(String.class, String.class,
                     String.class, String.class, String.class, String.class, String.class,
                     Map.class, List.class);
@@ -88,6 +92,7 @@ final class A2aPolicyGateway {
         }
         ADMIT = admit;
         AI_REQUEST_CTOR = requestCtor;
+        ADMISSION_CTOR = admissionCtor;
         DENIED_CLASS = denied;
         DENIED_POLICY_NAME = deniedPolicyName;
         DENIED_REASON = deniedReason;
@@ -107,8 +112,10 @@ final class A2aPolicyGateway {
      *                    no chain and admits
      * @param skillId     the target skill id (metadata for MS-schema rules)
      * @param messageText the inbound message text, or {@code null}
+     * @param admission   from {@link #open()}, closed when the skill returns
      */
-    static Outcome admit(AtmosphereFramework framework, String skillId, String messageText) {
+    static Outcome admit(AtmosphereFramework framework, String skillId, String messageText,
+                         AutoCloseable admission) {
         if (ADMIT == null) {
             return Outcome.ADMITTED;
         }
@@ -121,7 +128,7 @@ final class A2aPolicyGateway {
                     messageText == null ? "" : messageText,
                     "", null, null, null, null, null,
                     Map.copyOf(metadata), List.of());
-            var result = ADMIT.invoke(null, framework, request);
+            var result = ADMIT.invoke(null, framework, request, admission);
             if (DENIED_CLASS.isInstance(result)) {
                 var policy = (String) DENIED_POLICY_NAME.invoke(result);
                 var reason = (String) DENIED_REASON.invoke(result);
@@ -138,6 +145,18 @@ final class A2aPolicyGateway {
                     + "of skill '{}' (fail-closed)", skillId, e);
             return new Outcome.Denied("a2a-policy-gateway",
                     "policy admission could not be evaluated: " + e);
+        }
+    }
+
+    /** What the policies hold while a skill runs; the caller closes it. */
+    static AutoCloseable open() {
+        if (ADMISSION_CTOR == null) {
+            return () -> { };
+        }
+        try {
+            return (AutoCloseable) ADMISSION_CTOR.newInstance();
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("The policy admission cannot be opened", e);
         }
     }
 

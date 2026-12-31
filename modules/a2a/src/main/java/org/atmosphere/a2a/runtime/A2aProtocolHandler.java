@@ -754,9 +754,18 @@ public final class A2aProtocolHandler {
             return;
         }
         var inputText = skillInputText(params);
-        if (!admitRawSkill(skill, taskCtx, inputText)) {
-            return;
+        try (var admission = A2aPolicyGateway.open()) {
+            if (admitRawSkill(skill, taskCtx, inputText, admission)) {
+                invokeSkill(skill, taskCtx, params, inputText);
+            }
+        } catch (Exception e) {
+            logger.warn("Skill {} execution failed", skill.id(), e);
+            taskCtx.fail(e.getMessage());
         }
+    }
+
+    private void invokeSkill(A2aRegistry.SkillEntry skill, TaskContext taskCtx, JsonNode params,
+                             String inputText) {
         boolean ok = true;
         try {
             var method = skill.method();
@@ -860,11 +869,11 @@ public final class A2aProtocolHandler {
      * @return {@code true} when the dispatch may proceed
      */
     private boolean admitRawSkill(A2aRegistry.SkillEntry skill, TaskContext taskCtx,
-                                  String inputText) {
+                                  String inputText, AutoCloseable admission) {
         if (skill.instance() instanceof PipelineBackedSkill) {
             return true;
         }
-        var outcome = A2aPolicyGateway.admit(framework, skill.id(), inputText);
+        var outcome = A2aPolicyGateway.admit(framework, skill.id(), inputText, admission);
         if (outcome instanceof A2aPolicyGateway.Outcome.Denied denied) {
             logger.warn("A2A skill '{}' denied by policy '{}': {}",
                     skill.id(), denied.policyName(), denied.reason());

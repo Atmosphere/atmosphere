@@ -19,6 +19,7 @@ import org.atmosphere.ai.AiRequest;
 import org.atmosphere.ai.governance.GovernancePolicy;
 import org.atmosphere.ai.governance.PolicyContext;
 import org.atmosphere.ai.governance.PolicyDecision;
+import org.atmosphere.ai.governance.TurnAdmission;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -72,7 +73,7 @@ public final class GovernanceFleetInterceptor implements FleetInterceptor {
                 java.util.Map.of("fleet.dispatch.agent", call.agentName(),
                         "fleet.dispatch.skill", call.skill()),
                 null);
-        var context = PolicyContext.preAdmission(synthetic);
+        var context = PolicyContext.preAdmission(synthetic, TurnAdmission.NONE);
 
         var currentCall = call;
         for (var policy : policies) {
@@ -98,7 +99,7 @@ public final class GovernanceFleetInterceptor implements FleetInterceptor {
                 }
                 case PolicyDecision.Transform transform -> {
                     // Rewrite the call's message-proxy so the next policy sees it.
-                    context = PolicyContext.preAdmission(transform.modifiedRequest());
+                    context = context.withRequest(transform.modifiedRequest());
                     // The transformed message is the summarized call — a
                     // skill + args.toString() concatenation with no inverse
                     // mapping onto the structured args. Land the rewrite on
@@ -150,7 +151,7 @@ public final class GovernanceFleetInterceptor implements FleetInterceptor {
                     null);
             PolicyDecision decision;
             try {
-                decision = policy.evaluate(PolicyContext.preAdmission(argRequest));
+                decision = policy.evaluate(PolicyContext.preAdmission(argRequest, TurnAdmission.NONE));
             } catch (RuntimeException e) {
                 logger.error("GovernancePolicy {} threw during per-arg transform — fail-closed",
                         policy.name(), e);

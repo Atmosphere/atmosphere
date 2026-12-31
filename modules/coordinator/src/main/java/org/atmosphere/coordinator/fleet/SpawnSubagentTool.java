@@ -30,6 +30,7 @@ import org.atmosphere.ai.fs.FileSystemTools;
 import org.atmosphere.ai.governance.GovernancePolicy;
 import org.atmosphere.ai.governance.PolicyContext;
 import org.atmosphere.ai.governance.PolicyDecision;
+import org.atmosphere.ai.governance.TurnAdmission;
 import org.atmosphere.ai.plan.AgentPlanStore;
 import org.atmosphere.ai.plan.FileSystemAgentPlanStore;
 import org.atmosphere.ai.plan.PlanningTools;
@@ -225,7 +226,7 @@ public final class SpawnSubagentTool {
         }
         var request = new AiRequest(description, null, null, null, null, null, null,
                 Map.of("subagent.spawn", GENERAL_PURPOSE), null);
-        var context = PolicyContext.preAdmission(request);
+        var context = PolicyContext.preAdmission(request, TurnAdmission.NONE);
         for (var policy : policies) {
             PolicyDecision decision;
             try {
@@ -248,7 +249,7 @@ public final class SpawnSubagentTool {
                     return deny.reason();
                 }
                 case PolicyDecision.Transform transform ->
-                        context = PolicyContext.preAdmission(transform.modifiedRequest());
+                        context = context.withRequest(transform.modifiedRequest());
             }
         }
         return null;

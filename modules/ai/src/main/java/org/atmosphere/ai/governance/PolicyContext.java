@@ -38,8 +38,17 @@ import java.util.Optional;
  * <p>The context is intentionally immutable — policies do not mutate it. A
  * {@link PolicyDecision.Transform} decision carries the replacement {@link AiRequest}
  * explicitly so the pipeline rebuilds a fresh context for the next policy in the chain.</p>
+ *
+ * @param phase               the stage of the turn
+ * @param request             the request, as the policies before this one left it
+ * @param accumulatedResponse the reply so far, empty before admission
+ * @param admission           what the policies hold for the turn, closed by the caller when it
+ *                            ends; {@code null} when the caller evaluates the
+ *                            {@link Phase#POST_RESPONSE} phase once per turn instead, on which
+ *                            a policy gives back what it took
  */
-public record PolicyContext(Phase phase, AiRequest request, String accumulatedResponse) {
+public record PolicyContext(Phase phase, AiRequest request, String accumulatedResponse,
+                            TurnAdmission admission) {
 
     public PolicyContext {
         if (phase == null) {
@@ -49,6 +58,21 @@ public record PolicyContext(Phase phase, AiRequest request, String accumulatedRe
             throw new IllegalArgumentException("request must not be null");
         }
         accumulatedResponse = accumulatedResponse == null ? "" : accumulatedResponse;
+    }
+
+    /** A context whose caller pairs the two phases: {@link #admission()} is {@code null}. */
+    public PolicyContext(Phase phase, AiRequest request, String accumulatedResponse) {
+        this(phase, request, accumulatedResponse, null);
+    }
+
+    /** Build a pre-admission context for a turn whose end closes {@code admission}. */
+    public static PolicyContext preAdmission(AiRequest request, TurnAdmission admission) {
+        return new PolicyContext(Phase.PRE_ADMISSION, request, "", admission);
+    }
+
+    /** The same context for a rewritten request. A policy that wraps another passes it this. */
+    public PolicyContext withRequest(AiRequest rewritten) {
+        return new PolicyContext(phase, rewritten, accumulatedResponse, admission);
     }
 
     /** Build a pre-admission context (no response text yet). */

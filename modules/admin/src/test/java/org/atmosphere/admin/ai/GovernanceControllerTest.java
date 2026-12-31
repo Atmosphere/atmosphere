@@ -55,6 +55,26 @@ class GovernanceControllerTest {
     }
 
     @Test
+    void aCheckHoldsNoConcurrencySlotAndIsNoReply() {
+        var phases = new java.util.ArrayList<PolicyContext.Phase>();
+        properties.put(GovernancePolicy.POLICIES_PROPERTY,
+                List.of(new org.atmosphere.ai.governance.ConcurrencyLimitPolicy("limit", 1), new GovernancePolicy() {
+                    @Override public String name() { return "phases"; }
+                    @Override public String source() { return "code:test"; }
+                    @Override public String version() { return "1"; }
+                    @Override public PolicyDecision evaluate(PolicyContext context) {
+                        phases.add(context.phase());
+                        return PolicyDecision.admit();
+                    }
+                }));
+        var controller = new GovernanceController(framework);
+        for (int i = 0; i < 3; i++) {
+            assertEquals(true, controller.check(Map.of("action", "chat")).get("allowed"));
+        }
+        assertEquals(java.util.Collections.nCopies(3, PolicyContext.Phase.PRE_ADMISSION), phases);
+    }
+
+    @Test
     void returnsEmptyForNullFramework() {
         var controller = new GovernanceController(null);
         assertTrue(controller.listPolicies().isEmpty());

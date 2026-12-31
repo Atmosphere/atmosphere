@@ -81,10 +81,7 @@ public final class PolicyRing implements GovernancePolicy {
                         return decision;
                     }
                     case PolicyDecision.Transform transform ->
-                            current = new PolicyContext(
-                                    current.phase(),
-                                    transform.modifiedRequest(),
-                                    current.accumulatedResponse());
+                            current = current.withRequest(transform.modifiedRequest());
                     case PolicyDecision.Prefer prefer -> {
                         if (firstPrefer == null) {
                             firstPrefer = prefer;

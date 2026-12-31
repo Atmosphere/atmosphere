@@ -20,12 +20,12 @@ import org.atmosphere.ai.AiRequest;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 /**
  * Cap the number of <i>in-flight</i> (simultaneously-evaluating) requests
- * per subject. The pre-admission phase decrements the counter; the
- * post-response phase increments it back. Complementary to
+ * per subject. Complementary to
  * {@link RateLimitPolicy}, which caps <i>over time</i>:
  *
  * <ul>
@@ -38,21 +38,14 @@ import java.util.function.Function;
  * user's rate is fine, 20 concurrent streams explode the back-pressure
  * budget. A concurrency cap of 2-3 keeps per-user cost bounded.</p>
  *
- * <p>A tool call and a subtask take no slot and are always admitted: they have no
- * response phase to release it in.</p>
+ * <p>A turn takes a slot when it is admitted and gives it back when it ends, whatever
+ * ends it: the {@link TurnAdmission} of the {@link PolicyContext} says so. What is not a
+ * turn of its own (a tool call, a dispatch to another agent, a subtask) takes no slot
+ * and is always admitted.</p>
  *
- * <h2>Pair with the pipeline</h2>
- * The post-response phase on this policy is what releases the slot. For
- * runtimes that don't evaluate policies post-response, operators
- * explicitly call {@link #release(String)} from their session-complete
- * hook — the policy's counter API is public for exactly that.
- *
- * <h2>Correctness invariant #2 (terminal path completeness)</h2>
- * Every acquired slot must be released: on success via post-response
- * evaluation; on error via a {@code session.onError} hook; on cancel via
- * the streaming session's cleanup. The framework-level guardrail
- * integration handles this — direct callers outside the pipeline must
- * guarantee the release themselves.
+ * <p>A caller that evaluates the policy without a {@code TurnAdmission} gives the slot
+ * back itself, once per admitted turn: with the post-response phase or
+ * {@link #release(String)}.</p>
  */
 public final class ConcurrencyLimitPolicy implements GovernancePolicy {
 
@@ -103,14 +96,17 @@ public final class ConcurrencyLimitPolicy implements GovernancePolicy {
     }
 
     /**
-     * Explicit release — called by session hooks that complete outside
-     * the pipeline's post-response evaluation path (error / cancel).
-     * Idempotent-ish: never drives the counter below zero.
+     * Gives a slot back, for a caller that evaluates the policy without a
+     * {@link TurnAdmission}. Never drives the counter below zero.
      */
     public void release(String subject) {
-        var counter = inFlight.get(subject);
-        if (counter == null) return;
-        counter.updateAndGet(v -> v > 0 ? v - 1 : 0);
+        release(subject, inFlight.get(subject));
+    }
+
+    /** Nothing to do when the counter was {@link #reset()} since the slot was taken. */
+    private void release(String subject, AtomicInteger counter) {
+        inFlight.computeIfPresent(subject, (key, current) ->
+                current == counter && current.decrementAndGet() <= 0 ? null : current);
     }
 
     /** Reset all subject counters. Tests / ops runbooks. */
@@ -120,37 +116,36 @@ public final class ConcurrencyLimitPolicy implements GovernancePolicy {
 
     @Override
     public PolicyDecision evaluate(PolicyContext context) {
-        if (!isTurn(context.request())) {
+        var admission = context.admission();
+        if (admission == TurnAdmission.NONE) {
             return PolicyDecision.admit();
         }
-        var subject = subjectOf.apply(context.request());
-        if (subject == null || subject.isBlank()) {
-            subject = "anonymous";
-        }
+        var resolved = subjectOf.apply(context.request());
+        var subject = resolved == null || resolved.isBlank() ? "anonymous" : resolved;
         if (context.phase() == PolicyContext.Phase.POST_RESPONSE) {
-            release(subject);
+            if (admission == null) {
+                release(subject);
+            }
             return PolicyDecision.admit();
         }
-        // Pre-admission — try to acquire a slot. CAS loop so a slot vacated
-        // between our read and the increment doesn't yield a stale deny.
-        var counter = inFlight.computeIfAbsent(subject, k -> new AtomicInteger());
-        while (true) {
-            int current = counter.get();
-            if (current >= maxConcurrent) {
-                return PolicyDecision.deny("concurrency limit: " + subject
-                        + " already has " + current + " in-flight (max " + maxConcurrent + ")");
+        // Taken inside compute: a subject's counter is removed with its last slot.
+        var taken = new AtomicReference<AtomicInteger>();
+        inFlight.compute(subject, (key, current) -> {
+            var counter = current == null ? new AtomicInteger() : current;
+            if (counter.get() < maxConcurrent) {
+                counter.incrementAndGet();
+                taken.set(counter);
             }
-            if (counter.compareAndSet(current, current + 1)) {
-                return PolicyDecision.admit();
-            }
+            return counter;
+        });
+        if (taken.get() == null) {
+            return PolicyDecision.deny("concurrency limit: " + subject
+                    + " already has " + maxConcurrent + " in-flight (max " + maxConcurrent + ")");
         }
-    }
-
-    /** Not a tool call, a dispatch or a subtask, which the framework marks in the metadata. */
-    private static boolean isTurn(AiRequest request) {
-        var metadata = request.metadata();
-        return metadata == null || !(metadata.containsKey("tool_name") && "call_tool".equals(metadata.get("action"))
-                || metadata.containsKey("fleet.dispatch.agent") || metadata.containsKey("subagent.spawn"));
+        if (admission != null) {
+            admission.onEnd(() -> release(subject, taken.get()));
+        }
+        return PolicyDecision.admit();
     }
 
     private static String defaultSubject(AiRequest req) {

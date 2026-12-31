@@ -1948,15 +1948,19 @@ public class AiStreamingSession implements StreamingSession {
         synchronized (lineageLock) {
             attachedBefore = lineageAttachments;
         }
-        try {
-            streamTurn(message, inputParts);
+        try (var admission = new org.atmosphere.ai.governance.TurnAdmission()) {
+            streamTurn(message, inputParts, admission);
         } finally {
             discardUnattachedLineageEvents(attachedBefore);
         }
     }
 
-    /** The body of {@link #stream(String, List)}: admission, then the model call. */
-    private void streamTurn(String message, List<Content> inputParts) {
+    /**
+     * The body of {@link #stream(String, List)}: admission, then the model call.
+     * What the policies hold in {@code admission} is theirs until this returns.
+     */
+    private void streamTurn(String message, List<Content> inputParts,
+                            org.atmosphere.ai.governance.TurnAdmission admission) {
         if (isTurnCancelled()) {
             // The turn was cancelled while its @Prompt method still ran (a
             // coordinator between delegations): no model call starts for it.
@@ -2010,7 +2014,10 @@ public class AiStreamingSession implements StreamingSession {
         for (var guardrail : guardrails) {
             try {
                 var admitted = admittedScopeResult(guardrail, message);
-                var result = admitted != null ? admitted : guardrail.inspectRequest(request);
+                var result = admitted != null ? admitted
+                        : guardrail instanceof PolicyAsGuardrail policy
+                                ? policy.inspectRequest(request, admission)
+                                : guardrail.inspectRequest(request);
                 switch (result) {
                     case AiGuardrail.GuardrailResult.Block block -> {
                         logger.warn("Request blocked by guardrail {}: {}",
@@ -2077,7 +2084,7 @@ public class AiStreamingSession implements StreamingSession {
                     request.model(), request.userId(), request.sessionId(),
                     request.agentId(), request.conversationId(),
                     Map.copyOf(mutableMeta), request.history());
-            var ctx = org.atmosphere.ai.governance.PolicyContext.preAdmission(request);
+            var ctx = org.atmosphere.ai.governance.PolicyContext.preAdmission(request, admission);
             var tracer = org.atmosphere.ai.governance.GovernanceTracer.start(requestScopePolicy, ctx);
             var startNs = System.nanoTime();
             try {

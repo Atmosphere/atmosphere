@@ -66,8 +66,25 @@ public final class PolicyAdmissionGate {
      * Run the admission chain against the message and return the outcome.
      * The policies are those of {@link GovernancePolicies#installed}, as for
      * the endpoints. An empty list is treated as implicit admit.
+     *
+     * <p>An admitted caller has to call {@link #postResponse} once, whatever ends the
+     * turn, and a denied one must not. {@link #admit(AtmosphereFramework, AiRequest, TurnAdmission)} is simpler.</p>
      */
     public static Result admit(AtmosphereFramework framework, AiRequest request) {
+        // Not closed for an admitted turn: postResponse gives back what it holds.
+        var admission = new TurnAdmission();
+        var result = admit(framework, request, admission);
+        if (result instanceof Result.Denied) {
+            admission.close();
+        }
+        return result;
+    }
+
+    /**
+     * Run the admission chain for a turn whose end closes {@code admission}, admitted
+     * or not. {@link TurnAdmission#NONE} for what is not a turn of its own.
+     */
+    public static Result admit(AtmosphereFramework framework, AiRequest request, TurnAdmission admission) {
         if (framework == null || request == null) {
             return new Result.Admitted(request);
         }
@@ -110,7 +127,7 @@ public final class PolicyAdmissionGate {
             effectiveChain.add(requestScope);
         }
         effectiveChain.addAll(installedPolicies);
-        return runChain(effectiveChain, current);
+        return runChain(effectiveChain, current, admission);
     }
 
     /**
@@ -121,10 +138,11 @@ public final class PolicyAdmissionGate {
      * by the resource-free {@code AiPipeline} dispatch paths. Fail-closed: a
      * policy that throws denies.
      */
-    private static Result runChain(List<GovernancePolicy> effectiveChain, AiRequest request) {
+    private static Result runChain(List<GovernancePolicy> effectiveChain, AiRequest request,
+                                   TurnAdmission admission) {
         var current = request;
         for (var policy : effectiveChain) {
-            var ctx = PolicyContext.preAdmission(current);
+            var ctx = PolicyContext.preAdmission(current, admission);
             var tracer = GovernanceTracer.start(policy, ctx);
             var startNs = System.nanoTime();
             try {
@@ -183,6 +201,12 @@ public final class PolicyAdmissionGate {
         return admit(config == null ? null : config.framework(), request);
     }
 
+    /** {@link #admit(AtmosphereFramework, AiRequest, TurnAdmission)} for the framework of the resource. */
+    public static Result admit(AtmosphereResource resource, AiRequest request, TurnAdmission admission) {
+        var config = resource == null ? null : resource.getAtmosphereConfig();
+        return admit(config == null ? null : config.framework(), request, admission);
+    }
+
     /**
      * Run the {@link PolicyContext.Phase#POST_RESPONSE} phase across the
      * published policy chain — the terminal half of
@@ -191,8 +215,8 @@ public final class PolicyAdmissionGate {
      * {@link ConcurrencyLimitPolicy}'s in-flight slot); response-inspecting
      * policies see the accumulated text.
      *
-     * <p>Callers that drive admission manually MUST invoke this on EVERY
-     * terminal path — success, error, cancel — or acquired state leaks
+     * <p>Callers admitted by {@link #admit(AtmosphereFramework, AiRequest)} MUST invoke
+     * this once on EVERY terminal path — success, error, cancel — or acquired state leaks
      * (Correctness Invariant #2: after three leaked slots a 3-max concurrency
      * policy denies the subject forever). The streaming pipeline runs this
      * phase itself; only manual {@code admit(...)} call sites need it.</p>
@@ -261,7 +285,7 @@ public final class PolicyAdmissionGate {
         if (toolName == null || toolName.isBlank()) {
             return new Result.Admitted(new AiRequest(""));
         }
-        return admit(framework, toolCallRequest(toolName, args));
+        return admit(framework, toolCallRequest(toolName, args), TurnAdmission.NONE);
     }
 
     /** Resource-aware overload — reads the framework off the resource. */
@@ -292,7 +316,7 @@ public final class PolicyAdmissionGate {
             return new Result.Admitted(new AiRequest(
                     toolName == null ? "" : "call_tool:" + toolName));
         }
-        return runChain(List.copyOf(policies), toolCallRequest(toolName, args));
+        return runChain(List.copyOf(policies), toolCallRequest(toolName, args), TurnAdmission.NONE);
     }
 
     /**

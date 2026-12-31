@@ -730,8 +730,8 @@ public class AiPipeline {
         // above the tape so the tape records it too.
         var cancelSession = new PipelineCancelSession(session);
         session = cancelSession;
-        try {
-            executeAdmitted(caller, message, cancelSession, extraMetadata);
+        try (var admission = new org.atmosphere.ai.governance.TurnAdmission()) {
+            executeAdmitted(caller, message, cancelSession, extraMetadata, admission);
         } catch (RuntimeException e) {
             // A step that threw (memory, scope install, tool selection, the
             // runtime) must not leave the client waiting on a session nothing
@@ -749,9 +749,11 @@ public class AiPipeline {
      * the session is wrapped: admission, request assembly and the runtime call.
      *
      * @param cancelSession the wrapped session the turn writes to
+     * @param admission     what the policies hold until this method returns
      */
     private void executeAdmitted(PipelineCaller caller, String message, PipelineCancelSession cancelSession,
-                                 Map<String, Object> extraMetadata) {
+                                 Map<String, Object> extraMetadata,
+                                 org.atmosphere.ai.governance.TurnAdmission admission) {
         var clientId = caller.conversationId();
         StreamingSession session = cancelSession;
         // Build the initial request metadata from the caller's map plus the
@@ -886,7 +888,7 @@ public class AiPipeline {
                 // admitScope already admitted the turn's inbound message.
                 continue;
             }
-            var ctx = PolicyContext.preAdmission(request);
+            var ctx = PolicyContext.preAdmission(request, admission);
             var tracer = GovernanceTracer.start(policy, ctx);
             var startNs = System.nanoTime();
             try {
