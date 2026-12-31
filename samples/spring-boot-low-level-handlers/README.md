@@ -32,8 +32,8 @@ sugars — and what you lose by moving up.
 registered handler (`@AtmosphereHandlerService`) or behind the `ManagedAtmosphereHandler` wrapper of
 a `@ManagedService`. An authorizer that cannot be created refuses every room operation.
 
-**Caveat:** the first match is used, so exactly one `RoomAuthorizer` is installed framework-wide no
-matter how many handlers declare one. That is why only the raw feed of this sample declares it.
+**Caveat:** a `RoomAuthorizer` applies to every room of the application, whichever handler declares
+it, and all those declared have to agree. That is why only the raw feed of this sample declares one.
 
 `OncallRoomAuthorizer` **fails closed**: an absent or unknown identity may read, never
 publish. Flipping that to fail open fails the test that names it.

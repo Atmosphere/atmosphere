@@ -38,8 +38,8 @@ and pinned by their tests:
 - **`@Singleton` and `@PathParam` do not mix.** `ManagedServiceInterceptor.mapAnnotatedService`
   skips per-request instantiation for a singleton, so a shared `@PathParam` field becomes
   whatever the last request wrote.
-- **One `@RoomAuth` authorizer decides for the whole application.** The first handler that declares
-  one is used, for every room.
+- **A `@RoomAuth` authorizer decides for the whole application**, whichever handler declares it.
+  When several are declared, all of them have to agree.
 
 ### AI / LLM Streaming
 

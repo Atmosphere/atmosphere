@@ -91,7 +91,9 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
 
     private RoomManager roomManager;
     private AtmosphereConfig config;
-    private volatile RoomAuthorizer authorizer;
+    /** By class, or by handler when its authorizer has none that can be loaded. Never removed from. */
+    private final ConcurrentMap<Class<?>, RoomAuthorizer> authorizers = new ConcurrentHashMap<>();
+    private volatile int scannedHandlers;
     private int maxBodyBytes = DEFAULT_MAX_BODY_BYTES;
 
     /**
@@ -114,7 +116,7 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
         this.maxBodyBytes = maxBodyBytes(config);
 
         this.config = config;
-        this.authorizer = scanAuthorizer(config);
+        scanAuthorizers();
 
         logger.info("RoomProtocolInterceptor configured");
     }
@@ -418,17 +420,17 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
     }
 
     private boolean authorize(AtmosphereResource r, String roomName, RoomAction action) {
-        var decider = authorizer;
-        if (decider == null) {
-            // A handler may be registered after this interceptor was configured.
-            decider = scanAuthorizer(config);
-            if (decider == null) {
-                return true;
-            }
-            authorizer = decider;
-        }
         try {
-            return decider.authorize(r, roomName, action);
+            // A handler may be registered after this interceptor was configured.
+            if (config.handlers().size() != scannedHandlers) {
+                scanAuthorizers();
+            }
+            for (var authorizer : authorizers.values()) {
+                if (!authorizer.authorize(r, roomName, action)) {
+                    return false;
+                }
+            }
+            return true;
         } catch (Exception | LinkageError e) {
             logger.warn("Authorization error for {} in room '{}': {}",
                     r.uuid(), roomName, e.getMessage());
@@ -571,45 +573,66 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
     }
 
     /**
-     * The authorizer the application declares; {@code null} when it declares none.
-     * One that cannot be created refuses everything: the application asked for its
-     * rooms to be protected.
+     * Adds the authorizers of the application's handlers to those already in use,
+     * which keep their instance. One that cannot be created refuses everything: the
+     * application asked for its rooms to be protected.
      */
-    private static RoomAuthorizer scanAuthorizer(AtmosphereConfig config) {
-        for (var wrapper : config.handlers().values()) {
-            var auth = roomAuth(wrapper.atmosphereHandler());
+    private synchronized void scanAuthorizers() {
+        var handlers = config.handlers();
+        int count = handlers.size();
+        for (var wrapper : handlers.values()) {
+            var target = target(wrapper.atmosphereHandler());
+            var auth = roomAuth(target.getClass());
             if (auth != null) {
-                try {
-                    var authorizer = config.framework().newClassInstance(RoomAuthorizer.class, auth.authorizer());
-                    if (authorizer != null) {
-                        logger.info("Using RoomAuthorizer: {}", auth.authorizer().getName());
-                        return authorizer;
-                    }
-                    logger.error("RoomAuthorizer {} was not created: every room operation is refused",
-                            auth.authorizer().getName());
-                } catch (Exception | LinkageError e) {
-                    logger.error("Failed to instantiate RoomAuthorizer {}: every room operation is refused",
-                            auth.authorizer().getName(), e);
-                }
-                return (resource, room, action) -> false;
+                addAuthorizer(auth, target.getClass());
             }
         }
-        return null;
+        scannedHandlers = count;
     }
 
-    /**
-     * Read from the application's own class: a {@code @ManagedService} is registered
-     * through a proxy, and a container may subclass either.
-     */
-    private static RoomAuth roomAuth(AtmosphereHandler handler) {
-        var target = handler instanceof AnnotatedProxy proxy && proxy.target() != null ? proxy.target() : handler;
-        for (Class<?> c = target.getClass(); c != null; c = c.getSuperclass()) {
-            var auth = c.getAnnotation(RoomAuth.class);
-            if (auth != null) {
-                return auth;
+    private void addAuthorizer(RoomAuth auth, Class<?> handler) {
+        Class<?> declared = handler;
+        try {
+            // Throws when the class is missing.
+            var type = auth.authorizer();
+            declared = type;
+            if (authorizers.containsKey(type)) {
+                return;
+            }
+            var authorizer = config.framework().newClassInstance(RoomAuthorizer.class, type);
+            if (authorizer != null) {
+                authorizers.put(type, authorizer);
+                logger.info("Using RoomAuthorizer: {}", type.getName());
+                return;
+            }
+            logger.error("The RoomAuthorizer of {} was not created: every room operation is refused", handler.getName());
+        } catch (Exception | LinkageError e) {
+            if (!authorizers.containsKey(declared)) {
+                logger.error("The RoomAuthorizer of {} cannot be created: every room operation is refused",
+                        handler.getName(), e);
             }
         }
-        return null;
+        authorizers.putIfAbsent(declared, (resource, room, action) -> false);
+    }
+
+    /** The application's own object: a {@code @ManagedService} is registered through a proxy. */
+    private static Object target(AtmosphereHandler handler) {
+        return handler instanceof AnnotatedProxy proxy && proxy.target() != null ? proxy.target() : handler;
+    }
+
+    /** Also from what the class extends or implements: a container may put a proxy in front of it. */
+    private static RoomAuth roomAuth(Class<?> type) {
+        if (type == null) {
+            return null;
+        }
+        var auth = type.getAnnotation(RoomAuth.class);
+        if (auth == null) {
+            auth = roomAuth(type.getSuperclass());
+        }
+        for (var i = 0; auth == null && i < type.getInterfaces().length; i++) {
+            auth = roomAuth(type.getInterfaces()[i]);
+        }
+        return auth;
     }
 
     @Override

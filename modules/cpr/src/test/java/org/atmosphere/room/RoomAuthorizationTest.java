@@ -95,6 +95,64 @@ class RoomAuthorizationTest {
     }
 
     @Test
+    void anAuthorizerDeclaredOnAnInterfaceDecides() throws Exception {
+        framework.addAtmosphereHandler("/raw", (AtmosphereHandler) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[]{Declaring.class}, (proxy, method, args) ->
+                        method.getName().equals("hashCode") ? 1 : null));
+        interceptor.configure(config);
+        readersOnly();
+    }
+
+    @Test
+    void whenSeveralAuthorizersAreDeclaredAllHaveToAgree() throws Exception {
+        for (int i = 0; i < 20; i++) {
+            framework.addAtmosphereHandler("/open/" + i, new Open());
+        }
+        framework.addAtmosphereHandler("/raw", new Raw());
+        interceptor.configure(config);
+        readersOnly();
+
+        // As each new path of a templated @ManagedService does.
+        int created = Everyone.CREATED.get();
+        framework.addAtmosphereHandler("/open/later", new Open());
+        interceptor.configure(config);
+        readersOnly();
+        assertEquals(created, Everyone.CREATED.get(), "an authorizer keeps its instance, and its state");
+    }
+
+    @Test
+    void aMissingAuthorizerClassLetsNobodyIn() throws Exception {
+        var name = Unprotectable.class.getName();
+        var loader = new ClassLoader(getClass().getClassLoader()) {
+            @Override
+            protected Class<?> loadClass(String type, boolean resolve) throws ClassNotFoundException {
+                if (type.equals(Failing.class.getName())) {
+                    throw new ClassNotFoundException(type);
+                }
+                if (!type.equals(name) && !type.equals(Unannotated.class.getName())) {
+                    return super.loadClass(type, resolve);
+                }
+                var loaded = findLoadedClass(type);
+                if (loaded != null) {
+                    return loaded;
+                }
+                try (var in = getResourceAsStream(type.replace('.', '/') + ".class")) {
+                    var bytes = in.readAllBytes();
+                    return defineClass(type, bytes, 0, bytes.length);
+                } catch (java.io.IOException e) {
+                    throw new ClassNotFoundException(type, e);
+                }
+            }
+        };
+        var constructor = loader.loadClass(name).getDeclaredConstructor();
+        constructor.setAccessible(true);
+        interceptor.configure(config);
+        framework.addAtmosphereHandler("/raw", (AtmosphereHandler) constructor.newInstance());
+        send(resource(), "join");
+        assertFalse(rooms.exists("lobby"));
+    }
+
+    @Test
     void aClientThatIsNotInTheRoomHasNothingToLeave() throws Exception {
         interceptor.configure(config);
         send(resource(), "leave");
@@ -159,6 +217,19 @@ class RoomAuthorizationTest {
         }
     }
 
+    public static class Everyone implements RoomAuthorizer {
+        static final java.util.concurrent.atomic.AtomicInteger CREATED = new java.util.concurrent.atomic.AtomicInteger();
+
+        public Everyone() {
+            CREATED.incrementAndGet();
+        }
+
+        @Override
+        public boolean authorize(AtmosphereResource resource, String roomName, RoomAction action) {
+            return true;
+        }
+    }
+
     public static class Failing implements RoomAuthorizer {
         public Failing() {
             throw new IllegalStateException("not configured");
@@ -187,6 +258,14 @@ class RoomAuthorizationTest {
         @Override
         public void destroy() {
         }
+    }
+
+    @RoomAuth(authorizer = ReadersOnly.class)
+    interface Declaring extends AtmosphereHandler {
+    }
+
+    @RoomAuth(authorizer = Everyone.class)
+    static class Open extends Unannotated {
     }
 
     @RoomAuth(authorizer = ReadersOnly.class)

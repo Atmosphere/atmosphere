@@ -64,7 +64,7 @@ class RawVsManagedParityTest {
 
     @Test
     void onlyOneOfTheTwinsDeclaresAnAuthorizer() {
-        // The application has one RoomAuthorizer, from the first handler that declares it.
+        // A RoomAuthorizer applies to the whole application, whichever handler declares it.
         assertFalse(ManagedOpsFeed.class.isAnnotationPresent(RoomAuth.class));
     }
 

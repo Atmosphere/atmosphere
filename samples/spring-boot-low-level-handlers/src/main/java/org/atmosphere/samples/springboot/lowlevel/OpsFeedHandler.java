@@ -33,13 +33,13 @@ import org.slf4j.LoggerFactory;
  * no annotated POJO and no proxy in front of it. Compare with {@link ManagedOpsFeed}, which
  * answers the same verbs through {@code @ManagedService}.
  *
- * <p><strong>One authorizer for the application.</strong> {@code RoomProtocolInterceptor} uses the
- * first {@code @RoomAuth} it finds, on a raw handler or on a {@code @ManagedService}, so exactly
- * one {@link org.atmosphere.room.auth.RoomAuthorizer} is installed framework-wide. This handler
- * declares it; the managed twin does not.</p>
+ * <p><strong>The authorizer is the application's.</strong> {@code RoomProtocolInterceptor} reads
+ * {@code @RoomAuth} on a raw handler or on a {@code @ManagedService}, and applies the
+ * {@link org.atmosphere.room.auth.RoomAuthorizer} to every room. This handler declares it; the
+ * managed twin has no need to.</p>
  *
  * <p><strong>{@code @RoomAuth} guards Room Protocol frames only.</strong>
- * {@code RoomProtocolInterceptor} asks the authorizer about join, broadcast and send-to
+ * {@code RoomProtocolInterceptor} asks the authorizer about join, broadcast, typing and send-to
  * frames; a plain HTTP {@code POST} to this path is not one, and reached the broadcaster
  * with no check at all. So the {@code POST} branch asks the same authorizer itself and
  * refuses an anonymous or off-rota publish with {@code 403} — fail closed, one rule for

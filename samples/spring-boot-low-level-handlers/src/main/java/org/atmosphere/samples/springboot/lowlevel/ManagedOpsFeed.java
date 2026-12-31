@@ -35,8 +35,8 @@ import org.slf4j.LoggerFactory;
  * what {@code @ManagedService} sugars: verb routing, suspend/resume bookkeeping, and
  * encoder/decoder plumbing.</p>
  *
- * <p>{@code @RoomAuth} is on the sibling only: an application has one authorizer, whichever
- * handler declares it.</p>
+ * <p>{@code @RoomAuth} is on the sibling only: its authorizer applies to the whole application,
+ * whichever handler declares it.</p>
  */
 @Singleton
 @ManagedService(path = "/atmosphere/managed/ops")
