@@ -63,6 +63,10 @@ public class AdminProducer implements FrameworkInstaller {
     @Inject
     Instance<ControlAuthorizer> authorizerCandidates;
 
+    /** None in an application without Micrometer. */
+    @Inject
+    Instance<AdminMetrics> metrics;
+
     /**
      * Checks at startup the configuration {@link #atmosphereAdmin()} reads
      * when the facade is first injected, so a value it would refuse fails
@@ -172,9 +176,7 @@ public class AdminProducer implements FrameworkInstaller {
             // atmosphere-ai not on classpath
         }
 
-        if (classPresent("io.micrometer.core.instrument.MeterRegistry")) {
-            MetricsAdminWiring.install(wired);
-        }
+        metrics.stream().forEach(source -> source.install(wired));
 
         // Policies, the gateway's check, OWASP matrix and kill switch.
         if (classPresent("org.atmosphere.ai.governance.GovernancePolicy")) {

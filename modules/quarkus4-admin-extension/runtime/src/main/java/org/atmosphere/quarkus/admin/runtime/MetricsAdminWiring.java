@@ -19,13 +19,15 @@ import io.micrometer.core.instrument.Metrics;
 import org.atmosphere.admin.AtmosphereAdmin;
 import org.atmosphere.admin.metrics.MetricsController;
 
-/** The admin metrics, read from where the application publishes them; loaded only with Micrometer on the classpath. */
-final class MetricsAdminWiring {
+/**
+ * The admin metrics, read from where the application publishes them. A bean only
+ * in an application with Micrometer, see {@code AdminProcessor}: nothing else may
+ * name this class, or a native image without Micrometer has to link it.
+ */
+public class MetricsAdminWiring implements AdminMetrics {
 
-    private MetricsAdminWiring() {
-    }
-
-    static void install(AtmosphereAdmin admin) {
+    @Override
+    public void install(AtmosphereAdmin admin) {
         // The Quarkus Micrometer extension adds the application's registries to the global one.
         admin.setMetricsController(new MetricsController(Metrics.globalRegistry));
     }

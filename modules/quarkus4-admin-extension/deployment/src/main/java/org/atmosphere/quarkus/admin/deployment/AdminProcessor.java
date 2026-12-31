@@ -24,8 +24,8 @@ import io.quarkus.deployment.builditem.IndexDependencyBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.NativeImageResourceBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.NativeImageResourcePatternsBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.ReflectiveClassBuildItem;
-import io.quarkus.deployment.builditem.nativeimage.RuntimeInitializedClassBuildItem;
 import io.quarkus.undertow.deployment.ServletBuildItem;
+import org.jboss.jandex.DotName;
 
 /**
  * Quarkus deployment processor for the Atmosphere Admin extension.
@@ -127,15 +127,15 @@ public class AdminProcessor {
                         .build());
     }
 
-    /** What names Micrometer, optional here, is linked when it runs; the check for it needs to find it in a native image. */
+    /** Only with Micrometer, which is optional: a native image links what a bean names. */
     @BuildStep
-    void registerMetrics(BuildProducer<RuntimeInitializedClassBuildItem> runtimeInit,
-                         BuildProducer<ReflectiveClassBuildItem> reflectiveClasses) {
-        runtimeInit.produce(new RuntimeInitializedClassBuildItem(
-                "org.atmosphere.quarkus.admin.runtime.MetricsAdminWiring"));
+    void registerMetrics(BuildProducer<AdditionalBeanBuildItem> additionalBeans) {
         if (QuarkusClassLoader.isClassPresentAtRuntime("io.micrometer.core.instrument.MeterRegistry")) {
-            reflectiveClasses.produce(ReflectiveClassBuildItem.builder(
-                    "io.micrometer.core.instrument.MeterRegistry").build());
+            additionalBeans.produce(AdditionalBeanBuildItem.builder()
+                    .addBeanClass("org.atmosphere.quarkus.admin.runtime.MetricsAdminWiring")
+                    .setDefaultScope(DotName.createSimple("jakarta.inject.Singleton"))
+                    .setUnremovable()
+                    .build());
         }
     }
 }
