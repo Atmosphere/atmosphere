@@ -33,6 +33,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import static org.atmosphere.cpr.ApplicationConfig.ATMOSPHERE_HANDLER;
@@ -48,7 +51,8 @@ public class HandlerRegistry {
 
     private final AtmosphereConfig config;
     private final InterceptorRegistry interceptorRegistry;
-    private final Map<String, AtmosphereHandlerWrapper> atmosphereHandlers = new ConcurrentHashMap<>();
+    private final Map<String, AtmosphereHandlerWrapper> atmosphereHandlers = new Handlers();
+    private final AtomicLong registrations = new AtomicLong();
     private EndpointMapper<AtmosphereHandlerWrapper> endpointMapper = new DefaultEndpointMapper<>();
     private String mappingRegex = MAPPING_REGEX;
     private Supplier<BroadcasterFactory> broadcasterFactorySupplier;
@@ -70,6 +74,14 @@ public class HandlerRegistry {
      */
     public Map<String, AtmosphereHandlerWrapper> handlers() {
         return atmosphereHandlers;
+    }
+
+    /**
+     * How many times a handler was registered, also in place of another or straight
+     * into {@link #handlers()}: it changes after every registration.
+     */
+    public long registrations() {
+        return registrations.get();
     }
 
     /**
@@ -341,5 +353,72 @@ public class HandlerRegistry {
      */
     public void clear() {
         atmosphereHandlers.clear();
+    }
+
+    /** Counts what is registered, once it is there. {@link #handlers()} is written to directly as well. */
+    private final class Handlers extends ConcurrentHashMap<String, AtmosphereHandlerWrapper> {
+
+        private <T> T registered(T result) {
+            registrations.incrementAndGet();
+            return result;
+        }
+
+        @Override
+        public AtmosphereHandlerWrapper put(String path, AtmosphereHandlerWrapper w) {
+            return registered(super.put(path, w));
+        }
+
+        @Override
+        public void putAll(Map<? extends String, ? extends AtmosphereHandlerWrapper> all) {
+            super.putAll(all);
+            registered(null);
+        }
+
+        @Override
+        public AtmosphereHandlerWrapper putIfAbsent(String path, AtmosphereHandlerWrapper w) {
+            return registered(super.putIfAbsent(path, w));
+        }
+
+        @Override
+        public AtmosphereHandlerWrapper replace(String path, AtmosphereHandlerWrapper w) {
+            return registered(super.replace(path, w));
+        }
+
+        @Override
+        public boolean replace(String path, AtmosphereHandlerWrapper old, AtmosphereHandlerWrapper w) {
+            return registered(super.replace(path, old, w));
+        }
+
+        @Override
+        public void replaceAll(
+                BiFunction<? super String, ? super AtmosphereHandlerWrapper, ? extends AtmosphereHandlerWrapper> f) {
+            super.replaceAll(f);
+            registered(null);
+        }
+
+        @Override
+        public AtmosphereHandlerWrapper computeIfAbsent(String path,
+                Function<? super String, ? extends AtmosphereHandlerWrapper> f) {
+            return registered(super.computeIfAbsent(path, f));
+        }
+
+        @Override
+        public AtmosphereHandlerWrapper computeIfPresent(String path,
+                BiFunction<? super String, ? super AtmosphereHandlerWrapper, ? extends AtmosphereHandlerWrapper> f) {
+            return registered(super.computeIfPresent(path, f));
+        }
+
+        @Override
+        public AtmosphereHandlerWrapper compute(String path,
+                BiFunction<? super String, ? super AtmosphereHandlerWrapper, ? extends AtmosphereHandlerWrapper> f) {
+            return registered(super.compute(path, f));
+        }
+
+        @Override
+        public AtmosphereHandlerWrapper merge(String path, AtmosphereHandlerWrapper w,
+                BiFunction<? super AtmosphereHandlerWrapper, ? super AtmosphereHandlerWrapper,
+                        ? extends AtmosphereHandlerWrapper> f) {
+            return registered(super.merge(path, w, f));
+        }
     }
 }

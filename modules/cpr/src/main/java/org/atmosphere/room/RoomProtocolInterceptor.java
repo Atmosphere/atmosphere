@@ -43,9 +43,11 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.SequenceInputStream;
+import java.lang.reflect.Proxy;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -93,7 +95,9 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
     private AtmosphereConfig config;
     /** By class, or by handler when its authorizer has none that can be loaded. Never removed from. */
     private final ConcurrentMap<Class<?>, RoomAuthorizer> authorizers = new ConcurrentHashMap<>();
-    private volatile int scannedHandlers;
+    /** Proxies that hide what their object declares, each reported once. */
+    private final Set<Class<?>> reportedProxies = ConcurrentHashMap.newKeySet();
+    private volatile long scannedRegistrations = -1;
     private int maxBodyBytes = DEFAULT_MAX_BODY_BYTES;
 
     /**
@@ -421,8 +425,8 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
 
     private boolean authorize(AtmosphereResource r, String roomName, RoomAction action) {
         try {
-            // A handler may be registered after this interceptor was configured.
-            if (config.handlers().size() != scannedHandlers) {
+            // A handler may be registered, or replaced, after this interceptor was configured.
+            if (config.framework().handlerRegistry().registrations() != scannedRegistrations) {
                 scanAuthorizers();
             }
             for (var authorizer : authorizers.values()) {
@@ -578,16 +582,17 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
      * application asked for its rooms to be protected.
      */
     private synchronized void scanAuthorizers() {
-        var handlers = config.handlers();
-        int count = handlers.size();
-        for (var wrapper : handlers.values()) {
-            var target = target(wrapper.atmosphereHandler());
-            var auth = roomAuth(target.getClass());
-            if (auth != null) {
-                addAuthorizer(auth, target.getClass());
+        long registrations = config.framework().handlerRegistry().registrations();
+        for (var wrapper : config.handlers().values()) {
+            var type = target(wrapper.atmosphereHandler()).getClass();
+            var declared = roomAuths(type);
+            declared.forEach(auth -> addAuthorizer(auth, type));
+            if (declared.isEmpty() && Proxy.isProxyClass(type) && reportedProxies.add(type)) {
+                logger.warn("{} is a proxy: a @RoomAuth on the class behind it is not seen and does not apply. "
+                        + "Declare it on an interface the proxy implements", type.getName());
             }
         }
-        scannedHandlers = count;
+        scannedRegistrations = registrations;
     }
 
     private void addAuthorizer(RoomAuth auth, Class<?> handler) {
@@ -620,19 +625,23 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
         return handler instanceof AnnotatedProxy proxy && proxy.target() != null ? proxy.target() : handler;
     }
 
-    /** Also from what the class extends or implements: a container may put a proxy in front of it. */
-    private static RoomAuth roomAuth(Class<?> type) {
-        if (type == null) {
-            return null;
+    /**
+     * What the class declares itself, else all that it inherits: a container may
+     * put a subclass or a proxy in front of the handler.
+     */
+    private static Set<RoomAuth> roomAuths(Class<?> type) {
+        var own = type.getAnnotation(RoomAuth.class);
+        if (own != null) {
+            return Set.of(own);
         }
-        var auth = type.getAnnotation(RoomAuth.class);
-        if (auth == null) {
-            auth = roomAuth(type.getSuperclass());
+        var inherited = new LinkedHashSet<RoomAuth>();
+        if (type.getSuperclass() != null) {
+            inherited.addAll(roomAuths(type.getSuperclass()));
         }
-        for (var i = 0; auth == null && i < type.getInterfaces().length; i++) {
-            auth = roomAuth(type.getInterfaces()[i]);
+        for (var i : type.getInterfaces()) {
+            inherited.addAll(roomAuths(i));
         }
-        return auth;
+        return inherited;
     }
 
     @Override

@@ -95,6 +95,32 @@ class RoomAuthorizationTest {
     }
 
     @Test
+    void aHandlerThatReplacesAnotherIsProtected() throws Exception {
+        framework.addAtmosphereHandler("/raw", new Unannotated());
+        interceptor.configure(config);
+        send(resource(), "leave");
+        framework.addAtmosphereHandler("/raw", new Raw());
+        readersOnly();
+    }
+
+    @Test
+    void aHandlerRegisteredAsAnotherIsRemovedIsProtected() throws Exception {
+        framework.addAtmosphereHandler("/before", new Unannotated());
+        interceptor.configure(config);
+        framework.removeAtmosphereHandler("/before");
+        framework.getAtmosphereHandlers().put("/raw",
+                new org.atmosphere.cpr.AtmosphereHandlerWrapper(framework.getBroadcasterFactory(), new Raw(), "/raw", config));
+        readersOnly();
+    }
+
+    @Test
+    void allTheAuthorizersThatAHandlerInheritsHaveToAgree() throws Exception {
+        framework.addAtmosphereHandler("/raw", new Inheriting());
+        interceptor.configure(config);
+        readersOnly();
+    }
+
+    @Test
     void anAuthorizerDeclaredOnAnInterfaceDecides() throws Exception {
         framework.addAtmosphereHandler("/raw", (AtmosphereHandler) java.lang.reflect.Proxy.newProxyInstance(
                 getClass().getClassLoader(), new Class<?>[]{Declaring.class}, (proxy, method, args) ->
@@ -262,6 +288,13 @@ class RoomAuthorizationTest {
 
     @RoomAuth(authorizer = ReadersOnly.class)
     interface Declaring extends AtmosphereHandler {
+    }
+
+    @RoomAuth(authorizer = Everyone.class)
+    interface DeclaringEveryone {
+    }
+
+    static class Inheriting extends Unannotated implements DeclaringEveryone, Declaring {
     }
 
     @RoomAuth(authorizer = Everyone.class)

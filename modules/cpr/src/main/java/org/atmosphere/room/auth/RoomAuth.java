@@ -29,6 +29,9 @@ import java.lang.annotation.Target;
  * are declared, all of them have to agree. If one cannot be created, every
  * operation is refused.
  *
+ * <p>A handler that does not declare one inherits all those of its superclasses
+ * and interfaces. For a handler behind a JDK proxy, declare it on an interface.</p>
+ *
  * <pre>{@code
  * @RoomAuth(authorizer = MyAuthorizer.class)
  * public class ChatHandler extends OnMessage<String> {
