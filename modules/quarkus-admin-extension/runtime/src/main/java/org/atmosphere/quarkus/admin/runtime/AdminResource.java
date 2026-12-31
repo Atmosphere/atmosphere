@@ -966,7 +966,7 @@ public class AdminResource {
         MetricsController controller = admin.metricsController();
         return controller != null
                 ? controller.snapshot()
-                : Map.of("error", "Micrometer not on classpath");
+                : Map.of("error", "No Micrometer registry");
     }
 
     @GET

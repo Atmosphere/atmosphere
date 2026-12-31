@@ -87,9 +87,12 @@ Already on 4.0? Go to
 - **The MCP endpoint of an agent or a coordinator no longer lists its file, plan and
   `delegate_task` tools.** They work on what a turn holds, so every call from an MCP
   client failed. A `ToolExecutor` of yours that needs a turn returns `true` from
-  `needsTurn()` to be left out as well.
-- **`/api/admin/metrics` answers with the application's metrics** when Micrometer is
-  there, on Spring Boot and Quarkus. It said that Micrometer was not on the classpath.
+  `needsTurn()` to be left out as well; for `@AiTool` methods, their class implements
+  `TurnTool`.
+- **`/api/admin/metrics` answers with the application's metrics.** It always said that
+  Micrometer was not on the classpath. On Spring Boot it reads the `MeterRegistry` bean,
+  the primary one when there are several; on Quarkus, Micrometer's global registry,
+  whose values are zero until a registry backend is added.
 
 ### To 4.0.85, from 4.0.84
 

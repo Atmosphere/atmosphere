@@ -16,6 +16,7 @@
 package org.atmosphere.quarkus.admin.deployment;
 
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
+import io.quarkus.bootstrap.classloading.QuarkusClassLoader;
 import io.quarkus.deployment.annotations.BuildProducer;
 import io.quarkus.deployment.annotations.BuildStep;
 import io.quarkus.deployment.builditem.FeatureBuildItem;
@@ -23,6 +24,7 @@ import io.quarkus.deployment.builditem.IndexDependencyBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.NativeImageResourceBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.NativeImageResourcePatternsBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.ReflectiveClassBuildItem;
+import io.quarkus.deployment.builditem.nativeimage.RuntimeInitializedClassBuildItem;
 import io.quarkus.undertow.deployment.ServletBuildItem;
 
 /**
@@ -123,5 +125,17 @@ public class AdminProcessor {
                         .fields()
                         .reason("Atmosphere Admin control plane")
                         .build());
+    }
+
+    /** What names Micrometer, optional here, is linked when it runs; the check for it needs to find it in a native image. */
+    @BuildStep
+    void registerMetrics(BuildProducer<RuntimeInitializedClassBuildItem> runtimeInit,
+                         BuildProducer<ReflectiveClassBuildItem> reflectiveClasses) {
+        runtimeInit.produce(new RuntimeInitializedClassBuildItem(
+                "org.atmosphere.quarkus.admin.runtime.MetricsAdminWiring"));
+        if (QuarkusClassLoader.isClassPresentAtRuntime("io.micrometer.core.instrument.MeterRegistry")) {
+            reflectiveClasses.produce(ReflectiveClassBuildItem.builder(
+                    "io.micrometer.core.instrument.MeterRegistry").build());
+        }
     }
 }

@@ -329,7 +329,7 @@ async function loadMetrics() {
   const m = await api('/metrics');
   if (!m || m.error) {
     setMarkup('metrics-grid',
-      html`<div class="empty" style="grid-column:1/-1">Micrometer not on classpath — add micrometer-core to enable metrics</div>`);
+      html`<div class="empty" style="grid-column:1/-1">No Micrometer registry — add one to the application to enable metrics</div>`);
     return;
   }
 

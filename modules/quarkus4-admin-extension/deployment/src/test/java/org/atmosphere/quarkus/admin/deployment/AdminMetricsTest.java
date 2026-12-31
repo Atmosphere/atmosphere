@@ -16,6 +16,8 @@
 package org.atmosphere.quarkus.admin.deployment;
 
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Metrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.quarkus.test.QuarkusExtensionTest;
 import io.quarkus.test.common.http.TestHTTPResource;
 import jakarta.inject.Inject;
@@ -47,11 +49,13 @@ public class AdminMetricsTest {
 
     @Test
     public void theMetersOfTheApplicationAreRead() throws Exception {
-        registry.counter("atmosphere.test.counter").increment();
+        Metrics.addRegistry(new SimpleMeterRegistry());
+        registry.counter("atmosphere.test.counter").increment(3);
 
-        assertFalse(get(metrics.toString()).contains("Micrometer not on classpath"));
+        assertFalse(get(metrics.toString()).contains("No Micrometer registry"));
         var meters = get(metrics + "/all");
-        assertTrue(meters.contains("atmosphere.test.counter"), meters);
+        var counter = meters.substring(Math.max(0, meters.indexOf("atmosphere.test.counter")));
+        assertTrue(meters.contains("atmosphere.test.counter") && counter.contains("3.0"), meters);
     }
 
     private static String get(String url) throws Exception {

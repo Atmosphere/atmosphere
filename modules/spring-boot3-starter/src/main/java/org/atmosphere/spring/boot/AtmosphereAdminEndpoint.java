@@ -531,7 +531,7 @@ public class AtmosphereAdminEndpoint {
     public ResponseEntity<Map<String, Object>> metricsSnapshot() {
         MetricsController controller = admin.metricsController();
         if (controller == null) {
-            return ResponseEntity.ok(Map.of("error", "Micrometer not on classpath"));
+            return ResponseEntity.ok(Map.of("error", "No Micrometer registry"));
         }
         return ResponseEntity.ok(controller.snapshot());
     }
