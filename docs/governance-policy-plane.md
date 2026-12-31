@@ -640,7 +640,7 @@ See `StartupTeamGovernanceE2ETest`, `ClassroomGovernanceE2ETest`,
 | Invariant (see `.claude/CLAUDE.md`) | How it's honored |
 |---|---|
 | **#2 Terminal-path completeness** | Policy exceptions are fail-closed — any throw inside `evaluate()` becomes `Deny` |
-| **#5 Runtime truth** | `GovernanceController` reports `POLICIES_PROPERTY` contents; not what was requested, not what's on the classpath |
+| **#5 Runtime truth** | `GovernanceController` reports `GovernancePolicies.installed(framework)`, the instances the endpoints enforce; not what was requested, not what's on the classpath |
 | **#7 Mode parity** | `PolicyPlaneSourceParityTest` asserts YAML / programmatic / ServiceLoader sources yield identical admission decisions across Spring Boot + bare-JVM + Quarkus (SPI-level) |
 
 Spring vs Quarkus parity at the framework level: `AiEndpointProcessor.instantiatePolicies()` uses ServiceLoader + `POLICIES_PROPERTY` — both deployments hit the same merge path. The Spring auto-config just adds a bean-to-property bridge; Quarkus users put policies directly in framework properties via a build step or the same ServiceLoader path.

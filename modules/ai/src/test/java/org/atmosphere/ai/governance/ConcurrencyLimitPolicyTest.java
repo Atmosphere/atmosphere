@@ -30,6 +30,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ConcurrencyLimitPolicyTest {
 
+    /** They have no response phase to give a slot back in. */
+    @Test
+    void onlyTurnsTakeASlot() {
+        var policy = new ConcurrencyLimitPolicy("limit", 1);
+        for (var intent : java.util.List.of(java.util.Map.<String, Object>of("tool_name", "search", "action", "call_tool"),
+                java.util.Map.<String, Object>of("fleet.dispatch.agent", "writer"),
+                java.util.Map.<String, Object>of("subagent.spawn", "general-purpose"))) {
+            var request = new org.atmosphere.ai.AiRequest("x", "", null, null, null, null, null, intent, java.util.List.of());
+            assertInstanceOf(PolicyDecision.Admit.class, policy.evaluate(PolicyContext.preAdmission(request)));
+            assertEquals(0, policy.inFlightFor("anonymous"));
+        }
+    }
+
     private static AiRequest forUser(String u) {
         return new AiRequest("msg", null, null, u, null, null, null, null, null);
     }

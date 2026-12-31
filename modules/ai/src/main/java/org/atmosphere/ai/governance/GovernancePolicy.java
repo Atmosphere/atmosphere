@@ -54,8 +54,8 @@ package org.atmosphere.ai.governance;
  * <p>Discovery: the same {@link org.atmosphere.ai.AiGuardrail#GUARDRAILS_PROPERTY}
  * auto-wiring contract applies — Spring / Quarkus / CDI auto-configuration will bridge
  * {@code GovernancePolicy} beans into the pipeline's policy list. A ServiceLoader
- * entry for {@code org.atmosphere.ai.governance.GovernancePolicy} is honored for
- * framework-less deployments.</p>
+ * entry for {@code org.atmosphere.ai.governance.GovernancePolicy} is honored on every
+ * deployment: see {@link GovernancePolicies#installed}.</p>
  */
 public interface GovernancePolicy {
 

@@ -31,17 +31,24 @@ Already on 4.0? Go to
 
 - **A `GovernancePolicy` registered in `META-INF/services` applies everywhere.**
   `PolicyAdmissionGate`, which also decides on tool calls, and the governance admin
-  routes ignored it; only the endpoints enforced it. An application has one instance
-  of it: a rate or concurrency limit now counts over all its endpoints, as one
-  declared as a Spring bean does, rather than for each.
+  routes ignored it; the endpoints, agents and coordinators enforced it. An
+  application has one instance of it: a rate or concurrency limit now counts over
+  the whole application, as one declared as a Spring bean does, rather than for each
+  endpoint, and a rate limit also counts tool calls and admin checks. One that
+  cannot be created no longer hides those registered after it.
 - **Two policies with the same name** count as one for `PolicyAdmissionGate` and the
-  admin routes, as they do for the endpoints: the first applies.
+  admin routes, as they do for the endpoints: the first applies, one registered as a
+  service before one that is published.
+- **`ConcurrencyLimitPolicy` counts turns only.** A tool call, a dispatch to another
+  agent or a subtask took a slot that was never given back.
 - **`AuthInterceptor` without a `TokenValidator` rejects every request**, with an
   error in the log. It let every request through. Set
   `org.atmosphere.auth.tokenValidator`, pass a validator to its constructor, or
   remove the interceptor.
-- **`@RoomAuth` applies on a `@ManagedService`**, where it was ignored, and an
-  authorizer that cannot be created refuses every room operation instead of
+- **`@RoomAuth` applies on a `@ManagedService`**, and on a handler registered after
+  the interceptor, where it was ignored. When handlers declare different
+  authorizers, all of them have to agree; one of them, in no defined order, decided
+  before. One that cannot be created refuses every room operation instead of
   allowing it.
 - **A typing notice needs the right to `BROADCAST`** from your `RoomAuthorizer`, and
   a leave from a client that is not in the room is ignored.

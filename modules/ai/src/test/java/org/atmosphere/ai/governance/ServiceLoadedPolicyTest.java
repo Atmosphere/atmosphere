@@ -48,8 +48,17 @@ class ServiceLoadedPolicyTest {
     void register() throws Exception {
         var file = classPath.resolve("META-INF/services/" + GovernancePolicy.class.getName());
         Files.createDirectories(file.getParent());
-        Files.writeString(file, Broken.class.getName() + "\norg.example.Missing\n" + Slots.class.getName() + "\n");
-        services = new URLClassLoader(new URL[]{classPath.toUri().toURL()}, before);
+        Files.writeString(file, Broken.class.getName() + "\norg.example.Missing\n" + Nameless.class.getName() + "\n"
+                + Unlinkable.class.getName() + "\n" + Slots.class.getName() + "\n");
+        services = new URLClassLoader(new URL[]{classPath.toUri().toURL()}, before) {
+            @Override
+            protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (name.equals(Unlinkable.class.getName())) {
+                    throw new NoClassDefFoundError("a missing library");
+                }
+                return super.loadClass(name, resolve);
+            }
+        };
         Thread.currentThread().setContextClassLoader(services);
     }
 
@@ -76,6 +85,25 @@ class ServiceLoadedPolicyTest {
     }
 
     @Test
+    void theFirstLookupMayComeFromAThreadThatDoesNotSeeTheApplication() throws Exception {
+        var context = org.mockito.Mockito.mock(jakarta.servlet.ServletContext.class);
+        org.mockito.Mockito.when(context.getClassLoader()).thenReturn(services);
+        var application = new AtmosphereFramework() {
+            @Override
+            public jakarta.servlet.ServletContext getServletContext() {
+                return context;
+            }
+        };
+        try {
+            Thread.currentThread().setContextClassLoader(ClassLoader.getPlatformClassLoader());
+            assertEquals(List.of("slots"),
+                    GovernancePolicies.installed(application).stream().map(GovernancePolicy::name).toList());
+        } finally {
+            application.destroy();
+        }
+    }
+
+    @Test
     void aPolicyPublishedLaterIsAdded() {
         GovernancePolicies.installed(framework);
         framework.getAtmosphereConfig().properties()
@@ -91,8 +119,12 @@ class ServiceLoadedPolicyTest {
         var denied = assertInstanceOf(PolicyAdmissionGate.Result.Denied.class,
                 PolicyAdmissionGate.admit(framework, request), "its only slot is taken");
         assertEquals("slots", denied.policyName());
+        for (int i = 0; i < 3; i++) {
+            assertInstanceOf(PolicyAdmissionGate.Result.Admitted.class,
+                    PolicyAdmissionGate.admitToolCall(framework, "search", Map.of()), "a tool call is not a turn");
+        }
         assertInstanceOf(PolicyAdmissionGate.Result.Denied.class,
-                PolicyAdmissionGate.admitToolCall(framework, "search", Map.of()));
+                PolicyAdmissionGate.admitToolCall(framework, "forbidden", Map.of()));
 
         PolicyAdmissionGate.postResponse(framework, request, "done");
         assertInstanceOf(PolicyAdmissionGate.Result.Admitted.class, PolicyAdmissionGate.admit(framework, request),
@@ -121,20 +153,39 @@ class ServiceLoadedPolicyTest {
 
         @Override
         public PolicyDecision evaluate(PolicyContext context) {
+            if (context.request().message().equals("call_tool:forbidden")) {
+                return PolicyDecision.deny("this tool");
+            }
             return limit.evaluate(context);
         }
     }
 
+    /** Cannot say its name. */
+    public static final class Nameless extends Named {
+        @Override
+        public String name() {
+            throw new IllegalStateException("no name");
+        }
+    }
+
+    /** Lacks a library. */
+    public static final class Unlinkable extends Named {
+    }
+
     /** Cannot be created. */
-    public static final class Broken implements GovernancePolicy {
+    public static final class Broken extends Named {
 
         public Broken() {
             throw new IllegalStateException("not configured");
         }
+    }
+
+    /** Admits everything. */
+    public abstract static class Named implements GovernancePolicy {
 
         @Override
         public String name() {
-            return "broken";
+            return getClass().getSimpleName();
         }
 
         @Override

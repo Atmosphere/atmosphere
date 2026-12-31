@@ -15,9 +15,11 @@
  */
 package org.atmosphere.ai.governance;
 
-import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
 
@@ -60,8 +62,8 @@ public final class GovernancePolicies {
      * Merge ServiceLoader-discovered and framework-scoped governance policies,
      * deduplicated by name. Returns an empty list when no policies are installed.
      *
-     * <p>The discovered policies are loaded once per framework, so every caller
-     * gets the same instances: a policy that keeps state (a rate limit, a kill
+     * <p>A framework keeps the policies it discovered, so every caller gets the
+     * same instances: a policy that keeps state (a rate limit, a kill
      * switch) has one, whichever surface evaluates or changes it.</p>
      */
     public static List<GovernancePolicy> installed(AtmosphereFramework framework) {
@@ -82,34 +84,62 @@ public final class GovernancePolicies {
 
     private static List<GovernancePolicy> discovered(AtmosphereConfig cfg) {
         if (cfg == null) {
-            return load();
+            return load(null);
         }
         if (cfg.properties().get(DISCOVERED_PROPERTY) instanceof Discovered known) {
             return known.policies();
         }
         // Not computeIfAbsent: a provider may use the properties while it is created.
-        var loaded = new Discovered(load());
+        var loaded = new Discovered(load(cfg));
         return cfg.properties().putIfAbsent(DISCOVERED_PROPERTY, loaded) instanceof Discovered first
                 ? first.policies() : loaded.policies();
     }
 
-    private static List<GovernancePolicy> load() {
-        var policies = new ArrayList<GovernancePolicy>();
-        var providers = ServiceLoader.load(GovernancePolicy.class).iterator();
+    /**
+     * From the application's class loader as well as the thread's: the first lookup
+     * may come from a thread that does not see the application.
+     */
+    private static List<GovernancePolicy> load(AtmosphereConfig cfg) {
+        var policies = new LinkedHashMap<Class<?>, GovernancePolicy>();
+        var loaders = new LinkedHashSet<ClassLoader>();
+        loaders.add(Thread.currentThread().getContextClassLoader());
+        loaders.add(applicationLoader(cfg));
+        for (var loader : loaders) {
+            load(ServiceLoader.load(GovernancePolicy.class, loader).iterator(), policies);
+        }
+        return List.copyOf(policies.values());
+    }
+
+    private static void load(Iterator<GovernancePolicy> providers, Map<Class<?>, GovernancePolicy> policies) {
         int failures = 0;
         while (failures < MAX_LOAD_FAILURES) {
             try {
                 if (!providers.hasNext()) {
-                    break;
+                    return;
                 }
-                policies.add(providers.next());
-            } catch (ServiceConfigurationError e) {
+                var policy = providers.next();
+                if (policy.name() == null) {
+                    throw new IllegalStateException(policy.getClass().getName() + " has no name");
+                }
+                policies.putIfAbsent(policy.getClass(), policy);
+            } catch (ServiceConfigurationError | LinkageError | RuntimeException e) {
                 failures++;
                 // The iterator goes on with the next provider.
-                logger.error("A GovernancePolicy registered in META-INF/services cannot be loaded and is NOT enforced", e);
+                logger.error("A GovernancePolicy registered in META-INF/services cannot be used and is NOT enforced", e);
             }
         }
-        return List.copyOf(policies);
+    }
+
+    private static ClassLoader applicationLoader(AtmosphereConfig cfg) {
+        try {
+            var context = cfg == null ? null : cfg.getServletContext();
+            if (context != null && context.getClassLoader() != null) {
+                return context.getClassLoader();
+            }
+        } catch (RuntimeException e) {
+            logger.trace("No servlet context to load the policies from", e);
+        }
+        return GovernancePolicies.class.getClassLoader();
     }
 
     private record Discovered(List<GovernancePolicy> policies) { }
