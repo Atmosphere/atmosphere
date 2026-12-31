@@ -22,6 +22,10 @@
              leaving the console build broken. -->
         <frontend.node.version>v23.1.0</frontend.node.version>
         <frontend.plugin.version>1.15.1</frontend.plugin.version>
+        <!-- The gRPC of Spring Boot's BOM, which is what an application gets. The
+             root POM pins only some io.grpc artifacts: with its version here the
+             others came from Boot's, and a gRPC channel failed to load. -->
+        <grpc.version>1.84.1</grpc.version>
     </properties>
 
     <dependencyManagement>
