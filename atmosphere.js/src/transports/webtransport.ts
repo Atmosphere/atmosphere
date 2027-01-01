@@ -467,17 +467,7 @@ export class WebTransportTransport<T = unknown> extends BaseTransport<T> {
       `Scheduling reconnection attempt ${this.reconnectAttempts} in ${delay}ms`,
     );
 
-    this.notifyReconnect(this.request, {
-      status: 0,
-      reasonPhrase: 'Reconnecting',
-      responseBody: '' as T,
-      messages: [],
-      headers: {},
-      state: 'reconnecting',
-      transport: 'webtransport',
-      error: null,
-      request: this.request,
-    });
+    this.notifyReconnecting('webtransport');
 
     this.reconnectTimer = setTimeout(() => {
       this.protocol.reset();

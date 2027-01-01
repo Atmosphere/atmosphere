@@ -283,27 +283,15 @@ class ManagedRoom implements RoomHandle {
   }
 
   broadcast(data: unknown): void {
-    if (this._left) throw new Error(`Already left room '${this.name}'`);
-    this.subscription.push(JSON.stringify({ type: 'broadcast', room: this.name, data }));
+    this.send('broadcast', { data });
   }
 
   sendTo(memberId: string, data: unknown): void {
-    if (this._left) throw new Error(`Already left room '${this.name}'`);
-    this.subscription.push(JSON.stringify({
-      type: 'direct',
-      room: this.name,
-      targetId: memberId,
-      data,
-    }));
+    this.send('direct', { targetId: memberId, data });
   }
 
   setTyping(typing: boolean): void {
-    if (this._left) throw new Error(`Already left room '${this.name}'`);
-    this.subscription.push(JSON.stringify({
-      type: 'typing',
-      room: this.name,
-      typing,
-    }));
+    this.send('typing', { typing });
   }
 
   leave(): void {
@@ -312,6 +300,11 @@ class ManagedRoom implements RoomHandle {
     this.subscription.push(JSON.stringify({ type: 'leave', room: this.name }));
     this._members.delete(this.localMember.id);
     logger.info(`Left room '${this.name}'`);
+  }
+
+  private send(type: string, fields?: Record<string, unknown>): void {
+    if (this._left) throw new Error(`Already left room '${this.name}'`);
+    this.subscription.push(JSON.stringify({ type, room: this.name, ...fields }));
   }
 
   /**

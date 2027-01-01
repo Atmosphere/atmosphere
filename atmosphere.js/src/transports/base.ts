@@ -21,6 +21,7 @@ import type {
   AtmosphereInterceptor,
   SubscriptionHandlers,
   ConnectionState,
+  TransportType,
 } from '../types';
 import type { OfflineQueue } from '../queue/offline-queue';
 import { logger } from '../utils/logger';
@@ -655,6 +656,21 @@ export abstract class BaseTransport<T = unknown> {
     this._state = 'reconnecting';
     logger.info(`${this.name} reconnecting...`);
     this.handlers.reconnect?.(request, response);
+  }
+
+  /** Tells the handlers that a reconnection over `transport` is scheduled. */
+  protected notifyReconnecting(transport: TransportType): void {
+    this.notifyReconnect(this.request, {
+      status: 0,
+      reasonPhrase: 'Reconnecting',
+      responseBody: '' as T,
+      messages: [],
+      headers: {},
+      state: 'reconnecting',
+      transport,
+      error: null,
+      request: this.request,
+    });
   }
 
   protected notifyFailureToReconnect(response: AtmosphereResponse<T>): void {

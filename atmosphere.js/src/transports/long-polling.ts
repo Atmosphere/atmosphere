@@ -237,17 +237,7 @@ export class LongPollingTransport<T = unknown> extends BaseTransport<T> {
 
     logger.info(`Long-polling reconnect attempt ${this.reconnectAttempts} in ${delay}ms`);
 
-    this.notifyReconnect(this.request, {
-      status: 0,
-      reasonPhrase: 'Reconnecting',
-      responseBody: '' as T,
-      messages: [],
-      headers: {},
-      state: 'reconnecting',
-      transport: 'long-polling',
-      error: null,
-      request: this.request,
-    });
+    this.notifyReconnecting('long-polling');
 
     this.reconnectTimer = setTimeout(() => {
       this.protocol.reset();

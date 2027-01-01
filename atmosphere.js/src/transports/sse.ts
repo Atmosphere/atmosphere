@@ -239,17 +239,7 @@ export class SSETransport<T = unknown> extends BaseTransport<T> {
 
     logger.info(`SSE reconnect attempt ${this.reconnectAttempts} in ${delay}ms`);
 
-    this.notifyReconnect(this.request, {
-      status: 0,
-      reasonPhrase: 'Reconnecting',
-      responseBody: '' as T,
-      messages: [],
-      headers: {},
-      state: 'reconnecting',
-      transport: 'sse',
-      error: null,
-      request: this.request,
-    });
+    this.notifyReconnecting('sse');
 
     this.reconnectTimer = setTimeout(() => {
       this.protocol.reset();

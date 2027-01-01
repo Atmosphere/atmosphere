@@ -244,17 +244,7 @@ export class StreamingTransport<T = unknown> extends BaseTransport<T> {
 
     logger.info(`Streaming reconnect attempt ${this.reconnectAttempts} in ${delay}ms`);
 
-    this.notifyReconnect(this.request, {
-      status: 0,
-      reasonPhrase: 'Reconnecting',
-      responseBody: '' as T,
-      messages: [],
-      headers: {},
-      state: 'reconnecting',
-      transport: 'streaming',
-      error: null,
-      request: this.request,
-    });
+    this.notifyReconnecting('streaming');
 
     this.reconnectTimer = setTimeout(() => {
       this.protocol.reset();

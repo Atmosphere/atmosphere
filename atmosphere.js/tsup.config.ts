@@ -40,7 +40,9 @@ export default defineConfig([
     outDir: 'dist',
     target: 'es2020',
     platform: 'browser',
-    treeshake: true,
+    // No rollup pass: esbuild already tree-shakes while bundling, and rollup
+    // printed its minified output again with the optional semicolons back in.
+    treeshake: false,
     // react-markdown and remark-gfm are optional peer dependencies used only by
     // the chat entry; the consumer installs them, the bundle never inlines them.
     external: ['react', 'vue', 'svelte', 'react-markdown', 'remark-gfm'],
@@ -63,7 +65,7 @@ export default defineConfig([
     outDir: 'dist',
     target: 'es2020',
     platform: 'neutral',
-    treeshake: true,
+    treeshake: false,
     external: ['react', 'react-native', '@react-native-community/netinfo'],
     define,
   },
