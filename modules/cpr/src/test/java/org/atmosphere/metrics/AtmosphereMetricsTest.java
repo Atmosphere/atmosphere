@@ -82,6 +82,33 @@ public class AtmosphereMetricsTest {
         assertTrue(gauge.value() >= 1, "Should have at least 1 active broadcaster");
     }
 
+    /** Quarkus installs the metrics once the endpoints have their broadcasters. */
+    @Test
+    public void theBroadcastersCreatedBeforeTheInstallAreCounted() {
+        var late = new SimpleMeterRegistry();
+        try {
+            AtmosphereMetrics.install(config.framework(), late);
+            var gauge = late.find("atmosphere.broadcasters.active").gauge();
+            assertEquals(1.0, gauge.value(), "the one that was there");
+
+            var second = config.getBroadcasterFactory().get(DefaultBroadcaster.class, "second");
+            assertEquals(2.0, gauge.value());
+
+            second.destroy();
+            broadcaster.destroy();
+            assertEquals(0.0, gauge.value(), "none is left, and not fewer than none");
+        } finally {
+            late.close();
+        }
+    }
+
+    @Test
+    public void readingTheGaugeOfADestroyedFrameworkBringsNothingBack() {
+        var gauge = registry.find("atmosphere.broadcasters.active").gauge();
+        config.framework().destroy();
+        assertEquals(0.0, gauge.value());
+    }
+
     @Test
     public void testConnectionCounters() throws Exception {
         var latch = new CountDownLatch(1);

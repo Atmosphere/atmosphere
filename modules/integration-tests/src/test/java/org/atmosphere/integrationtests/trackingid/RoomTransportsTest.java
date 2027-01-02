@@ -15,6 +15,7 @@
  */
 package org.atmosphere.integrationtests.trackingid;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.inject.Inject;
 import org.atmosphere.client.TrackMessageSizeInterceptor;
 import org.atmosphere.config.service.ManagedService;
@@ -24,6 +25,7 @@ import org.atmosphere.cpr.AtmosphereConfig;
 import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.RawMessage;
 import org.atmosphere.integrationtests.trackingid.TrackingIdServer.Frames;
+import org.atmosphere.metrics.AtmosphereMetrics;
 import org.atmosphere.room.Room;
 import org.atmosphere.room.RoomManager;
 import org.atmosphere.room.RoomProtocolInterceptor;
@@ -168,6 +170,32 @@ public class RoomTransportsTest {
         assertFalse(lobby().memberInfo().containsKey(id), "and it is no member any more");
         Thread.sleep(1000);
         assertEquals(1, count(watcher.text(), "\"leave\""), "once: " + watcher.text());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"websocket", "sse", "streaming", "long-polling"})
+    void aMemberIsOneConnectionInTheMetrics(String transport) throws Exception {
+        // The watcher connected before the install: it is in none of the figures.
+        var registry = new SimpleMeterRegistry();
+        AtmosphereMetrics.install(server.framework(), registry);
+        var active = registry.find("atmosphere.connections.active").gauge();
+        var disconnects = registry.find("atmosphere.connections.disconnects").counter();
+        try (var member = new Client(transport)) {
+            member.send(frame("join", "\"memberId\":\"bob\""));
+            await(() -> member.text().contains("join_ack"), "the join is acknowledged: " + member.text());
+            for (var i = 1; i <= 4; i++) {
+                var text = "message-" + i;
+                watcherSocket.sendText(frame("broadcast", "\"data\":\"" + text + "\""), true).get(5, TimeUnit.SECONDS);
+                await(() -> member.text().contains(text), text + " reaches the member: " + member.text());
+                assertEquals(1.0, active.value(), "after " + text);
+            }
+            assertEquals(0.0, disconnects.count(), "it is still there");
+        }
+        await(() -> active.value() == 0, "it is gone: " + active.value());
+        await(() -> disconnects.count() == 1, "its end is counted: " + disconnects.count());
+        Thread.sleep(500);
+        assertEquals(1.0, disconnects.count(), "once");
+        assertEquals(0.0, active.value());
     }
 
     @Test
