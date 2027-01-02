@@ -21,6 +21,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.quarkus.test.QuarkusExtensionTest;
 import io.quarkus.test.common.http.TestHTTPResource;
 import jakarta.inject.Inject;
+import org.atmosphere.quarkus.runtime.LazyAtmosphereConfigurator;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
@@ -30,6 +31,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -49,13 +51,30 @@ public class AdminMetricsTest {
 
     @Test
     public void theMetersOfTheApplicationAreRead() throws Exception {
-        Metrics.addRegistry(new SimpleMeterRegistry());
-        registry.counter("atmosphere.test.counter").increment(3);
+        // quarkus-micrometer alone has no backend, so no meter keeps a value.
+        assertTrue(Metrics.globalRegistry.getRegistries().isEmpty(), "another test left its registry");
+        assertTrue(get(metrics.toString()).contains("No Micrometer registry"), "no figure is made up");
+        assertEquals("[]", get(metrics + "/all"));
 
-        assertFalse(get(metrics.toString()).contains("No Micrometer registry"));
-        var meters = get(metrics + "/all");
-        var counter = meters.substring(Math.max(0, meters.indexOf("atmosphere.test.counter")));
-        assertTrue(meters.contains("atmosphere.test.counter") && counter.contains("3.0"), meters);
+        var backend = new SimpleMeterRegistry();
+        Metrics.addRegistry(backend);
+        try {
+            registry.counter("atmosphere.test.counter").increment(3);
+
+            var snapshot = get(metrics.toString());
+            assertFalse(snapshot.contains("No Micrometer registry"), snapshot);
+            var meters = get(metrics + "/all");
+            var counter = meters.substring(Math.max(0, meters.indexOf("atmosphere.test.counter")));
+            assertTrue(meters.contains("atmosphere.test.counter") && counter.contains("3.0"), meters);
+
+            // Created while the application started, before the metrics were installed.
+            var broadcasters = LazyAtmosphereConfigurator.getFramework().getBroadcasterFactory().lookupAll().size();
+            assertTrue(broadcasters > 0, "the application has broadcasters");
+            assertTrue(snapshot.contains("\"activeBroadcasters\":" + broadcasters + ".0"),
+                    broadcasters + " broadcasters: " + snapshot);
+        } finally {
+            Metrics.removeRegistry(backend);
+        }
     }
 
     private static String get(String url) throws Exception {

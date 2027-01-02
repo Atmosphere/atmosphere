@@ -21,6 +21,7 @@ import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
+import io.micrometer.core.instrument.composite.CompositeMeterRegistry;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -45,9 +46,13 @@ public final class MetricsController {
 
     /**
      * Return a structured snapshot of all Atmosphere metrics grouped
-     * by category.
+     * by category, or only an {@code error} while the registry has nowhere to
+     * keep a value: every figure would read zero, whatever happens.
      */
     public Map<String, Object> snapshot() {
+        if (!keepsValues(registry)) {
+            return Map.of("error", "No Micrometer registry backend");
+        }
         var result = new LinkedHashMap<String, Object>();
 
         // Connections
@@ -150,7 +155,8 @@ public final class MetricsController {
      * friends. A mean alone hides the tail operators actually page on. Keys
      * are omitted when the timer publishes no percentile snapshot (runtime
      * truth: a plain timer reports no percentiles, and reporting zeros would
-     * read as "the tail is fine").
+     * read as "the tail is fine"), and when nothing was timed lately:
+     * percentiles cover a rolling window, and an empty one reads zero.
      */
     private static void putPercentiles(Map<String, Object> target, String prefix,
                                        io.micrometer.core.instrument.Timer timer) {
@@ -161,17 +167,21 @@ public final class MetricsController {
                 case 99 -> prefix + "P99Ms";
                 default -> null;
             };
-            if (key != null) {
+            if (key != null && value.value() > 0) {
                 target.put(key, round(value.value(TimeUnit.MILLISECONDS)));
             }
         }
     }
 
     /**
-     * List all Atmosphere meters with their current values.
+     * List all Atmosphere meters with their current values; none while the
+     * registry has nowhere to keep one.
      */
     public List<Map<String, Object>> listMeters() {
         var result = new ArrayList<Map<String, Object>>();
+        if (!keepsValues(registry)) {
+            return result;
+        }
         for (Meter meter : registry.getMeters()) {
             if (!meter.getId().getName().startsWith(ATMOSPHERE_PREFIX)) {
                 continue;
@@ -205,6 +215,15 @@ public final class MetricsController {
             result.add(info);
         }
         return result;
+    }
+
+    /**
+     * A composite registry keeps no value itself. Asked on each read: an
+     * application can add a registry to it at any time.
+     */
+    private static boolean keepsValues(MeterRegistry registry) {
+        return !(registry instanceof CompositeMeterRegistry composite)
+                || composite.getRegistries().stream().anyMatch(MetricsController::keepsValues);
     }
 
     private boolean registered(String name) {

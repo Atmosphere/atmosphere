@@ -144,8 +144,8 @@ Already on 4.0? Go to
   `TurnTool`.
 - **`/api/admin/metrics` answers with the application's metrics.** It always said that
   Micrometer was not on the classpath. On Spring Boot it reads the `MeterRegistry` bean,
-  the primary one when there are several, and none if none is primary; on Quarkus, Micrometer's global registry,
-  whose values are zero until a registry backend is added.
+  the primary one when there are several, and none if none is primary; on Quarkus, Micrometer's global registry.
+  Until a registry backend is added, it answers only that there is none, not zeros.
   `rooms`, `cache` and `backpressure` are there only when the application has
   `AtmosphereMetrics` instrument them: nothing does by default.
 - **Text that is not ASCII arrives whole over long-polling and streaming.** An AI reply or
