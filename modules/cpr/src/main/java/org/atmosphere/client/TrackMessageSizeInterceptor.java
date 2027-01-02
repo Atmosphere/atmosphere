@@ -22,6 +22,7 @@ import org.atmosphere.cpr.AsyncIOWriter;
 import org.atmosphere.cpr.AtmosphereConfig;
 import org.atmosphere.cpr.AtmosphereInterceptorAdapter;
 import org.atmosphere.cpr.AtmosphereInterceptorWriter;
+import org.atmosphere.cpr.AtmosphereRequest;
 import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.AtmosphereResponse;
 import org.atmosphere.cpr.AtmosphereResponseImpl;
@@ -41,6 +42,7 @@ import java.nio.charset.CharsetEncoder;
 import java.nio.charset.MalformedInputException;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.Locale;
 
 import static org.atmosphere.cpr.ApplicationConfig.EXCLUDED_CONTENT_TYPES;
 import static org.atmosphere.cpr.ApplicationConfig.MESSAGE_DELIMITER;
@@ -111,6 +113,13 @@ public class TrackMessageSizeInterceptor extends AtmosphereInterceptorAdapter {
 
         final AtmosphereResponse response = r.getResponse();
 
+        if (tracksLength(r.getRequest()) && !namesCharset(response.getContentType())) {
+            // Before anything is written: a message is encoded with the response's charset, then
+            // decoded as UTF-8 to be measured. The container's default, ISO-8859-1, loses what is
+            // not Latin-1, and leaves the rest without a length, which the client waits for.
+            response.setCharacterEncoding(OUT_ENCODING);
+        }
+
         super.inspect(r);
 
         AsyncIOWriter writer = response.getAsyncIOWriter();
@@ -127,6 +136,14 @@ public class TrackMessageSizeInterceptor extends AtmosphereInterceptorAdapter {
         return " Track Message Size Interceptor using " + endString;
     }
 
+    private static boolean tracksLength(AtmosphereRequest request) {
+        return Boolean.parseBoolean(request.getHeader(HeaderConfig.X_ATMOSPHERE_TRACKMESSAGESIZE));
+    }
+
+    private static boolean namesCharset(String contentType) {
+        return contentType != null && contentType.toLowerCase(Locale.ROOT).contains("charset=");
+    }
+
     private final class Interceptor extends AsyncIOInterceptorAdapter {
         @Override
         public byte[] transformPayload(AtmosphereResponse response, byte[] responseDraft, byte[] data) throws IOException {
@@ -138,7 +155,7 @@ public class TrackMessageSizeInterceptor extends AtmosphereInterceptorAdapter {
             }
 
             if (response.request().getAttribute(SKIP_INTERCEPTOR) == null
-                    && Boolean.parseBoolean(response.request().getHeader(HeaderConfig.X_ATMOSPHERE_TRACKMESSAGESIZE))
+                    && tracksLength(response.request())
                     && (response.getContentType() == null
                     || !excludedContentTypes.contains(response.getContentType().toLowerCase()))) {
                 try {

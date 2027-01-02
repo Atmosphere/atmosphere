@@ -146,6 +146,12 @@ Already on 4.0? Go to
   Micrometer was not on the classpath. On Spring Boot it reads the `MeterRegistry` bean,
   the primary one when there are several, and none if none is primary; on Quarkus, Micrometer's global registry,
   whose values are zero until a registry backend is added.
+  `rooms`, `cache` and `backpressure` are there only when the application has
+  `AtmosphereMetrics` instrument them: nothing does by default.
+- **Text that is not ASCII arrives whole over long-polling and streaming.** An AI reply or
+  a broadcast with an accent lost its characters, and over long-polling atmosphere.js
+  never delivered it. A client that asks for message lengths, as atmosphere.js does, is now
+  answered in UTF-8, and the `Content-Type` says so, unless the application names a charset.
 - **`atmosphere.mcp-sandbox-origin` applies on Spring Boot 3**, where it was ignored: the
   Console loads MCP Apps from that origin, and its Content-Security-Policy allows it. The
   origin has to serve `/atmosphere/console/sandbox.html`.

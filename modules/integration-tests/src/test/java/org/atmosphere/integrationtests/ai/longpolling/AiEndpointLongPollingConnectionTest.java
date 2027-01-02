@@ -28,7 +28,9 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -217,6 +219,47 @@ public class AiEndpointLongPollingConnectionTest {
         var update = next.get(10, TimeUnit.SECONDS).body();
         assertTrue(update.contains("part-2:hold:live"), "the poll must return with the run's next frame: " + update);
         assertFalse(update.contains("part-1:hold:live"), "the backlog must not be sent twice: " + update);
+    }
+
+    /**
+     * What is not ASCII reaches a client that asks for the length of each message, as
+     * atmosphere.js does: a message with no length, or a wrong one, never completes there.
+     */
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    @Test
+    public void aReplyThatIsNotAsciiKeepsItsCharactersAndItsLength() throws Exception {
+        var id = "lp-" + UUID.randomUUID();
+        var first = trackedPoll(id);
+        awaitSuspended(id);
+        assertEquals(200, post(id, "accents").get(10, TimeUnit.SECONDS).statusCode());
+        first.get(10, TimeUnit.SECONDS);
+        var body = new String(trackedPoll(id).get(10, TimeUnit.SECONDS).body(), StandardCharsets.UTF_8);
+
+        var messages = messagesOf(body);
+        assertTrue(messages.stream().anyMatch(m -> m.contains(LongPollingConnectionTestEndpoint.ACCENTS)),
+                "the reply must arrive whole: " + body);
+    }
+
+    private CompletableFuture<HttpResponse<byte[]>> trackedPoll(String trackingId) {
+        var uri = URI.create(uri(trackingId, null) + "&X-Atmosphere-TrackMessageSize=true");
+        return httpClient.sendAsync(HttpRequest.newBuilder(uri).GET().build(),
+                HttpResponse.BodyHandlers.ofByteArray());
+    }
+
+    /** The messages of a body made of {@code <length>|<message>}, as atmosphere.js cuts it. */
+    private static List<String> messagesOf(String body) {
+        var messages = new ArrayList<String>();
+        var rest = body.stripLeading();
+        while (!rest.isBlank()) {
+            var bar = rest.indexOf('|');
+            assertTrue(bar > 0 && rest.substring(0, bar).chars().allMatch(Character::isDigit),
+                    "every message must start with its length: " + rest);
+            var end = bar + 1 + Integer.parseInt(rest.substring(0, bar));
+            assertTrue(end <= rest.length(), "a length must not exceed its message: " + rest);
+            messages.add(rest.substring(bar + 1, end));
+            rest = rest.substring(end).stripLeading();
+        }
+        return messages;
     }
 
     private static String runIdOf(String body) {

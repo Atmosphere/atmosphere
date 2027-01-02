@@ -117,6 +117,28 @@ public class AiStreamingTransportTest {
         stream.close();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"streaming", "sse"})
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void aReplyThatIsNotAsciiKeepsItsCharactersAndItsLength(String transport) throws Exception {
+        var stream = open(StreamingTransportTestEndpoint.PATH, transport, null, null);
+        var id = stream.assignedId();
+
+        assertEquals(200, post(StreamingTransportTestEndpoint.PATH, id, "accents").statusCode());
+        stream.await(s -> s.contains("\"type\":\"complete\""), "the reply must end");
+
+        var text = stream.text();
+        var at = text.indexOf("\"" + StreamingTransportTestEndpoint.ACCENTS + "\"");
+        assertTrue(at > 0, "the reply must arrive with its characters: " + text);
+        // <length>|{"type":"streaming-text",...,"data":"<reply>",...}
+        var start = text.lastIndexOf("|{", at);
+        var digits = text.substring(0, start).replaceAll("(?s).*?(\\d+)$", "$1");
+        var end = start + 1 + Integer.parseInt(digits);
+        assertTrue(end <= text.length() && text.charAt(end - 1) == '}',
+                "the length must be the message's: " + text);
+        stream.close();
+    }
+
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     @Test
     public void anAgentPromptAndSlashCommandAreAnsweredOnTheStream() throws Exception {

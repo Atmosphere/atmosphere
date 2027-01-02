@@ -44,6 +44,9 @@ public class StreamingTransportTestEndpoint {
     /** Prompt -> the id of the run it started. */
     public static final Map<String, String> RUN_IDS = new ConcurrentHashMap<>();
 
+    /** What the prompt {@code accents} is answered with. */
+    public static final String ACCENTS = "un \u00e9t\u00e9 \u00e0 \u6771\u4eac";
+
     /** Released to let a {@code hold:} prompt finish. */
     public static volatile CountDownLatch RELEASE = new CountDownLatch(1);
 
@@ -71,7 +74,8 @@ public class StreamingTransportTestEndpoint {
             session.complete();
             return;
         }
-        session.send("reply-to:" + message + "|" + resource.getRequest().getAttribute("ai.userId"));
+        session.send("accents".equals(message) ? ACCENTS
+                : "reply-to:" + message + "|" + resource.getRequest().getAttribute("ai.userId"));
         session.complete();
     }
 }

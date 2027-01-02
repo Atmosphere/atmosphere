@@ -40,6 +40,9 @@ public class LongPollingConnectionTestEndpoint {
 
     public static final String PATH = "/atmosphere/long-polling-connection";
 
+    /** What the prompt {@code accents} is answered with. */
+    public static final String ACCENTS = "un \u00e9t\u00e9 \u00e0 \u6771\u4eac";
+
     /** Tracking id -> how many times {@code @Ready} ran for it. */
     public static final Map<String, Integer> READY = new ConcurrentHashMap<>();
 
@@ -77,7 +80,7 @@ public class LongPollingConnectionTestEndpoint {
             session.complete();
             return;
         }
-        session.send("reply-to:" + message);
+        session.send("accents".equals(message) ? ACCENTS : "reply-to:" + message);
         session.complete();
     }
 }
