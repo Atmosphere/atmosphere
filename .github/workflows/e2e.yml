@@ -47,8 +47,16 @@ jobs:
     - name: Rebuild Spring Boot samples with SB3
       if: matrix.spring-boot-version == 3
       run: |
-        SB_SAMPLES=$(ls -d samples/spring-boot-*/pom.xml | sed 's|/pom.xml||' | paste -sd, -)
-        ./mvnw -B package -DskipTests -Dgpg.skip=true -Pspring-boot3 -pl "$SB_SAMPLES"
+        # The samples that have the profile; the others run on Spring Boot 4 only.
+        SB_SAMPLES=$(grep -l '<id>spring-boot3</id>' samples/spring-boot-*/pom.xml | xargs -n1 dirname | paste -sd, -)
+        # clean: repackaging over the Spring Boot 4 jar keeps its content.
+        ./mvnw -B clean package -DskipTests -Dgpg.skip=true -Pspring-boot3 -pl "$SB_SAMPLES"
+        for s in ${SB_SAMPLES//,/ }; do
+          jar=$(find "$s/target" -maxdepth 1 -name '*-SNAPSHOT.jar')
+          libs=$(unzip -l "$jar" | grep -oE 'BOOT-INF/lib/(spring-boot-[0-9]|atmosphere-spring-boot3?-starter-)' | sort -u | paste -sd' ' -)
+          [ "$libs" = "BOOT-INF/lib/atmosphere-spring-boot3-starter- BOOT-INF/lib/spring-boot-3" ] \
+            || { echo "::error::$s was not packaged on Spring Boot 3: $libs"; exit 1; }
+        done
 
     # The leg pairs the framework generations: SB4 runs the Quarkus samples on the
     # Quarkus 4 line (atmosphere-quarkus4-*, -Pquarkus4), SB3 keeps them on the

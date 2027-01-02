@@ -1,0 +1,7 @@
+# Packaged by the spring-boot3 Maven profile only, and read after
+# application.yml: the Spring Boot 3 starter has no WebTransport (HTTP/3)
+# server, so clients connect over WebSocket or a fallback.
+atmosphere:
+  console-subtitle: Real-time chat with WebSocket and long-polling fallback
+  web-transport:
+    enabled: false

@@ -14,7 +14,7 @@ const SB4_MODULE = resolve(ROOT, 'modules', 'spring-boot-starter');
 /**
  * Spring Boot 3 vs Spring Boot 4 parity tests.
  * Verifies that both starter modules exist, have consistent structure,
- * and the SB4 sample works correctly.
+ * and the sample of the leg's Spring Boot version works correctly.
  *
  * Module compilation is tested by the main Atmosphere CI job.
  */
@@ -51,13 +51,13 @@ const hasSB3Module = existsSync(resolve(SB3_MODULE, 'pom.xml'));
     expect(existsSync(sb4Src)).toBe(true);
   });
 
-  test('Spring Boot chat sample works with SB4 starter', async () => {
+  test('Spring Boot chat sample works', async () => {
     const server = await startSample(SAMPLES['spring-boot-chat']);
     try {
       const client = await connectWebSocket(server.baseUrl, '/atmosphere/chat');
       expect(client.ws.readyState).toBe(1); // OPEN
 
-      client.ws.send(JSON.stringify({ author: 'SB4Test', message: 'parity check' }));
+      client.ws.send(JSON.stringify({ author: 'ParityTest', message: 'parity check' }));
       await waitFor(() => client.messages.some(m => m.includes('parity check')));
 
       client.close();

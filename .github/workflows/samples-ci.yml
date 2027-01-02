@@ -179,7 +179,7 @@ jobs:
       run: ./mvnw -B install -DskipTests -Dgpg.skip=true
 
     - name: Build Sample - ${{ matrix.sample }}
-      run: ./mvnw -B package -DskipTests -Dgpg.skip=true -pl samples/${{ matrix.sample }} ${{ matrix.spring-boot-version == 3 && startsWith(matrix.sample, 'spring-boot') && '-Pspring-boot3' || '' }}${{ matrix.spring-boot-version == 4 && startsWith(matrix.sample, 'quarkus') && '-Pquarkus4' || '' }}
+      run: ./mvnw -B clean package -DskipTests -Dgpg.skip=true -pl samples/${{ matrix.sample }} ${{ matrix.spring-boot-version == 3 && startsWith(matrix.sample, 'spring-boot') && '-Pspring-boot3' || '' }}${{ matrix.spring-boot-version == 4 && startsWith(matrix.sample, 'quarkus') && '-Pquarkus4' || '' }}
 
     - name: Test Sample - ${{ matrix.sample }}
       run: ./mvnw -B test -Dgpg.skip=true -pl samples/${{ matrix.sample }} ${{ matrix.spring-boot-version == 3 && startsWith(matrix.sample, 'spring-boot') && '-Pspring-boot3' || '' }}${{ matrix.spring-boot-version == 4 && startsWith(matrix.sample, 'quarkus') && '-Pquarkus4' || '' }}

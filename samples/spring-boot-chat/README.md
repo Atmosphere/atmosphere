@@ -161,6 +161,20 @@ mvn clean package -Pnative
 
 Open http://localhost:8080/ in multiple browser tabs to chat.
 
+### Spring Boot 3.5
+
+```bash
+mvn clean package -Pspring-boot3
+```
+
+The `spring-boot3` profile builds the same code with `atmosphere-spring-boot3-starter`. That starter
+has no WebTransport (HTTP/3) server and no rooms view for the Console, so clients connect over
+WebSocket, with long-polling as the fallback, and the Console has no Rooms tab; `GET /api/rooms` is the
+sample's own and answers on both. The profile adds
+`src/main/resources-spring-boot3/config/application.yml`, which turns `atmosphere.web-transport` off and
+changes the Console subtitle. Keep the `clean` when you switch between the two builds: without it, Maven
+can keep what the other one packaged.
+
 ### Native Image
 
 Annotation discovery normally reads `.class` files off the classpath, and a
@@ -217,6 +231,7 @@ mvn test -pl samples/spring-boot-chat
 |------|--------|
 | `WAsyncChatIntegrationTest` | Chat broadcast delivery over WebSocket, SSE, and long-polling using the wAsync Java client |
 | `ChatRoomsIntegrationTest` | Room API wiring — lobby pre-created with history, `GET /api/rooms` shape |
+| `ConsoleSaysWhatIsServedTest` | On each Spring Boot line, the Console subtitle names WebTransport only where the starter serves it |
 | `RoomHistoryReplayTest` | Over a real WebSocket, a new member joining after 7 messages to a room keeping 5 gets the last 5 once, in order; a member back with a `sinceId` cursor gets only what it missed |
 | `RoomPresenceDeliveryTest` | **Presence actually tracks membership.** Two real WebSocket subscribers join/leave over the Room Protocol; a `presence/join` then `presence/leave` frame is delivered to the other member, `Room#size()` / `memberInfo()` and `GET /api/rooms` advance to two members and shrink back, and server-side `PresenceEvent`s fire. The Java/JVM mirror of the browser-side `presence-count.spec.ts` / `rooms-api.spec.ts` Playwright specs. |
 
@@ -234,6 +249,8 @@ spring-boot-chat/
     │   ├── Message.java                 # Message POJO
     │   ├── JacksonEncoder.java          # Message → JSON
     │   └── JacksonDecoder.java          # JSON → Message
-    └── resources/
-        └── application.yml              # Spring Boot + Atmosphere config
+    ├── resources/
+    │   └── application.yml              # Spring Boot + Atmosphere config
+    └── resources-spring-boot3/
+        └── config/application.yml       # What the spring-boot3 profile changes
 ```

@@ -2,12 +2,15 @@ atmosphere:
   console-subtitle: Real-time chat with WebTransport/HTTP3 and WebSocket fallback
   console-endpoint: /atmosphere/chat
   # The bundled Atmosphere Console IS the sample UI: it joins the Room
-  # Protocol room below (presence chip + sinceId history sync) and gains
-  # Rooms + Observability tabs from the hasRooms/hasActuator info flags.
+  # Protocol room below (presence chip + sinceId history sync) and gains an
+  # Observability tab from the hasActuator info flag and, on Spring Boot 4, a
+  # Rooms tab from hasRooms: the Spring Boot 3 starter serves no rooms view.
   console-room: lobby
   packages: org.atmosphere.samples.springboot.chat
 
-  # WebTransport over HTTP/3 sidecar server.
+  # WebTransport over HTTP/3 sidecar server, on Spring Boot 4 only. The
+  # spring-boot3 build turns it off and has its own subtitle, in
+  # src/main/resources-spring-boot3/config/application.yml.
   # Self-signed certificate is used automatically for development.
   # For production, set ssl.certificate and ssl.private-key.
   web-transport:

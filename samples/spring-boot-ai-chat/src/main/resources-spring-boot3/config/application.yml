@@ -1,0 +1,6 @@
+# Packaged by the spring-boot3 Maven profile only, and read after
+# application.yml: the Spring Boot 3 starter has no WebTransport (HTTP/3) server.
+atmosphere:
+  console-subtitle: Real-time streaming AI chat — WebSocket, SSE, long-polling
+  web-transport:
+    enabled: false
