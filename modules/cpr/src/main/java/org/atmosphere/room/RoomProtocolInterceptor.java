@@ -711,7 +711,8 @@ public class RoomProtocolInterceptor extends AtmosphereInterceptorAdapter {
             }
             r.getResponse().write(message);
             r.getResponse().flushBuffer();
-        } catch (IOException e) {
+        } catch (IOException | IllegalStateException e) {
+            // The connection may have ended since the frame was sent.
             logger.warn("Failed to send message to {}: {}", r.uuid(), e.getMessage());
         }
     }

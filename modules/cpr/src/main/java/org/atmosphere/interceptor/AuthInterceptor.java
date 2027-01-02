@@ -135,9 +135,10 @@ public class AuthInterceptor extends AtmosphereInterceptorAdapter {
             return Action.CONTINUE;
         }
 
-        // The chain goes on past an interceptor that throws, so nothing may leave
-        // here: reading the token can fail as well as checking it. Jetty throws
-        // on the parameters of a query string, or of a form, it cannot decode.
+        // The chain answers 500 for an interceptor that throws, and credentials that
+        // cannot be read are the client's: reading the token can fail as well as
+        // checking it. Jetty throws on the parameters of a query string, or of a
+        // form, it cannot decode.
         try {
             return authenticate(r);
         } catch (Exception e) {

@@ -147,7 +147,7 @@ public class AuthInterceptorTest {
         assertEquals(1, interceptor.totalRejected());
     }
 
-    /** The chain goes on past an interceptor that throws: these requests were served. */
+    /** An interceptor that throws has its request answered 500: these are the client's failures, answered 401. */
     @Test
     public void testTokenTheValidatorCannotAnswerForIsRejected() {
         var validators = new java.util.LinkedHashMap<String, TokenValidator>();

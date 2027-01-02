@@ -192,6 +192,21 @@ public final class Utils {
         return request.getAttribute(FrameworkConfig.WEBSOCKET_MESSAGE) != null;
     }
 
+    /**
+     * A parameter that is optional to the caller: {@link AtmosphereRequest#getParameter(String)}, or {@code null}
+     * as well when the container throws because it cannot decode the query string, or the form, of the request.
+     *
+     * @since 4.0.86
+     */
+    public static String optionalParameter(AtmosphereRequest request, String name) {
+        try {
+            return request.getParameter(name);
+        } catch (RuntimeException e) {
+            LOGGER.debug("The parameters of a request could not be read; {} is taken for absent", name, e);
+            return null;
+        }
+    }
+
     public static boolean properProtocol(HttpServletRequest request) {
         Enumeration<String> connection = request.getHeaders("Connection");
         if (connection == null || !connection.hasMoreElements()) {
@@ -223,11 +238,7 @@ public final class Utils {
      */
     public static AtmosphereResource websocketResource(AtmosphereResource r) {
         var impl = (AtmosphereResourceImpl) r;
-        var webSocket = impl.webSocket();
-        if (webSocket == null && impl.getResponse(false) != null
-                && impl.getResponse(false).getAsyncIOWriter() instanceof WebSocket writer) {
-            webSocket = writer;
-        }
+        var webSocket = webSocketOf(impl);
         if (webSocket != null) {
             var connection = webSocket.resource();
             return connection != null ? connection : r;
@@ -237,6 +248,15 @@ public final class Utils {
             return r.getAtmosphereConfig().resourcesFactory().findResource(parentUUID).orElse(r);
         }
         return r;
+    }
+
+    /** The WebSocket that {@code r}, the resource of its handshake or of one of its frames, came through, if any. */
+    public static WebSocket webSocketOf(AtmosphereResourceImpl r) {
+        if (r.webSocket() != null) {
+            return r.webSocket();
+        }
+        return r.getResponse(false) != null && r.getResponse(false).getAsyncIOWriter() instanceof WebSocket writer
+                ? writer : null;
     }
 
     public static boolean closeMessage(HttpServletRequest request) {

@@ -86,6 +86,15 @@ public class DurableSessionInterceptorTest {
         verify(response).setHeader(eq(DurableSessionInterceptor.SESSION_TOKEN_RESPONSE_HEADER), anyString());
     }
 
+    /** Jetty throws on the parameters of a query string it cannot decode: the client named no session. */
+    @Test
+    public void testNewSessionCreatedWhenTheParametersCannotBeDecoded() {
+        when(request.getParameter(anyString())).thenThrow(new IllegalArgumentException("Unable to parse URI query"));
+
+        assertEquals(Action.CONTINUE, interceptor.inspect(resource));
+        verify(response).setHeader(eq(DurableSessionInterceptor.SESSION_TOKEN_RESPONSE_HEADER), anyString());
+    }
+
     @Test
     public void testSessionTokenSetInResponse() {
         when(request.getHeader(DurableSessionInterceptor.SESSION_TOKEN_HEADER)).thenReturn(null);

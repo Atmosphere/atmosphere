@@ -122,7 +122,7 @@ public class SimpleRestInterceptor extends AtmosphereInterceptorAdapter {
         }
         if (AtmosphereResource.TRANSPORT.POLLING == r.transport()) {
             final String saruuid = (String)r.getRequest().getAttribute(ApplicationConfig.SUSPENDED_ATMOSPHERE_RESOURCE_UUID);
-            final AtmosphereResponse suspendedResponse = suspendedResponses.get(saruuid);
+            final AtmosphereResponse suspendedResponse = saruuid != null ? suspendedResponses.get(saruuid) : null;
             if (suspendedResponse == null) {
                 LOG.warn("No suspended response found for resource: {}", saruuid);
                 return Action.CONTINUE;
@@ -249,9 +249,10 @@ public class SimpleRestInterceptor extends AtmosphereInterceptorAdapter {
         Reader msgreader = new StringReader(body);
         JsonNode jsonpart = parseJsonPart(msgreader);
         final String id = getString(jsonpart, "id");
-        if (id != null) {
-            request.localAttributes().put(REQUEST_ID, id);
+        if (id == null) {
+            throw new IOException("SimpleRest JSON header part has no id");
         }
+        request.localAttributes().put(REQUEST_ID, id);
 
         boolean skip = false;
         final boolean continued = getBoolean(jsonpart, "continue");
@@ -297,8 +298,11 @@ public class SimpleRestInterceptor extends AtmosphereInterceptorAdapter {
             } else {
                 b.reader(msgreader);
             }
-            final String requestURL = request.getRequestURL() +
-                    (path != null ? path.substring(request.getRequestURI().length()) : null);
+            // The path may be any of the application's, longer than the connection's or not.
+            final String url = String.valueOf(request.getRequestURL());
+            final String uri = request.getRequestURI();
+            final String requestURL = (uri != null && url.endsWith(uri) ? url.substring(0, url.length() - uri.length()) : url)
+                    + (path != null ? path : "");
             b.requestURI(path).requestURL(requestURL).request(request);
 
             return b.build();

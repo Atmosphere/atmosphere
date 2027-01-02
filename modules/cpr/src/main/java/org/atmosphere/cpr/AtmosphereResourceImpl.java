@@ -133,6 +133,9 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
     // Run each time the last of them ends.
     private volatile Runnable whenDelivered;
 
+    // The session whose timeout is removed while this resource is suspended, until whoever takes it restores it.
+    private final AtomicReference<SessionTimeoutSupport.Hold> sessionHold = new AtomicReference<>();
+
     public AtmosphereResourceImpl() {
     }
 
@@ -196,6 +199,31 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
         transport = configureTransport();
         closeOnCancel = config.getInitParameter(ApplicationConfig.CLOSE_STREAM_ON_CANCEL, false);
         return this;
+    }
+
+    /** Remove the timeout of {@code session} until this resource ends. */
+    void holdSession(HttpSession session) {
+        var hold = SessionTimeoutSupport.hold(config, session);
+        if (hold == null) {
+            return;
+        }
+        if (!sessionHold.compareAndSet(null, hold)) {
+            hold.release();
+            return;
+        }
+        var current = state.get();
+        if (current != LifecycleState.CREATED && current != LifecycleState.SUSPENDED) {
+            // It ended meanwhile, and may have found nothing to release.
+            releaseSession();
+        }
+    }
+
+    /** Each way this resource ends calls it, once its state says so and before its request is completed. */
+    private void releaseSession() {
+        var hold = sessionHold.getAndSet(null);
+        if (hold != null) {
+            hold.release();
+        }
     }
 
     /** Whether the first message ends this resource, as it does a long-polling request. */
@@ -509,6 +537,9 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
                     logger.debug("Resume exception: Cannot resume an already resumed/cancelled request", ex);
                 }
 
+                // Not earlier: Tomcat counts the idle time from the start of the request until it is completed, so
+                // another request of the session, during what precedes, could find it timed out.
+                releaseSession();
                 if (req.getAttribute(PRE_SUSPEND) == null) {
                     asyncSupport.action(this);
                 }
@@ -518,6 +549,7 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
             }
         } catch (Throwable t) {
             logger.trace("Wasn't able to resume a connection {}", this, t);
+            releaseSession();
         } finally {
             listeners.clear();
             unregister();
@@ -762,6 +794,7 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
         disconnected.set(false);
         disconnectDispatch.reset();
         deliveries.set(0);
+        releaseSession();
         listeners.clear();
         broadcasters.clear();
         broadcasterIdIndex.clear();
@@ -785,6 +818,7 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
                     if (current == LifecycleState.CLOSING) {
                         closingPhaseLeft();
                     }
+                    releaseSession();
                     return;
                 }
             }
@@ -1115,8 +1149,7 @@ public class AtmosphereResourceImpl implements AtmosphereResource {
                     }
                 }
 
-                // Before the request is completed: the container may recycle it from then on.
-                SessionTimeoutSupport.restoreTimeout(req);
+                releaseSession();
                 asyncSupport.complete(this);
 
                 action = new Action(Action.TYPE.CANCELLED, action.timeout());

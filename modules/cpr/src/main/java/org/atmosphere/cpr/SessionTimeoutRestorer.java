@@ -40,6 +40,7 @@ public final class SessionTimeoutRestorer implements Serializable, HttpSessionAc
 
     private final ReentrantLock refreshTimeoutLock = new ReentrantLock();
     private final AtomicInteger requestCount = new AtomicInteger(0);
+    private int passivations;
     private final int internalSessionTimeout;
 
     public SessionTimeoutRestorer(AtmosphereConfig config, int timeout) {
@@ -53,28 +54,45 @@ public final class SessionTimeoutRestorer implements Serializable, HttpSessionAc
     }
 
     public void setup(HttpSession session) {
-        int oldCount = requestCount.getAndIncrement();
-        logger.trace("requestCount => {}",requestCount );
+        hold(session);
+    }
 
-        if (oldCount == 0)
-            refreshTimeout(session);
+    /** @return what {@link #restore(HttpSession, int)} is to be given */
+    int hold(HttpSession session) {
+        refreshTimeoutLock.lock();
+        try {
+            if (requestCount.get() == 0) {
+                session.setMaxInactiveInterval(internalSessionTimeout);
+            }
+            requestCount.incrementAndGet();
+            logger.trace("requestCount => {}", requestCount);
+            return passivations;
+        } finally {
+            refreshTimeoutLock.unlock();
+        }
     }
 
     public void restore(HttpSession session) {
-        int count = requestCount.decrementAndGet();
-        logger.trace("requestCount <= {}",requestCount );
-
-        if (count == 0)
-            refreshTimeout(session);
-    }
-
-    private void refreshTimeout(HttpSession session) {
         refreshTimeoutLock.lock();
         try {
-            if (requestCount.get() > 0)
-                session.setMaxInactiveInterval(internalSessionTimeout);
-            else
+            restore(session, passivations);
+        } finally {
+            refreshTimeoutLock.unlock();
+        }
+    }
+
+    /** @param heldAt what {@link #hold} returned: a passivation since then has restored the timeout already */
+    void restore(HttpSession session, int heldAt) {
+        refreshTimeoutLock.lock();
+        try {
+            if (heldAt != passivations || requestCount.get() == 0) {
+                return;
+            }
+            int count = requestCount.decrementAndGet();
+            logger.trace("requestCount <= {}", requestCount);
+            if (count == 0) {
                 session.setMaxInactiveInterval(timeout);
+            }
         } finally {
             refreshTimeoutLock.unlock();
         }
@@ -82,8 +100,14 @@ public final class SessionTimeoutRestorer implements Serializable, HttpSessionAc
 
     @Override
     public void sessionWillPassivate(HttpSessionEvent hse) {
-        requestCount.set(0);
-        refreshTimeout(hse.getSession());
+        refreshTimeoutLock.lock();
+        try {
+            requestCount.set(0);
+            passivations++;
+            hse.getSession().setMaxInactiveInterval(timeout);
+        } finally {
+            refreshTimeoutLock.unlock();
+        }
     }
 
     @Override

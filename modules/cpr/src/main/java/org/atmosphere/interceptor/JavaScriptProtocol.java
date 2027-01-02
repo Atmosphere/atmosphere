@@ -98,7 +98,7 @@ public class JavaScriptProtocol extends AtmosphereInterceptorAdapter {
                 String javascriptVersion = request.getHeader(HeaderConfig.X_ATMOSPHERE_FRAMEWORK);
                 int version = 0;
                 if (javascriptVersion != null) {
-                    version = tryParseVersion(javascriptVersion.split("-")[0]);
+                    version = tryParseVersion(javascriptVersion.split("-", 2)[0]);
                 }
 
                 if (version < 221) {

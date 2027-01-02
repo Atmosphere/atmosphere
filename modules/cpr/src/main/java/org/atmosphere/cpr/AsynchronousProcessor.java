@@ -27,6 +27,7 @@ import jakarta.servlet.ServletConfig;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpSession;
 import java.io.IOException;
+import java.util.ArrayDeque;
 import java.util.Collection;
 import java.util.LinkedList;
 import java.util.List;
@@ -264,10 +265,34 @@ public abstract class AsynchronousProcessor implements AsyncSupport<AtmosphereRe
         Action action = resource.action();
         if (supportSession() && allowSessionTimeoutRemoval() && action.type().equals(Action.TYPE.SUSPEND)) {
             // Do not allow times out.
-            SessionTimeoutSupport.setupTimeout(config, req.getSession(config.getInitParameter(ApplicationConfig.PROPERTY_SESSION_CREATE, true)));
+            holdSession(resource, req);
         }
         logger.trace("Action for {} was {} with transport " + req.getHeader(X_ATMOSPHERE_TRANSPORT), req.resource() != null ? req.resource().uuid() : "null", action);
         return action;
+    }
+
+    private void holdSession(AtmosphereResourceImpl resource, AtmosphereRequest req) {
+        // A WebSocket frame's resource is never ended: the connection it came through is.
+        // Once that connection closed, neither the transport nor the attributes of the frame can be relied on.
+        var webSocket = Utils.webSocketOf(resource);
+        var connection = resource;
+        if (webSocket != null) {
+            connection = (AtmosphereResourceImpl) webSocket.resource();
+            if (connection == null) {
+                // It closed while the frame was handled: nothing would give the timeout back.
+                return;
+            }
+        } else if (resource.transport() == AtmosphereResource.TRANSPORT.WEBSOCKET) {
+            connection = (AtmosphereResourceImpl) Utils.websocketResource(resource);
+        }
+        HttpSession session;
+        try {
+            session = req.getSession(config.getInitParameter(PROPERTY_SESSION_CREATE, true));
+        } catch (IllegalStateException ex) {
+            logger.debug("No session to keep alive for {}", resource.uuid(), ex);
+            return;
+        }
+        connection.holdSession(session);
     }
 
     private AtmosphereResourceImpl configureWorkflow(AtmosphereResourceImpl resource,
@@ -360,8 +385,21 @@ public abstract class AsynchronousProcessor implements AsyncSupport<AtmosphereRe
         return path;
     }
 
+    /**
+     * Invoke {@link AtmosphereInterceptor#inspect} on each interceptor, until one interrupts the dispatch.
+     * <p>
+     * When one throws, whatever it throws, what it decides is unknown: the request is refused. Over HTTP it is
+     * answered {@code 500}; a WebSocket being opened is closed; a WebSocket message is dropped and its connection
+     * stays open. {@link AtmosphereInterceptor#postInspect} has then been invoked, in reverse order, on the
+     * interceptors that ran before it, with {@link FrameworkConfig#REJECTED_REQUEST} set.
+     *
+     * @return what the last interceptor invoked returned, {@link Action#CANCELLED} for a refused request.
+     * {@link #postInterceptors} must follow {@link Action#CONTINUE} and {@link Action.TYPE#SKIP_ATMOSPHEREHANDLER} only
+     */
     public Action invokeInterceptors(List<AtmosphereInterceptor> c, AtmosphereResource r, int tracing) {
         Action a = Action.CONTINUE;
+        var inspected = new ArrayDeque<AtmosphereInterceptor>();
+        AtmosphereInterceptor current = null;
         try {
             int gate = TrackingIdGate.position(c);
             int index = 0;
@@ -376,12 +414,9 @@ public abstract class AsynchronousProcessor implements AsyncSupport<AtmosphereRe
                     return Action.CANCELLED;
                 }
 
-                try {
-                    a = arc.inspect(r);
-                } catch (Exception ex) {
-                    logger.error("Interceptor " + arc + " crashed. Processing will continue with other interceptor.", ex);
-                    continue;
-                }
+                current = arc;
+                a = arc.inspect(r);
+                inspected.push(arc);
 
                 if (a == null) {
                     logger.trace("Action was null for {}", arc);
@@ -407,12 +442,81 @@ public abstract class AsynchronousProcessor implements AsyncSupport<AtmosphereRe
                 return Action.CANCELLED;
             }
             return a;
-        } catch (Exception t) {
-            logger.error("Interceptor chain dispatch failed for {}", r.uuid(), t);
+        } catch (Throwable t) {
+            logger.error("Interceptor {} failed. The request of {} is refused.",
+                    current != null ? current.getClass().getName() : "chain", r.uuid(), t);
+            refuse((AtmosphereResourceImpl) r, current != null ? current : this, inspected);
             return Action.CANCELLED;
         }
     }
 
+    /**
+     * Refuse a request whose dispatch failed in {@code by}.
+     *
+     * @param inspected the interceptors that are done with {@code inspect}, the last one first
+     */
+    private void refuse(AtmosphereResourceImpl r, Object by, Iterable<AtmosphereInterceptor> inspected) {
+        var request = r.getRequest(false);
+        if (Utils.webSocketMessage(r)) {
+            if (Utils.websocketResource(r) != r) {
+                r.disableSuspend(true);
+            }
+            // On this message only: setAttribute also writes to the request of the handshake, which the other
+            // messages read, some of them handled at the same time.
+            var attributes = request.localAttributes();
+            var mark = attributes.get(FrameworkConfig.REJECTED_REQUEST);
+            attributes.put(FrameworkConfig.REJECTED_REQUEST, by);
+            postInspectRefused(r, inspected);
+            if (mark == null || mark == by) {
+                attributes.remove(FrameworkConfig.REJECTED_REQUEST);
+            } else {
+                attributes.put(FrameworkConfig.REJECTED_REQUEST, mark);
+            }
+            return;
+        }
+
+        r.disableSuspend(true);
+        request.setAttribute(FrameworkConfig.REJECTED_REQUEST, by);
+        var response = r.getResponse(false);
+        // First: whatever a postInspect writes commits this answer, not a 200.
+        response.setStatus(500);
+        response.setHeader(X_ATMOSPHERE_ERROR, "Internal Server Error");
+        // Before the close, which ends their access to the request, and under the uuid they have seen.
+        postInspectRefused(r, inspected);
+        if (!r.isSuspended()) {
+            // The client may have named the uuid of another connection, which goes on.
+            r.renewUuid();
+        }
+        try {
+            if (r.transport() != AtmosphereResource.TRANSPORT.WEBSOCKET) {
+                // Commits the status: what runs after Atmosphere, such as the rest of a filter chain, cannot change it.
+                response.flushBuffer();
+            }
+        } catch (IOException | RuntimeException e) {
+            logger.debug("Could not answer the refused request of {}", r.uuid(), e);
+        }
+        try {
+            r.close();
+        } catch (IOException | RuntimeException e) {
+            logger.debug("Could not close the refused request of {}", r.uuid(), e);
+        }
+    }
+
+    private void postInspectRefused(AtmosphereResource r, Iterable<AtmosphereInterceptor> inspected) {
+        for (var interceptor : inspected) {
+            try {
+                interceptor.postInspect(r);
+            } catch (Throwable t) {
+                logger.error("Interceptor {} failed after the request of {} was refused",
+                        interceptor.getClass().getName(), r.uuid(), t);
+            }
+        }
+    }
+
+    /**
+     * Invoke {@link AtmosphereInterceptor#postInspect} on every interceptor, in reverse order. The request was
+     * handled by then: an exception is logged, and the other interceptors are still invoked.
+     */
     public void postInterceptors(List<AtmosphereInterceptor> c, AtmosphereResource r) {
         AtmosphereInterceptor arc = null;
         for (int i = c.size() - 1; i > -1; i--) {

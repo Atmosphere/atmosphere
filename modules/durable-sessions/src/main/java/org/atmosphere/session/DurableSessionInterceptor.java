@@ -220,7 +220,7 @@ public class DurableSessionInterceptor extends AtmosphereInterceptorAdapter {
 
         var token = request.getHeader(SESSION_TOKEN_HEADER);
         if (token == null) {
-            token = request.getParameter("X-Atmosphere-Session-Token");
+            token = Utils.optionalParameter(request, "X-Atmosphere-Session-Token");
         }
 
         // Capture the run id header if present so downstream handlers can
@@ -231,7 +231,7 @@ public class DurableSessionInterceptor extends AtmosphereInterceptorAdapter {
         // consumes it.
         var runId = request.getHeader(RUN_ID_HEADER);
         if (runId == null) {
-            runId = request.getParameter("X-Atmosphere-Run-Id");
+            runId = Utils.optionalParameter(request, "X-Atmosphere-Run-Id");
         }
         if (runId != null && !runId.isBlank()) {
             request.setAttribute(RUN_ID_ATTRIBUTE, runId);
@@ -346,7 +346,7 @@ public class DurableSessionInterceptor extends AtmosphereInterceptorAdapter {
         var request = r.getRequest();
         var asked = request.getHeader(SESSION_TOKEN_INBAND_PARAM);
         if (asked == null) {
-            asked = request.getParameter(SESSION_TOKEN_INBAND_PARAM);
+            asked = Utils.optionalParameter(request, SESSION_TOKEN_INBAND_PARAM);
         }
         return "true".equalsIgnoreCase(asked);
     }

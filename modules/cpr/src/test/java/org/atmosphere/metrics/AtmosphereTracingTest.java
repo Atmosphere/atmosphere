@@ -129,6 +129,21 @@ public class AtmosphereTracingTest {
     }
 
     @Test
+    public void aRefusedRequestIsNotTracedAsOneThatWentOn() throws Exception {
+        var tracing = new AtmosphereTracing(tracer);
+        var resource = createResource();
+
+        tracing.inspect(resource);
+        resource.getRequest().setAttribute(FrameworkConfig.REJECTED_REQUEST, this);
+        resource.getResponse().setStatus(500);
+        tracing.postInspect(resource);
+
+        Mockito.verify(span).setAttribute(io.opentelemetry.api.common.AttributeKey.stringKey("atmosphere.action"), "CANCELLED");
+        Mockito.verify(span).setStatus(io.opentelemetry.api.trace.StatusCode.ERROR);
+        Mockito.verify(span).end();
+    }
+
+    @Test
     public void testPostInspectClosesScopeButKeepsSpanForSuspended() throws Exception {
         var tracing = new AtmosphereTracing(tracer);
         var resource = Mockito.spy(createResource());

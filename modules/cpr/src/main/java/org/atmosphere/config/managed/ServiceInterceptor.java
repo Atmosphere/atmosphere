@@ -60,7 +60,8 @@ public abstract sealed class ServiceInterceptor extends AtmosphereInterceptorAda
             w = (AtmosphereHandlerWrapper)
                                         r.getRequest().getAttribute(FrameworkConfig.ATMOSPHERE_HANDLER_WRAPPER);
 
-            if (w.wildcardMapping()) {
+            // None when a WebSocketHandler is registered at a path no AtmosphereHandler maps.
+            if (w != null && w.wildcardMapping()) {
                 mapAnnotatedService(r.getRequest(), w);
             }
         } finally {

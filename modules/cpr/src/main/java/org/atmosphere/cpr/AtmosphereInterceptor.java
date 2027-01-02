@@ -35,11 +35,23 @@ public interface AtmosphereInterceptor extends AtmosphereConfigAware {
      * @return {@link Action#CONTINUE} or {@link Action#SUSPEND}
      *         to dispatch the {@link AtmosphereResource} to other {@link AtmosphereInterceptor} or {@link AtmosphereHandler}.
      *         Return {@link Action.TYPE#CANCELLED} to stop the processing.
+     *         <p>
+     *         An implementation that throws has the request refused, as nobody knows what it would have
+     *         decided: neither the interceptors after it nor the {@link AtmosphereHandler} see the request. Over
+     *         HTTP it is answered {@code 500} and is not suspended; a WebSocket being opened is closed; a
+     *         WebSocket message is dropped and its connection stays open. Catch what must not refuse the request,
+     *         such as the failure of an optional service.
      */
     Action inspect(AtmosphereResource r);
 
     /**
      * Invoked after an {@link AtmosphereResource} gets dispatched to {@link AtmosphereHandler}.
+     * <p>
+     * Also invoked when an interceptor after this one threw from {@link #inspect}, to release what this one's
+     * {@code inspect} acquired: the request then carries {@link FrameworkConfig#REJECTED_REQUEST}, it can no longer
+     * be suspended, and what it carries must be left alone. Not invoked on the interceptor that threw.
+     * <p>
+     * The request was decided on by now: an exception thrown here is logged, and refuses nothing.
      *
      * @param r a {@link AtmosphereResource}
      */

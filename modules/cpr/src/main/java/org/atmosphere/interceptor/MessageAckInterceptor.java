@@ -91,7 +91,7 @@ public class MessageAckInterceptor extends AtmosphereInterceptorAdapter {
             return id;
         }
         // Fallback to query parameter
-        return r.getRequest().getParameter(HeaderConfig.X_ATMOSPHERE_MESSAGE_ID);
+        return Utils.optionalParameter(r.getRequest(), HeaderConfig.X_ATMOSPHERE_MESSAGE_ID);
     }
 
     @Override

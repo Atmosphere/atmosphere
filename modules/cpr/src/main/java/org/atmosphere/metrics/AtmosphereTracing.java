@@ -29,6 +29,7 @@ import org.atmosphere.cpr.AtmosphereInterceptorAdapter;
 import org.atmosphere.cpr.AtmosphereResource;
 import org.atmosphere.cpr.AtmosphereResourceEvent;
 import org.atmosphere.cpr.AtmosphereResourceEventListenerAdapter;
+import org.atmosphere.cpr.FrameworkConfig;
 import org.atmosphere.util.Utils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -135,7 +136,14 @@ public class AtmosphereTracing extends AtmosphereInterceptorAdapter {
         if (span != null) {
             boolean suspended = r.getAtmosphereResourceEvent() != null
                     && r.getAtmosphereResourceEvent().isSuspended();
-            span.setAttribute(ATTR_ACTION, suspended ? "SUSPEND" : "CONTINUE");
+            if (!suspended && r.getRequest().getAttribute(FrameworkConfig.REJECTED_REQUEST) != null) {
+                span.setAttribute(ATTR_ACTION, "CANCELLED");
+                if (r.getResponse().getStatus() >= 500) {
+                    span.setStatus(StatusCode.ERROR);
+                }
+            } else {
+                span.setAttribute(ATTR_ACTION, suspended ? "SUSPEND" : "CONTINUE");
+            }
 
             // Non-suspended requests complete synchronously: end the span now.
             // Suspended requests are ended by TracingResourceListener on

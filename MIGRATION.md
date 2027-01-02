@@ -58,6 +58,21 @@ Already on 4.0? Go to
   error in the log. It let every request through. Set
   `org.atmosphere.auth.tokenValidator`, pass a validator to its constructor, or
   remove the interceptor.
+- **A request whose `AtmosphereInterceptor` throws is refused.** The exception was logged
+  and the request went on to the next interceptor and the handler, as if the one that
+  failed had accepted it. Now an HTTP request is answered `500` and is not suspended, a
+  WebSocket being opened is closed, and a WebSocket message is dropped while its
+  connection stays open. This applies to `inspect`, whatever it throws, and cannot be
+  turned off: catch in your interceptor what must not refuse a request, such as an
+  optional service that is down. `postInspect` is called on the interceptors that ran
+  before the one that threw, with the request attribute
+  `FrameworkConfig.REJECTED_REQUEST` set: one that acts on what the request carries must
+  check it. An exception in `postInspect` is only logged, as before.
+- **With `org.atmosphere.cpr.removeSessionTimeout`, a session times out again once its
+  requests end.** Its timeout came back after a connection was closed or cancelled, but
+  not after a long-polling request was answered: such a session never expired. Tomcat
+  counts the time from the session's last request, so a session whose WebSocket was open
+  for longer than the timeout is over when it closes, as before.
 - **Rooms work over SSE, streaming and long-polling.** A client that joined with a
   `POST` was dropped at the first message. What the room protocol answers (`join_ack`,
   history, errors) now comes on the client's connection, as over a WebSocket, and no

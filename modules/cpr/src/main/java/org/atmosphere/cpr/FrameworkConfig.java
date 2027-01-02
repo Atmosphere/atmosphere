@@ -208,8 +208,8 @@ public interface FrameworkConfig {
     String AUTH_VALIDATOR = "org.atmosphere.auth.validator";
     /**
      * Request attribute holding the {@link org.atmosphere.cpr.AtmosphereInterceptor} that
-     * rejected or dropped the request while the dispatch goes on: an interceptor whose
-     * {@code postInspect} acts on what the request carries must leave it alone.
+     * rejected or dropped the request, or threw on it, while the {@code postInspect} of others is
+     * still to be invoked: one that acts on what the request carries must leave it alone.
      */
     String REJECTED_REQUEST = "org.atmosphere.cpr.rejectedRequest";
     /**
