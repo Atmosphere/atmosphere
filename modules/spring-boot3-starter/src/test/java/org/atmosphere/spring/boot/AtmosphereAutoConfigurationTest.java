@@ -21,6 +21,7 @@ import org.atmosphere.cpr.AtmosphereServlet;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.boot.web.servlet.ServletRegistrationBean;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -98,5 +99,19 @@ class AtmosphereAutoConfigurationTest {
                 .run(context -> {
                     assertThat(context).hasSingleBean(AtmosphereServlet.class);
                 });
+    }
+
+    @Test
+    void wellKnownFilterBeanRegistered() {
+        contextRunner.run(context -> {
+            assertThat(context).hasBean("atmosphereWellKnownFilter");
+            @SuppressWarnings("unchecked")
+            FilterRegistrationBean<jakarta.servlet.Filter> registration =
+                    (FilterRegistrationBean<jakarta.servlet.Filter>)
+                            context.getBean("atmosphereWellKnownFilter");
+            assertThat(registration.getUrlPatterns())
+                    .containsExactly("/.well-known/agent-card.json", "/.well-known/agent.json");
+            assertThat(registration.getOrder()).isEqualTo(-1);
+        });
     }
 }

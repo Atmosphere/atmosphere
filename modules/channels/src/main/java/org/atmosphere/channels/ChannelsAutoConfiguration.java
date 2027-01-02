@@ -29,6 +29,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Spring Boot auto-configuration for Atmosphere messaging channels.
@@ -76,27 +77,27 @@ public class ChannelsAutoConfiguration {
 
     @Bean
     @ConditionalOnNonBlankProperty("atmosphere.channels.telegram.bot-token")
-    public TelegramChannel telegramChannel(ChannelsProperties props, ObjectMapper objectMapper) {
+    public TelegramChannel telegramChannel(ChannelsProperties props, ObjectProvider<ObjectMapper> objectMapper) {
         var telegram = props.getTelegram();
-        return new TelegramChannel(telegram.getBotToken(), telegram.getWebhookSecret(), objectMapper);
+        return new TelegramChannel(telegram.getBotToken(), telegram.getWebhookSecret(), mapper(objectMapper));
     }
 
     @Bean
     @ConditionalOnNonBlankProperty("atmosphere.channels.slack.bot-token")
-    public SlackChannel slackChannel(ChannelsProperties props, ObjectMapper objectMapper) {
+    public SlackChannel slackChannel(ChannelsProperties props, ObjectProvider<ObjectMapper> objectMapper) {
         var slack = props.getSlack();
-        return new SlackChannel(slack.getBotToken(), slack.getSigningSecret(), objectMapper);
+        return new SlackChannel(slack.getBotToken(), slack.getSigningSecret(), mapper(objectMapper));
     }
 
     @Bean
     @ConditionalOnNonBlankProperty("atmosphere.channels.discord.bot-token")
-    public DiscordChannel discordChannel(ChannelsProperties props, ObjectMapper objectMapper,
+    public DiscordChannel discordChannel(ChannelsProperties props, ObjectProvider<ObjectMapper> objectMapper,
                                          ObjectProvider<ChannelWebhookController> webhookControllerProvider) {
         var discord = props.getDiscord();
         // Use ObjectProvider to break circular dependency: DiscordChannel is a
         // MessagingChannel collected into ChannelWebhookController's List<MessagingChannel>.
         // The provider defers resolution until the first message arrives via the Gateway.
-        var channel = new DiscordChannel(discord.getBotToken(), objectMapper,
+        var channel = new DiscordChannel(discord.getBotToken(), mapper(objectMapper),
                 msg -> webhookControllerProvider.getObject().routeMessage(msg));
         channel.start();
         return channel;
@@ -104,18 +105,18 @@ public class ChannelsAutoConfiguration {
 
     @Bean
     @ConditionalOnNonBlankProperty("atmosphere.channels.whatsapp.access-token")
-    public WhatsAppChannel whatsAppChannel(ChannelsProperties props, ObjectMapper objectMapper) {
+    public WhatsAppChannel whatsAppChannel(ChannelsProperties props, ObjectProvider<ObjectMapper> objectMapper) {
         var whatsapp = props.getWhatsapp();
         return new WhatsAppChannel(whatsapp.getPhoneNumberId(), whatsapp.getAccessToken(),
-                whatsapp.getAppSecret(), objectMapper);
+                whatsapp.getAppSecret(), mapper(objectMapper));
     }
 
     @Bean
     @ConditionalOnNonBlankProperty("atmosphere.channels.messenger.page-access-token")
-    public MessengerChannel messengerChannel(ChannelsProperties props, ObjectMapper objectMapper) {
+    public MessengerChannel messengerChannel(ChannelsProperties props, ObjectProvider<ObjectMapper> objectMapper) {
         var messenger = props.getMessenger();
         return new MessengerChannel(messenger.getPageAccessToken(), messenger.getAppSecret(),
-                objectMapper);
+                mapper(objectMapper));
     }
 
     @Bean
@@ -137,5 +138,10 @@ public class ChannelsAutoConfiguration {
         var bridge = new ChannelAiBridge(channels, filterChain, aiEnvironment.getIfAvailable());
         webhookController.addMessageHandler(bridge::handleMessage);
         return bridge;
+    }
+
+    /** The context's Jackson 3 mapper. Spring Boot 3 registers none: its own is Jackson 2. */
+    private static ObjectMapper mapper(ObjectProvider<ObjectMapper> provider) {
+        return provider.getIfAvailable(() -> JsonMapper.builder().build());
     }
 }

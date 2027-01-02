@@ -92,4 +92,19 @@ class ChannelsAutoConfigurationBlankTokenTest {
                             context.getBean(ChannelAiBridge.class).runningChannels());
                 });
     }
+
+    /** Spring Boot 3 registers a Jackson 2 mapper only. */
+    @Test
+    void channelsStartWithoutAJackson3MapperBean() {
+        new ApplicationContextRunner().withConfiguration(AutoConfigurations.of(ChannelsAutoConfiguration.class))
+                .withPropertyValues("atmosphere.channels.telegram.bot-token=123:abc",
+                        "atmosphere.channels.telegram.webhook-secret=s",
+                        "atmosphere.channels.slack.bot-token=xoxb-1",
+                        "atmosphere.channels.slack.signing-secret=s")
+                .run(context -> {
+                    assertTrue(context.getStartupFailure() == null,
+                            "context must start: " + context.getStartupFailure());
+                    assertEquals(2, context.getBeansOfType(MessagingChannel.class).size());
+                });
+    }
 }

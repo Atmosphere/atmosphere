@@ -149,6 +149,10 @@ Already on 4.0? Go to
 - **`atmosphere.mcp-sandbox-origin` applies on Spring Boot 3**, where it was ignored: the
   Console loads MCP Apps from that origin, and its Content-Security-Policy allows it. The
   origin has to serve `/atmosphere/console/sandbox.html`.
+- **On Spring Boot 3, an A2A agent's card is served** at `/.well-known/agent-card.json` and
+  `/.well-known/agent.json`, as on Spring Boot 4: they answered `404`. And
+  `atmosphere-channels` starts there, where a configured channel stopped the application
+  for want of a Jackson 3 `ObjectMapper` bean.
 
 ### To 4.0.85, from 4.0.84
 

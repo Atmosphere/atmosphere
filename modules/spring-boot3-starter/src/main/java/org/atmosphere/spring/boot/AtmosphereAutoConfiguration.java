@@ -131,6 +131,22 @@ public class AtmosphereAutoConfiguration implements EnvironmentAware {
     }
 
     /**
+     * Serves the registered A2A agent cards at {@code /.well-known/agent-card.json},
+     * the well-known path of A2A v1.0.0 (specification section 8.2), and at the
+     * pre-1.0 {@code /.well-known/agent.json} for existing clients.
+     */
+    @Bean
+    @ConditionalOnMissingBean(name = "atmosphereWellKnownFilter")
+    org.springframework.boot.web.servlet.FilterRegistrationBean<jakarta.servlet.Filter> atmosphereWellKnownFilter(
+            AtmosphereFramework framework) {
+        var registration = new org.springframework.boot.web.servlet.FilterRegistrationBean<jakarta.servlet.Filter>(
+                new WellKnownAgentFilter(framework));
+        registration.addUrlPatterns("/.well-known/agent-card.json", "/.well-known/agent.json");
+        registration.setOrder(-1);
+        return registration;
+    }
+
+    /**
      * Serves the built-in AI console static assets from
      * {@code META-INF/resources/atmosphere/console/} before the Atmosphere
      * servlet (mapped to {@code /atmosphere/*}), or Spring's static resource
@@ -501,6 +517,99 @@ public class AtmosphereAutoConfiguration implements EnvironmentAware {
         initParams.putAll(properties.getInitParams());
 
         return registration;
+    }
+
+    /**
+     * Serves {@code /.well-known/agent-card.json} and {@code /.well-known/agent.json}
+     * by scanning the framework's handler registry for A2A handlers and returning
+     * their agent cards, with relative interface URLs made absolute against the
+     * request (A2A v1.0.0 requires an absolute interface URL).
+     */
+    static class WellKnownAgentFilter implements jakarta.servlet.Filter {
+
+        private final AtmosphereFramework framework;
+
+        WellKnownAgentFilter(AtmosphereFramework framework) {
+            this.framework = framework;
+        }
+
+        @Override
+        public void doFilter(jakarta.servlet.ServletRequest request,
+                             jakarta.servlet.ServletResponse response,
+                             jakarta.servlet.FilterChain chain)
+                throws java.io.IOException, jakarta.servlet.ServletException {
+            var httpReq = (jakarta.servlet.http.HttpServletRequest) request;
+            var httpRes = (jakarta.servlet.http.HttpServletResponse) response;
+
+            if (!"GET".equalsIgnoreCase(httpReq.getMethod())) {
+                chain.doFilter(request, response);
+                return;
+            }
+
+            // Collect agent card JSON from all registered A2A handlers
+            var cardJsonList = new java.util.ArrayList<String>();
+            for (var entry : framework.getAtmosphereHandlers().entrySet()) {
+                try {
+                    var wrapper = entry.getValue();
+                    var handlerField = wrapper.getClass().getDeclaredField("atmosphereHandler");
+                    handlerField.setAccessible(true);
+                    var handler = handlerField.get(wrapper);
+                    if (!"org.atmosphere.a2a.runtime.A2aHandler".equals(
+                            handler.getClass().getName())) {
+                        continue;
+                    }
+                    var phField = handler.getClass().getDeclaredField("protocolHandler");
+                    phField.setAccessible(true);
+                    var protocolHandler = phField.get(handler);
+                    var cardMethod = protocolHandler.getClass()
+                            .getMethod("agentCardJson", String.class);
+                    var json = (String) cardMethod.invoke(protocolHandler, origin(httpReq));
+                    if (json != null) {
+                        cardJsonList.add(json);
+                    }
+                } catch (ReflectiveOperationException e) {
+                    logger.trace("Failed to extract agent card from {}", entry.getKey(), e);
+                }
+            }
+
+            if (cardJsonList.isEmpty()) {
+                chain.doFilter(request, response);
+                return;
+            }
+
+            httpRes.setStatus(200);
+            httpRes.setContentType("application/json; charset=utf-8");
+            if (cardJsonList.size() == 1) {
+                httpRes.getWriter().write(cardJsonList.getFirst());
+            } else {
+                httpRes.getWriter().write("[" + String.join(",", cardJsonList) + "]");
+            }
+            httpRes.getWriter().flush();
+        }
+
+        /**
+         * Scheme, host, non-default port and context path of the request — the
+         * same origin {@code A2aHandler.origin} computes, repeated here because
+         * atmosphere-a2a is an optional dependency this filter reaches only
+         * reflectively.
+         */
+        static String origin(jakarta.servlet.http.HttpServletRequest request) {
+            var scheme = request.getScheme();
+            var host = request.getServerName();
+            if (scheme == null || host == null || host.isBlank()) {
+                return null;
+            }
+            if (host.indexOf(':') >= 0 && !host.startsWith("[")) {
+                host = "[" + host + "]";
+            }
+            var port = request.getServerPort();
+            var defaultPort = ("http".equalsIgnoreCase(scheme) && port == 80)
+                    || ("https".equalsIgnoreCase(scheme) && port == 443);
+            var contextPath = request.getContextPath();
+            return scheme.toLowerCase(java.util.Locale.ROOT) + "://" + host
+                    + (port <= 0 || defaultPort ? "" : ":" + port)
+                    + (contextPath == null ? "" : contextPath);
+        }
     }
 
     /**
