@@ -53,8 +53,8 @@ jobs:
         ./mvnw -B clean package -DskipTests -Dgpg.skip=true -Pspring-boot3 -pl "$SB_SAMPLES"
         for s in ${SB_SAMPLES//,/ }; do
           jar=$(find "$s/target" -maxdepth 1 -name '*-SNAPSHOT.jar')
-          libs=$(unzip -l "$jar" | grep -oE 'BOOT-INF/lib/(spring-boot-[0-9]|atmosphere-spring-boot3?-starter-)' | sort -u | paste -sd' ' -)
-          [ "$libs" = "BOOT-INF/lib/atmosphere-spring-boot3-starter- BOOT-INF/lib/spring-boot-3" ] \
+          libs=$(unzip -l "$jar" | grep -oE 'BOOT-INF/lib/(spring-boot-[0-9]|atmosphere-spring-boot3?-starter-|tomcat-embed-core-[0-9]+)' | sort -u | paste -sd' ' -)
+          [ "$libs" = "BOOT-INF/lib/atmosphere-spring-boot3-starter- BOOT-INF/lib/spring-boot-3 BOOT-INF/lib/tomcat-embed-core-10" ] \
             || { echo "::error::$s was not packaged on Spring Boot 3: $libs"; exit 1; }
         done
 
