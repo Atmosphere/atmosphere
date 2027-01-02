@@ -297,6 +297,20 @@ describe.each(DASHBOARDS)('admin dashboard (%s)', (_host, html) => {
     expect(badges(d, 'metrics-backpressure')).toEqual([['2', 'badge-sm badge-red'], ['0', 'badge-sm badge-green']])
   })
 
+  it('says that a figure is not measured, where it used to show a zero', async () => {
+    const d = boot(html, {
+      '/metrics': { status: 200, body: { connections: { active: 3 } } },
+    })
+    await settle()
+    openTab(d, 'observability')
+    await settle()
+
+    for (const id of ['metrics-cache', 'metrics-backpressure']) {
+      expect(d.doc.getElementById(id)!.textContent).toContain('Not measured in this application')
+    }
+    expect(cells(d, 'metrics-connections').map(row => row[0])).not.toContain('Active Rooms')
+  })
+
   // Quarkus's page has no Flow tab.
   it.runIf(html.includes('data-tab="flow"'))('shows the flow edges and nodes as text', async () => {
     const d = boot(html, {

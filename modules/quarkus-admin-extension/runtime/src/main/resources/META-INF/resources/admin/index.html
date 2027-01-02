@@ -354,7 +354,7 @@ async function loadMetrics() {
       ['Disconnects', m.connections?.disconnects || 0],
       ['Messages Broadcast', m.messages?.broadcast || 0],
       ['Messages Delivered', m.messages?.delivered || 0],
-      ['Active Rooms', m.rooms?.active || 0],
+      ...(m.rooms ? [['Active Rooms', m.rooms.active]] : []),
     ]));
 
   // Broadcast Latency
@@ -369,8 +369,8 @@ async function loadMetrics() {
     : html`<div class="empty">No broadcast latency data yet</div>`);
 
   // Cache
-  const c = m.cache || {};
-  setMarkup('metrics-cache', tbl(
+  const c = m.cache;
+  setMarkup('metrics-cache', !c ? html`<div class="empty">Not measured in this application</div>` : tbl(
     ['Metric', 'Value'],
     [
       ['Cache Size', c.size || 0],
@@ -380,10 +380,10 @@ async function loadMetrics() {
     ]));
 
   // Backpressure
-  const bp = m.backpressure || {};
-  const bpDrops = bp.drops || 0;
-  const bpDisc = bp.disconnects || 0;
-  setMarkup('metrics-backpressure', tbl(
+  const bp = m.backpressure;
+  const bpDrops = bp?.drops || 0;
+  const bpDisc = bp?.disconnects || 0;
+  setMarkup('metrics-backpressure', !bp ? html`<div class="empty">Not measured in this application</div>` : tbl(
     ['Metric', 'Value'],
     [
       ['Drops', bpDrops === 0 ? badge('0', 'green') : badge(String(bpDrops), 'red')],

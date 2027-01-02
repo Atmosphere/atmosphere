@@ -77,24 +77,30 @@ public final class MetricsController {
         // Broadcasters
         result.put("activeBroadcasters", gaugeValue("atmosphere.broadcasters.active"));
 
-        // Rooms
-        var rooms = new LinkedHashMap<String, Object>();
-        rooms.put("active", gaugeValue("atmosphere.rooms.active"));
-        result.put("rooms", rooms);
+        // Rooms, cache and backpressure are measured only when the application asked
+        // AtmosphereMetrics to instrument them. No key otherwise: a zero would say that
+        // there is no room, or that no message was dropped, which nobody measured.
+        if (registered("atmosphere.rooms.active")) {
+            var rooms = new LinkedHashMap<String, Object>();
+            rooms.put("active", gaugeValue("atmosphere.rooms.active"));
+            result.put("rooms", rooms);
+        }
 
-        // Cache
-        var cache = new LinkedHashMap<String, Object>();
-        cache.put("size", gaugeValue("atmosphere.cache.size"));
-        cache.put("hits", functionCounterValue("atmosphere.cache.hits"));
-        cache.put("misses", functionCounterValue("atmosphere.cache.misses"));
-        cache.put("evictions", functionCounterValue("atmosphere.cache.evictions"));
-        result.put("cache", cache);
+        if (registered("atmosphere.cache.size")) {
+            var cache = new LinkedHashMap<String, Object>();
+            cache.put("size", gaugeValue("atmosphere.cache.size"));
+            cache.put("hits", functionCounterValue("atmosphere.cache.hits"));
+            cache.put("misses", functionCounterValue("atmosphere.cache.misses"));
+            cache.put("evictions", functionCounterValue("atmosphere.cache.evictions"));
+            result.put("cache", cache);
+        }
 
-        // Backpressure
-        var backpressure = new LinkedHashMap<String, Object>();
-        backpressure.put("drops", functionCounterValue("atmosphere.backpressure.drops"));
-        backpressure.put("disconnects", functionCounterValue("atmosphere.backpressure.disconnects"));
-        result.put("backpressure", backpressure);
+        if (registered("atmosphere.backpressure.drops")) {
+            var backpressure = new LinkedHashMap<String, Object>();
+            backpressure.put("drops", functionCounterValue("atmosphere.backpressure.drops"));
+            backpressure.put("disconnects", functionCounterValue("atmosphere.backpressure.disconnects"));
+            result.put("backpressure", backpressure);
+        }
 
         // AI metrics
         var ai = new LinkedHashMap<String, Object>();
@@ -199,6 +205,10 @@ public final class MetricsController {
             result.add(info);
         }
         return result;
+    }
+
+    private boolean registered(String name) {
+        return registry.find(name).meter() != null;
     }
 
     private double gaugeValue(String name) {
