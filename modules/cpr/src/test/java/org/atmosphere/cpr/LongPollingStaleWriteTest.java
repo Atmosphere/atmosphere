@@ -452,7 +452,8 @@ class LongPollingStaleWriteTest {
         broadcaster.broadcast("answer").get(WAIT_SECONDS, TimeUnit.SECONDS);
         assertEquals(List.of("answer"), handler.writes.stream().map(Write::message).toList());
         poll.resume();
-        assertTrue(poll.isResumed());
+        // At once, or after the broadcaster lets go of the poll, just after the future completes.
+        awaitResumed(poll);
     }
 
     @Test
@@ -552,6 +553,8 @@ class LongPollingStaleWriteTest {
         var poll = poll();
         var response = mock(AtmosphereResponse.class);
         interceptor.clock(1, poll, poll.getRequest(), response);
+        var written = new CountDownLatch(1);
+        AtmosphereResourceImpl.whenDelivered(poll, written::countDown);
         handler.blockNext.set(true);
         var answer = broadcaster.broadcast("answer", poll);
         assertTrue(handler.writing.await(WAIT_SECONDS, TimeUnit.SECONDS));
@@ -560,6 +563,8 @@ class LongPollingStaleWriteTest {
         verifyNoInteractions(response);
         handler.release.countDown();
         answer.get(WAIT_SECONDS, TimeUnit.SECONDS);
+        // The future completes just before the broadcaster lets go of the poll.
+        assertTrue(written.await(WAIT_SECONDS, TimeUnit.SECONDS));
 
         // Nothing is writing to the poll now: the next one ends it.
         heartbeats.get(0).run();
