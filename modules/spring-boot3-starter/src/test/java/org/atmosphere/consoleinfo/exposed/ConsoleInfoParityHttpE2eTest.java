@@ -97,6 +97,16 @@ class ConsoleInfoParityHttpE2eTest {
         assertThat(info).doesNotContainKey("webTransport");
     }
 
+    /** The admin plane of this starter serves no governance view: the Console is told, so it does not ask. */
+    @Test
+    void theGovernanceViewsAreDeclaredAbsentAndAreNotServed() {
+        assertThat(info()).containsEntry("hasAdmin", true).containsEntry("hasGovernance", false);
+        for (var view : List.of("summary", "policies", "owasp", "commitments")) {
+            assertThat(rest.getForEntity("/api/admin/governance/" + view, String.class)
+                    .getStatusCode().value()).as(view).isEqualTo(404);
+        }
+    }
+
     private Map<String, Object> info() {
         var response = rest.exchange("/api/console/info", HttpMethod.GET, null,
                 new ParameterizedTypeReference<Map<String, Object>>() { });

@@ -156,6 +156,13 @@ class AdminReadGateRoutingHttpTest {
         assertEquals(404, get("/api/admin/evals/baselines", null).statusCode());
     }
 
+    /** The gate knows the path by name, as on Spring Boot 4; this starter has no governance route behind it. */
+    @org.junit.jupiter.api.Test
+    void theGovernanceDecisionsHaveNoRoute() throws Exception {
+        assertEquals(401, get("/api/admin/governance/decisions", null).statusCode());
+        assertEquals(404, get("/api/admin/governance/decisions", "good").statusCode());
+    }
+
     @org.junit.jupiter.api.Test
     void theOpenReadPlaneStaysOpen() throws Exception {
         assertEquals(200, get("/api/admin/overview", null).statusCode());

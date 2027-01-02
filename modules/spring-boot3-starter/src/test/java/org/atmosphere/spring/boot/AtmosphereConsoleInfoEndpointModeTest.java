@@ -293,10 +293,19 @@ class AtmosphereConsoleInfoEndpointModeTest {
             handlers.put("/atmosphere/ai-chat", wrapperFor(new FakeAtmosphereAiHandler()));
             handlers.put("/atmosphere/mcp", wrapperFor(mcp));
             assertThat(newEndpoint(new AtmosphereProperties(), handlers).info())
-                    .containsEntry("mcpEndpoint", "/atmosphere/mcp");
+                    .containsEntry("mcpEndpoint", "/atmosphere/mcp")
+                    .doesNotContainKey("mcpSandboxOrigin");
             assertThat(newEndpoint(new AtmosphereProperties(),
                     Map.of("/atmosphere/ai-chat", wrapperFor(new FakeAtmosphereAiHandler()))).info())
                     .doesNotContainKey("mcpEndpoint");
+            // Without an MCP endpoint there is no app to put in the sandbox.
+            var sandboxed = new AtmosphereProperties();
+            sandboxed.setMcpSandboxOrigin("https://mcp-sandbox.example.com");
+            assertThat(newEndpoint(sandboxed, handlers).info())
+                    .containsEntry("mcpSandboxOrigin", "https://mcp-sandbox.example.com");
+            assertThat(newEndpoint(sandboxed,
+                    Map.of("/atmosphere/ai-chat", wrapperFor(new FakeAtmosphereAiHandler()))).info())
+                    .doesNotContainKey("mcpSandboxOrigin");
         } finally {
             mcp.destroy();
         }

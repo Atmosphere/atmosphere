@@ -44,7 +44,7 @@ class ConsoleResourceFilterTest {
 
     @BeforeEach
     void setUp() throws IOException {
-        filter = new AtmosphereAutoConfiguration.ConsoleResourceFilter();
+        filter = new AtmosphereAutoConfiguration.ConsoleResourceFilter("");
         request = mock(HttpServletRequest.class);
         response = mock(HttpServletResponse.class);
         chain = mock(FilterChain.class);
@@ -272,21 +272,37 @@ class ConsoleResourceFilterTest {
     @Test
     void buildConsoleCspSwapsLocalhostToLoopback() {
         var csp = AtmosphereAutoConfiguration.ConsoleResourceFilter
-                .buildConsoleCsp("http", "localhost:8083", "n0nce");
+                .buildConsoleCsp("http", "localhost:8083", "", "n0nce");
         assertThat(csp).contains("frame-src 'self' http://127.0.0.1:8083;");
     }
 
     @Test
     void buildConsoleCspSwapsLoopbackToLocalhost() {
         var csp = AtmosphereAutoConfiguration.ConsoleResourceFilter
-                .buildConsoleCsp("http", "127.0.0.1:8083", "n0nce");
+                .buildConsoleCsp("http", "127.0.0.1:8083", "", "n0nce");
         assertThat(csp).contains("frame-src 'self' http://localhost:8083;");
+    }
+
+    @Test
+    void buildConsoleCspAddsConfiguredOrigin() {
+        var csp = AtmosphereAutoConfiguration.ConsoleResourceFilter
+                .buildConsoleCsp("https", "console.example.com", "https://sandbox.example.com", "n0nce");
+        // Non-loopback host → no dev sibling, but the configured origin is allowed.
+        assertThat(csp).contains("frame-src 'self' https://sandbox.example.com;");
+    }
+
+    @Test
+    void buildConsoleCspSkipsConfiguredOriginWhenSameAsCurrent() {
+        var csp = AtmosphereAutoConfiguration.ConsoleResourceFilter
+                .buildConsoleCsp("http", "localhost:8083", "http://localhost:8083", "n0nce");
+        // Configured == current origin → only the dev sibling is added, not a self-frame dup.
+        assertThat(csp).contains("frame-src 'self' http://127.0.0.1:8083;");
     }
 
     @Test
     void buildConsoleCspNonLoopbackHasNoSibling() {
         var csp = AtmosphereAutoConfiguration.ConsoleResourceFilter
-                .buildConsoleCsp("https", "console.example.com", "n0nce");
+                .buildConsoleCsp("https", "console.example.com", "", "n0nce");
         assertThat(csp).contains("frame-src 'self';");
     }
 
@@ -369,7 +385,7 @@ class ConsoleResourceFilterTest {
     @Test
     void buildConsoleCspIsNonceBasedStrict() {
         var csp = AtmosphereAutoConfiguration.ConsoleResourceFilter
-                .buildConsoleCsp("http", "localhost:8083", "n0nce");
+                .buildConsoleCsp("http", "localhost:8083", "", "n0nce");
         assertThat(csp).contains("script-src 'nonce-n0nce' 'strict-dynamic'");
         assertThat(csp).contains("style-src 'self' 'nonce-n0nce'");
         assertThat(csp).contains("base-uri 'none'");

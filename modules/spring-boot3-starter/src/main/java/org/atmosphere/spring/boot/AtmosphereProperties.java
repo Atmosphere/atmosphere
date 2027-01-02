@@ -261,6 +261,17 @@ public class AtmosphereProperties {
     /** Whether to register admin write tools as MCP tools (default false). */
     private String adminMcpWriteTools = "false";
 
+    /** Dedicated origin the console uses to host the MCP Apps sandbox proxy
+     *  (SEP-1865). When set (e.g. {@code https://mcp-sandbox.example.com}), the
+     *  console loads untrusted MCP App HTML through a proxy iframe at this
+     *  origin, which MUST differ from the console's own origin. The configured
+     *  origin MUST serve the console's {@code /atmosphere/console/sandbox.html}.
+     *  When blank, the console derives a distinct dev origin (localhost ↔
+     *  127.0.0.1) and otherwise loads the proxy from its own origin under an
+     *  opaque sandbox (no {@code allow-same-origin}). Mirrors the Spring Boot 4
+     *  starter's {@code atmosphere.mcp-sandbox-origin}. */
+    private String mcpSandboxOrigin = "";
+
     public String getConsoleSubtitle() {
         return consoleSubtitle;
     }
@@ -299,6 +310,14 @@ public class AtmosphereProperties {
 
     public void setConsoleEndpoints(String consoleEndpoints) {
         this.consoleEndpoints = consoleEndpoints;
+    }
+
+    public String getMcpSandboxOrigin() {
+        return mcpSandboxOrigin;
+    }
+
+    public void setMcpSandboxOrigin(String mcpSandboxOrigin) {
+        this.mcpSandboxOrigin = mcpSandboxOrigin;
     }
 
     public String getAdminMcpWriteTools() {

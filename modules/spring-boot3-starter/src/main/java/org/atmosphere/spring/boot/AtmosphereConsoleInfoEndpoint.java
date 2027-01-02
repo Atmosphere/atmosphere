@@ -125,6 +125,12 @@ public class AtmosphereConsoleInfoEndpoint {
         var mcpEndpoint = detectMcpEndpoint();
         if (mcpEndpoint != null) {
             result.put("mcpEndpoint", mcpEndpoint);
+            // Dedicated origin for the MCP Apps sandbox proxy, when a deployer
+            // configured one. Without it the console derives its own dev origin.
+            var sandboxOrigin = properties.getMcpSandboxOrigin();
+            if (sandboxOrigin != null && !sandboxOrigin.isBlank()) {
+                result.put("mcpSandboxOrigin", sandboxOrigin.trim());
+            }
         }
         // Capability flags gate the console's optional tabs without a probe that
         // 404s. Each is true only when this starter serves the route the tab

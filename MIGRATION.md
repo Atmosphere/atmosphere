@@ -131,6 +131,9 @@ Already on 4.0? Go to
   Micrometer was not on the classpath. On Spring Boot it reads the `MeterRegistry` bean,
   the primary one when there are several, and none if none is primary; on Quarkus, Micrometer's global registry,
   whose values are zero until a registry backend is added.
+- **`atmosphere.mcp-sandbox-origin` applies on Spring Boot 3**, where it was ignored: the
+  Console loads MCP Apps from that origin, and its Content-Security-Policy allows it. The
+  origin has to serve `/atmosphere/console/sandbox.html`.
 
 ### To 4.0.85, from 4.0.84
 

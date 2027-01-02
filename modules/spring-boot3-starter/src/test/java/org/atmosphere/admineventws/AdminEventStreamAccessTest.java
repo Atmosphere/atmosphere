@@ -181,6 +181,22 @@ class AdminEventStreamAccessTest {
         }
     }
 
+    /** The framework maps its handlers by itself, apart from the container and Spring MVC. */
+    @Test
+    void anotherSpellingOfThePathIsNotServedAnonymously() throws Exception {
+        start(GATE_ON, NO_TRANSPORT_AUTH);
+        for (var path : List.of(PATH + "/", PATH + ";x", PATH + "/;x", "/atmosphere/admin/event%73",
+                "/atmosphere/%61dmin/events", "/atmosphere//admin/events",
+                "/atmosphere/admin//events", "/atmosphere/ADMIN/EVENTS", "/ATMOSPHERE/admin/events",
+                "/atmosphere/x/../admin/events", "/atmosphere/admin/./events")) {
+            assertThat(statusOf(path)).as(path).isBetween(400, 499);
+        }
+        // Spring Framework's own parsing of the path gives up on this one, before Atmosphere sees it.
+        assertThat(statusOf("//atmosphere/admin/events")).isGreaterThanOrEqualTo(400);
+        assertThat(served).hasValue(0);
+        assertNobodyIsSubscribed();
+    }
+
     /** The interceptor of the validator bean refreshes a token the gate would not accept by itself. */
     @Test
     void aTokenTheTransportRefreshedIsServed() throws Exception {
@@ -342,6 +358,15 @@ class AdminEventStreamAccessTest {
     private int status(String transport, Map<String, String> headers) throws Exception {
         var response = http.send(request(transport, headers), HttpResponse.BodyHandlers.ofInputStream());
         // A stream that is served does not end.
+        response.body().close();
+        return response.statusCode();
+    }
+
+    /** What an anonymous event stream request for {@code path} is answered. */
+    private int statusOf(String path) throws Exception {
+        var response = http.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port() + path))
+                .timeout(Duration.ofSeconds(10)).header("X-Atmosphere-Transport", "sse").build(),
+                HttpResponse.BodyHandlers.ofInputStream());
         response.body().close();
         return response.statusCode();
     }

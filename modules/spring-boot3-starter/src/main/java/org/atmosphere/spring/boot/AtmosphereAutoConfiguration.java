@@ -140,9 +140,10 @@ public class AtmosphereAutoConfiguration implements EnvironmentAware {
      */
     @Bean
     @ConditionalOnMissingBean(name = "atmosphereConsoleFilter")
-    org.springframework.boot.web.servlet.FilterRegistrationBean<jakarta.servlet.Filter> atmosphereConsoleFilter() {
+    org.springframework.boot.web.servlet.FilterRegistrationBean<jakarta.servlet.Filter> atmosphereConsoleFilter(
+            AtmosphereProperties properties) {
         var registration = new org.springframework.boot.web.servlet.FilterRegistrationBean<jakarta.servlet.Filter>(
-                new ConsoleResourceFilter());
+                new ConsoleResourceFilter(properties.getMcpSandboxOrigin()));
         registration.addUrlPatterns("/atmosphere/console/*");
         registration.setOrder(0);
         return registration;
@@ -156,6 +157,15 @@ public class AtmosphereAutoConfiguration implements EnvironmentAware {
 
         private static final String CONSOLE_PREFIX = "/atmosphere/console";
         private static final String RESOURCE_BASE = "META-INF/resources/atmosphere/console/";
+
+        // Configured MCP Apps sandbox origin (atmosphere.mcp-sandbox-origin),
+        // or "" when unset. Threaded into the console HTML's frame-src below.
+        private final String configuredSandboxOrigin;
+
+        ConsoleResourceFilter(String configuredSandboxOrigin) {
+            this.configuredSandboxOrigin = configuredSandboxOrigin == null
+                    ? "" : configuredSandboxOrigin.trim();
+        }
 
         /**
          * Whether {@code name} is the plain name of a bundle file: segments
@@ -233,11 +243,12 @@ public class AtmosphereAutoConfiguration implements EnvironmentAware {
                     httpRes.setHeader("Referrer-Policy", "no-referrer");
                     // The console SPA shell (index.html) carries no static <meta>
                     // CSP: the MCP Apps sandbox frames a DISTINCT sibling origin
-                    // (localhost<->127.0.0.1) for isolation, and that origin is
-                    // only known at request time. A meta CSP can't express it, and
-                    // CSP combines by intersection so a runtime header can't loosen
-                    // a restrictive meta. So the full policy is emitted here, with
-                    // frame-src widened to the resolvable sandbox origins.
+                    // (localhost<->127.0.0.1, or atmosphere.mcp-sandbox-origin) for
+                    // isolation, and that origin is only known at request time. A
+                    // meta CSP can't express it, and CSP combines by intersection so
+                    // a runtime header can't loosen a restrictive meta. So the full
+                    // policy is emitted here, with frame-src widened to the resolvable
+                    // sandbox origins.
                     //
                     // NOT applied to sandbox.html: the sandbox proxy runs an inline
                     // bootstrap <script> and builds its OWN inner-app CSP; its
@@ -259,7 +270,8 @@ public class AtmosphereAutoConfiguration implements EnvironmentAware {
                         var html = new String(resource.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
                                 .replace(NONCE_PLACEHOLDER, nonce);
                         httpRes.setHeader("Content-Security-Policy",
-                                buildConsoleCsp(httpReq.getScheme(), httpReq.getHeader("Host"), nonce));
+                                buildConsoleCsp(httpReq.getScheme(),
+                                        httpReq.getHeader("Host"), configuredSandboxOrigin, nonce));
                         // Anti-clickjacking: the console is always the top frame (it
                         // frames the sandbox; nothing frames it). frame-ancestors
                         // 'none' in the CSP is the modern control; X-Frame-Options
@@ -295,17 +307,25 @@ public class AtmosphereAutoConfiguration implements EnvironmentAware {
          * and {@code style-src} carry the per-request {@code nonce}; {@code script-src}
          * adds {@code 'strict-dynamic'} so the nonced Vite entry propagates trust to its
          * hashed ES-module chunks (no {@code 'self'}, no {@code 'unsafe-inline'}).
-         * {@code frame-src} lists the resolvable MCP Apps sandbox origins: {@code 'self'}
-         * and the dev loopback sibling ({@code localhost}<->{@code 127.0.0.1}, same
-         * port/scheme). This starter has no {@code atmosphere.mcp-sandbox-origin} and no
-         * WebTransport server, so neither origin the Spring Boot 4 starter adds applies.
+         * {@code frame-src} lists the resolvable MCP Apps sandbox origins: {@code 'self'},
+         * the dev loopback sibling ({@code localhost}<->{@code 127.0.0.1}, same
+         * port/scheme), and the configured origin when set and not the current origin.
+         * Unlike the Spring Boot 4 starter's, {@code connect-src} names no WebTransport
+         * origin: this starter has no WebTransport server.
          * Package-visible for unit testing.
          */
-        static String buildConsoleCsp(String scheme, String host, String nonce) {
+        static String buildConsoleCsp(String scheme, String host, String configuredOrigin, String nonce) {
             var frameSrc = new StringBuilder("'self'");
             var sibling = siblingOrigin(scheme, host);
             if (sibling != null) {
                 frameSrc.append(' ').append(sibling);
+            }
+            if (configuredOrigin != null && !configuredOrigin.isBlank()) {
+                var trimmed = configuredOrigin.trim();
+                var current = host != null && !host.isBlank() ? scheme + "://" + host : null;
+                if (!trimmed.equals(current)) {
+                    frameSrc.append(' ').append(trimmed);
+                }
             }
             return "default-src 'self'; "
                     + "script-src 'nonce-" + nonce + "' 'strict-dynamic'; "
