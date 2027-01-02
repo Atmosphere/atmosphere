@@ -1,32 +1,31 @@
 {
-  "sha": "aa78c2a0d1580d67fdcc75f0189243c156bdd334",
-  "version": "4.0.84-SNAPSHOT",
-  "date": "2026-12-29",
+  "sha": "7f68a7b36617b325f8b51057718bd5237976de85",
+  "version": "4.0.86-SNAPSHOT",
+  "date": "2027-01-01",
   "verdict": "clean",
   "ledgers": [
-    "sample-sweep-2026-12-29-4084-laneA",
-    "sample-sweep-2026-12-29-4084-laneB",
-    "sample-sweep-2026-12-29-4084-laneC",
-    "sample-sweep-2026-12-29-4084-laneD",
-    "sample-sweep-2026-12-29-4084-retest-laneE",
-    "sample-sweep-2026-12-29-4084-retest-laneF",
-    "sample-sweep-2026-12-29-4084-retest-laneG",
-    "sample-sweep-2026-12-29-4084-retest-laneH",
-    "sample-sweep-2026-12-29-4084-retest-laneI",
-    "sample-sweep-2026-12-29-4084-retest-final"
+    "sample-sweep-2027-01-01-4086-laneA",
+    "sample-sweep-2027-01-01-4086-laneB",
+    "sample-sweep-2027-01-01-4086-laneC",
+    "sample-sweep-2027-01-01-4086-laneD",
+    "sample-sweep-2027-01-01-4086-retest-laneE",
+    "sample-sweep-2027-01-01-4086-retest-laneF",
+    "sample-sweep-2027-01-01-4086-retest-laneG",
+    "sample-sweep-2027-01-01-4086-retest-laneH"
   ],
   "skipped": [
-    "full pass (lanes A to D: all samples, Expo, CLI) on 4ca306f948; it found the Quarkus dashboard's event stream missing until a first admitted read, fixed in d241189597",
-    "re-tests: lanes E to G on 800696aa7d (Quarkus 3 and 4 dashboards over 17 restarts, Boot 3, 16 samples), lanes H and I on 03f36c1c3f (MCP broadcast, every Console surface), quarkus-chat and quarkus-ai-chat on 1401ef6446 and again on aa78c2a0d1; samples outside those lists were driven on 4ca306f948 only",
-    "Expo and CLI not re-run after 4ca306f948: no later commit changes them or atmosphere.js",
-    "open minor findings, all older than this version and filed in the tracker: admin metrics endpoint empty on Spring Boot and Quarkus, Console reconnects without backing off when refused, event feed counts connections instead of recipients, file and plan tools of a prompt-driven agent listed over MCP but unusable",
-    "brotli4j 1.24.0: decoder and encoder run through Netty on quarkus-chat's own jars, not over HTTP (compression is off in the samples); native image left to CI",
-    "Quarkus 4: dashboard driven on 800696aa7d; the governance wiring of 1401ef6446 is covered there by GovernanceCheckTest only",
+    "full pass (lanes A to D: all samples, Expo, CLI) on 0daf05ecbd: no failure; it found accented text lost over long-polling and streaming, fixed in 4d3b6c116f, and admin metrics nobody measures shown as zeros, fixed in 72da85b9ff",
+    "re-tests: lanes E to G on 72da85b9ff (19 samples, every transport, both dashboards, Spring Boot 3 jars from unmodified poms); their one failure, the Quarkus dashboard's zeros, is fixed in 92b316f92e and 7f68a7b366 and passes in lane H on 7f68a7b366 (quarkus-chat, quarkus-ai-chat, spring-boot-chat, multi-agent-startup-team); the other samples were not driven again after those two metrics commits",
+    "Expo and CLI not re-run after 0daf05ecbd: no later commit changes them or atmosphere.js",
+    "open minor findings filed in the tracker: Console repeats its own room messages after a reconnect, leave event without member info, ai-classroom student chat without history, empty Checkpoints tab in multi-agent-startup-team, atmosphere.js polling without a pause on an endpoint that is only a WebSocketHandler, small gaps in the connection and latency metrics",
+    "embedded-jetty-websocket-chat: WebSocket only, by its handler; streaming and long-polling on Jetty driven through the chat WAR",
+    "admin-bundle and Spring Boot 3 samples have no Micrometer registry: their Observability cards were not seen with figures; the page is the same as the Spring Boot 4 one",
+    "Quarkus 4 and the Vert.x container mode: not driven, covered by their extension tests; native image left to CI",
     "browser-agent: no COHERE_API_KEY (paid keys off-limits), graceful degradation verified only",
     "dentist-agent, channels-chat: external messaging channels need tokens; web channel only",
     "rag-chat: the Spring AI VectorStore path was not exercised (no embedding model in the keyless setup)",
-    "Expo offline banner: needs host network loss (forbidden); unit tests only",
     "otel-chat OTLP export: no collector running; spans produced, exporter connection refused",
-    "CLI: new templates compiled against released 4.0.83 (4.0.84 not on Central yet); post-publish channel checks pending the release"
+    "Expo offline banner: needs host network loss (forbidden); unit tests only",
+    "post-publish channel checks pending the release"
   ]
 }
